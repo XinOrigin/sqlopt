@@ -1453,6 +1453,32 @@ fn eval_hnum_nonnull(fe : HNumExpr, cur_rows : FixedArray[Int32]) -> Double {
     HConst(val~, ..) => val
     HIntCol(leaf_id~, data~, ..) => data[cur_rows[leaf_id]].to_double()
     HFloatCol(leaf_id~, data~, ..) => data[cur_rows[leaf_id]]
+    HCoalesce(
+      inner=HFloatCol(leaf_id~, leaf_null~, data~, valid~, has_nulls~),
+      default_val~,
+      ..
+    ) => {
+      let r = cur_rows[leaf_id]
+      if (leaf_null && r < 0) ||
+        (has_nulls && !@types.bitmap_is_valid(valid, r)) {
+        default_val
+      } else {
+        data[r]
+      }
+    }
+    HCoalesce(
+      inner=HIntCol(leaf_id~, leaf_null~, data~, valid~, has_nulls~),
+      default_val~,
+      ..
+    ) => {
+      let r = cur_rows[leaf_id]
+      if (leaf_null && r < 0) ||
+        (has_nulls && !@types.bitmap_is_valid(valid, r)) {
+        default_val
+      } else {
+        data[r].to_double()
+      }
+    }
     HCoalesce(inner~, default_val~, ..) => {
       let (v, ok) = eval_hnum_checked(inner, cur_rows)
       if ok {
@@ -5514,6 +5540,299 @@ fn exec_pk_pipeline_into_sink(
 }
 
 ///|
+fn walk_ucsr_csr_chain(
+  si : Int32,
+  n_ucsr : Int32,
+  steps : Array[HLinearStep],
+  cur_rows : FixedArray[Int32],
+  sink : HolisticAggSink,
+  catalog : @types.Catalog,
+  stats : @types.ExecStats,
+  dd_pair : (Int32, FixedArray[Int32])?,
+  c_kl : Int32,
+  c_kd : FixedArray[Int32],
+  c_kv : FixedArray[UInt64],
+  c_kn : Bool,
+  c_lid : Int32,
+  c_min : Int32,
+  c_max : Int32,
+  c_off : FixedArray[Int32],
+  c_s0 : Int32,
+  c_e0 : Int32,
+  c_ptag : Int32,
+  c_idata : FixedArray[Int32],
+  c_iop : @sql.BinOp,
+  c_irhs : Int32,
+  adata : FixedArray[Double],
+  c0 : Double,
+  c1 : Double,
+  bdata : FixedArray[Double],
+) -> Int32 raise @types.SqlOptError {
+  if si >= n_ucsr {
+    let kr = cur_rows[c_kl]
+    if kr < 0 || (c_kn && !@types.bitmap_is_valid(c_kv, kr)) {
+      return 0
+    }
+    let kv = c_kd[kr]
+    if kv < c_min || kv > c_max {
+      return 0
+    }
+    let kd = kv - c_min
+    let mut r_lo = c_off[kd]
+    let mut r_hi = c_off[kd + 1]
+    if r_lo < c_s0 {
+      r_lo = c_s0
+    }
+    if r_hi > c_e0 {
+      r_hi = c_e0
+    }
+    if r_lo >= r_hi {
+      return 1
+    }
+    match steps[n_ucsr] {
+      LProbeCSR(..) as cn => cn.touched_runs += 1
+      _ => ()
+    }
+    cur_rows[c_lid] = r_lo
+    let gid = match dd_pair {
+      Some((gl, gdi)) => gdi[cur_rows[gl]]
+      None => sink.resolve_gid(cur_rows)
+    }
+    if gid < 0 {
+      return 1
+    }
+    if c_ptag == 0 {
+      let mut acc = 0.0
+      for r in r_lo..<r_hi {
+        acc += adata[r] * (c0 + c1 * bdata[r])
+      }
+      sink.sum0[gid] += acc
+      sink.cnt0[gid] += r_hi - r_lo
+    } else {
+      let mut acc = 0.0
+      let mut mc = 0
+      for r in r_lo..<r_hi {
+        if eval_int_cmp(c_iop, c_idata[r], c_irhs) {
+          acc += adata[r] * (c0 + c1 * bdata[r])
+          mc += 1
+        }
+      }
+      if mc > 0 {
+        sink.sum0[gid] += acc
+        sink.cnt0[gid] += mc
+      }
+    }
+    return 1
+  }
+  match steps[si] {
+    LProbeUnclusteredCSR(
+      key_leaf~,
+      key_data~,
+      key_valid~,
+      key_nulls~,
+      u_leaf~,
+      ucsr~,
+      ..
+    ) as un => {
+      let kr = cur_rows[key_leaf]
+      if kr < 0 || (key_nulls && !@types.bitmap_is_valid(key_valid, kr)) {
+        return 0
+      }
+      let kv = key_data[kr]
+      let min_u = ucsr.min_key.reinterpret_as_uint()
+      let span_u = ucsr.max_key.reinterpret_as_uint() - min_u
+      let d_u = kv.reinterpret_as_uint() - min_u
+      if d_u > span_u {
+        return 0
+      }
+      let d = d_u.reinterpret_as_int()
+      let p_lo = ucsr.offsets[d]
+      let p_hi = ucsr.offsets[d + 1]
+      if p_lo >= p_hi {
+        return 0
+      }
+      un.touched_runs += 1
+      let rids = ucsr.row_ids
+      let us0 = u_leaf.s0
+      let ue0 = u_leaf.e0
+      let no_p = u_leaf.preds.is_empty()
+      let mut probes = 1
+      for p in p_lo..<p_hi {
+        let ur = rids[p]
+        if ur >= ue0 {
+          break
+        }
+        if ur >= us0 &&
+          (no_p || eval_bound_preds_row(u_leaf, ur, catalog, stats)) {
+          cur_rows[u_leaf.leaf_id] = ur
+          probes += walk_ucsr_csr_chain(
+            si + 1,
+            n_ucsr,
+            steps,
+            cur_rows,
+            sink,
+            catalog,
+            stats,
+            dd_pair,
+            c_kl,
+            c_kd,
+            c_kv,
+            c_kn,
+            c_lid,
+            c_min,
+            c_max,
+            c_off,
+            c_s0,
+            c_e0,
+            c_ptag,
+            c_idata,
+            c_iop,
+            c_irhs,
+            adata,
+            c0,
+            c1,
+            bdata,
+          )
+          if sink.stopped {
+            return probes
+          }
+        }
+      }
+      probes
+    }
+    _ => 0
+  }
+}
+
+///|
+/// Fast path for `UCSR* -> LProbeCSR` pipelines with hoistable group and bilinear
+/// `SUM(col_a * (c0 + c1 * col_b))` on the CSR leaf (`Q01`, `Q02`).
+fn exec_ucsr_csr_into_sink(
+  dleaf : HLeafBound,
+  kh : HKeyRangeFilter?,
+  steps : Array[HLinearStep],
+  g_base0 : Int32,
+  g_base1 : Int32,
+  cur_rows : FixedArray[Int32],
+  sink : HolisticAggSink,
+  catalog : @types.Catalog,
+  stats : @types.ExecStats,
+) -> Bool raise @types.SqlOptError {
+  let nsteps = steps.length()
+  if nsteps < 2 || nsteps > 4 {
+    return false
+  }
+  let n_ucsr = nsteps - 1
+  for j in 0..<n_ucsr {
+    match steps[j] {
+      LProbeUnclusteredCSR(is_left_join=false, ..) => ()
+      _ => return false
+    }
+  }
+  if sink.aggs.length() != 1 {
+    return false
+  }
+  let csr_leaf = match steps[nsteps - 1] {
+    LProbeCSR(key_leaf~, key_data~, key_valid~, key_nulls~, csr_leaf~, csr~, ..) => {
+      if csr_leaf.always_false || csr_leaf.s0 >= csr_leaf.e0 {
+        return true
+      }
+      if !sink.group_hoistable_over_csr(
+          csr_leaf.leaf_id,
+          csr.col_idx,
+          g_base0,
+          g_base1,
+        ) {
+        return false
+      }
+      let bilinear = match
+        extract_leaf_bilinear_fsum(sink.aggs[0], csr_leaf.leaf_id) {
+        Some(x) => x
+        None => return false
+      }
+      let cnp = csr_leaf.preds.length()
+      let mut c_ptag = 0
+      let mut c_idata : FixedArray[Int32] = []
+      let mut c_iop : @sql.BinOp = Eq
+      let mut c_irhs = 0
+      if cnp == 1 {
+        match csr_leaf.preds[0] {
+          BPIntConst(data~, has_nulls=false, op~, rhs~, ..) => {
+            c_ptag = 1
+            c_idata = data
+            c_iop = op
+            c_irhs = rhs
+          }
+          _ => return false
+        }
+      } else if cnp != 0 {
+        return false
+      }
+      let (adata, c0, c1, bdata) = bilinear
+      let dd_pair : (Int32, FixedArray[Int32])? = match sink.gmode {
+        GStrDictDirect(leaf_id=gl, dict_ids=gdi, needs_seen=false, ..) =>
+          Some((gl, gdi))
+        _ => None
+      }
+      let (s0, e0) = tighten_bounds_by_kr(dleaf, kh)
+      if s0 >= e0 {
+        return true
+      }
+      let blk_sel = FixedArray::make(64, 0)
+      let mut probes = 0
+      let mut base = s0 >> 6 << 6
+      while base < e0 && !sink.stopped {
+        let cnt = fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
+        for i in 0..<cnt {
+          cur_rows[dleaf.leaf_id] = blk_sel[i]
+          probes += walk_ucsr_csr_chain(
+            0,
+            n_ucsr,
+            steps,
+            cur_rows,
+            sink,
+            catalog,
+            stats,
+            dd_pair,
+            key_leaf,
+            key_data,
+            key_valid,
+            key_nulls,
+            csr_leaf.leaf_id,
+            csr.min_key,
+            csr.max_key,
+            csr.offsets,
+            csr_leaf.s0,
+            csr_leaf.e0,
+            c_ptag,
+            c_idata,
+            c_iop,
+            c_irhs,
+            adata,
+            c0,
+            c1,
+            bdata,
+          )
+          if sink.stopped {
+            break
+          }
+        }
+        base += 64
+      }
+      if probes > 0 {
+        stats.hash_probes += @types.valid_word_count(probes)
+        stats.logical_hash_probes += probes
+      }
+      flush_linear_csr_stats(steps, stats)
+      true
+    }
+    _ => return false
+  }
+  let _ = csr_leaf
+  false
+}
+
+///|
 fn exec_general_steps_into_sink(
   dleaf : HLeafBound,
   kh : HKeyRangeFilter?,
@@ -7442,6 +7761,13 @@ fn exec_root_linear_into_sink(
         _ => ()
       }
     }
+  }
+
+  // Fast Path UCSR-CSR: hoistable group + bilinear SUM over UCSR* -> CSR (`Q01`, `Q02`)
+  if exec_ucsr_csr_into_sink(
+      dleaf, kh, steps, g_base0, g_base1, cur_rows, sink, catalog, stats,
+    ) {
+    return
   }
 
   // General fallback step driver (`DirChain`, depth >= 4, etc.):
