@@ -46,14 +46,66 @@ fn combine_and_sel(sl : Double, sr : Double) -> Double {
 }
 
 ///|
-/// Evaluate empirical cumulative distribution `P(X <= val | X IS NOT NULL)` in `[0, 1]`
-/// using the sorted Equi-Depth Histogram `cs.histogram`.
-pub fn histogram_cdf_le(
-  cs : ColumnStats,
+fn value_sql_cmp_fast(a : @types.Value, b : @types.Value) -> Int32? {
+  match (a, b) {
+    (Int(x), Int(y)) => Some(if x < y { -1 } else if x > y { 1 } else { 0 })
+    (Str(x), Str(y)) => Some(x.lexical_compare(y))
+    (Bool(x), Bool(y)) =>
+      Some(if x == y { 0 } else if !x && y { -1 } else { 1 })
+    (Float(x), Float(y)) =>
+      if x.is_nan() || y.is_nan() {
+        None
+      } else {
+        Some(if x < y { -1 } else if x > y { 1 } else { 0 })
+      }
+    (Int(x), Float(y)) =>
+      if y.is_nan() {
+        None
+      } else {
+        let xf = x.to_double()
+        Some(if xf < y { -1 } else if xf > y { 1 } else { 0 })
+      }
+    (Float(x), Int(y)) =>
+      if x.is_nan() {
+        None
+      } else {
+        let yf = y.to_double()
+        Some(if x < yf { -1 } else if x > yf { 1 } else { 0 })
+      }
+    _ => @types.sql_compare(a, b)
+  }
+}
+
+///|
+fn value_sql_eq_fast(a : @types.Value, b : @types.Value) -> Bool {
+  match (a, b) {
+    (Int(x), Int(y)) => x == y
+    (Str(x), Str(y)) => x == y
+    (Bool(x), Bool(y)) => x == y
+    (Float(x), Float(y)) => !x.is_nan() && !y.is_nan() && x == y
+    (Int(x), Float(y)) => !y.is_nan() && x.to_double() == y
+    (Float(x), Int(y)) => !x.is_nan() && x == y.to_double()
+    _ => false
+  }
+}
+
+///|
+fn bool_cmp(a : Bool, b : Bool) -> Int32 {
+  if a == b {
+    0
+  } else if !a && b {
+    -1
+  } else {
+    1
+  }
+}
+
+///|
+fn histogram_cdf_le_generic(
+  h : Array[@types.Value],
   val : @types.Value,
   inclusive : Bool,
 ) -> Double {
-  let h = cs.histogram
   let m = h.length()
   if m == 0 {
     return 0.0
@@ -73,7 +125,6 @@ pub fn histogram_cdf_le(
       None => 0.33
     }
   }
-  // Compare against global min/max first
   match @types.sql_compare(val, h[0]) {
     Some(c) if c < 0 => return 0.0
     Some(0) if !inclusive => return 0.0
@@ -102,7 +153,6 @@ pub fn histogram_cdf_le(
         None => 0
       }
       if cmp_lo > 0 || (cmp_lo == 0 && inclusive) {
-        // Interpolate linearly inside straddling numeric bucket `[lo, hi]`
         let frac = match (lo.as_float(), hi.as_float(), val.as_float()) {
           (Some(lf), Some(hf), Some(vf)) =>
             if hf > lf {
@@ -123,6 +173,336 @@ pub fn histogram_cdf_le(
 }
 
 ///|
+fn hist_cdf_le_int(
+  h : Array[@types.Value],
+  v : Int32,
+  inclusive : Bool,
+  orig_val : @types.Value,
+) -> Double {
+  let m = h.length()
+  let h0 = match h[0] {
+    Int(x) => x
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  let hlast = match h[m - 1] {
+    Int(x) => x
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  if v < h0 || (v == h0 && !inclusive) {
+    return 0.0
+  }
+  if v > hlast || (v == hlast && inclusive) {
+    return 1.0
+  }
+  let nbuckets = m - 1
+  let mut full_below = 0.0
+  let mut partial = 0.0
+  for b in 0..<nbuckets {
+    let lo = match h[b] {
+      Int(x) => x
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    let hi = match h[b + 1] {
+      Int(x) => x
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    if v > hi || (v == hi && inclusive) {
+      full_below += 1.0
+    } else {
+      if v > lo || (v == lo && inclusive) {
+        let frac = if hi > lo {
+          clamp_sel(
+            (v.to_double() - lo.to_double()) / (hi.to_double() - lo.to_double()),
+          )
+        } else if inclusive {
+          1.0
+        } else {
+          0.0
+        }
+        partial = frac
+      }
+      break
+    }
+  }
+  clamp_sel((full_below + partial) / nbuckets.to_double())
+}
+
+///|
+fn hist_cdf_le_float(
+  h : Array[@types.Value],
+  v : Double,
+  inclusive : Bool,
+  orig_val : @types.Value,
+) -> Double {
+  let m = h.length()
+  let h0 = match h[0] {
+    Float(x) =>
+      if x.is_nan() {
+        return histogram_cdf_le_generic(h, orig_val, inclusive)
+      } else {
+        x
+      }
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  let hlast = match h[m - 1] {
+    Float(x) =>
+      if x.is_nan() {
+        return histogram_cdf_le_generic(h, orig_val, inclusive)
+      } else {
+        x
+      }
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  if v < h0 || (v == h0 && !inclusive) {
+    return 0.0
+  }
+  if v > hlast || (v == hlast && inclusive) {
+    return 1.0
+  }
+  let nbuckets = m - 1
+  let mut full_below = 0.0
+  let mut partial = 0.0
+  for b in 0..<nbuckets {
+    let lo = match h[b] {
+      Float(x) =>
+        if x.is_nan() {
+          return histogram_cdf_le_generic(h, orig_val, inclusive)
+        } else {
+          x
+        }
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    let hi = match h[b + 1] {
+      Float(x) =>
+        if x.is_nan() {
+          return histogram_cdf_le_generic(h, orig_val, inclusive)
+        } else {
+          x
+        }
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    if v > hi || (v == hi && inclusive) {
+      full_below += 1.0
+    } else {
+      if v > lo || (v == lo && inclusive) {
+        let frac = if hi > lo {
+          clamp_sel((v - lo) / (hi - lo))
+        } else if inclusive {
+          1.0
+        } else {
+          0.0
+        }
+        partial = frac
+      }
+      break
+    }
+  }
+  clamp_sel((full_below + partial) / nbuckets.to_double())
+}
+
+///|
+fn hist_cdf_le_float_int(
+  h : Array[@types.Value],
+  v : Double,
+  inclusive : Bool,
+  orig_val : @types.Value,
+) -> Double {
+  let m = h.length()
+  let h0 = match h[0] {
+    Int(x) => x.to_double()
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  let hlast = match h[m - 1] {
+    Int(x) => x.to_double()
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  if v < h0 || (v == h0 && !inclusive) {
+    return 0.0
+  }
+  if v > hlast || (v == hlast && inclusive) {
+    return 1.0
+  }
+  let nbuckets = m - 1
+  let mut full_below = 0.0
+  let mut partial = 0.0
+  for b in 0..<nbuckets {
+    let lo = match h[b] {
+      Int(x) => x.to_double()
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    let hi = match h[b + 1] {
+      Int(x) => x.to_double()
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    if v > hi || (v == hi && inclusive) {
+      full_below += 1.0
+    } else {
+      if v > lo || (v == lo && inclusive) {
+        let frac = if hi > lo {
+          clamp_sel((v - lo) / (hi - lo))
+        } else if inclusive {
+          1.0
+        } else {
+          0.0
+        }
+        partial = frac
+      }
+      break
+    }
+  }
+  clamp_sel((full_below + partial) / nbuckets.to_double())
+}
+
+///|
+fn hist_cdf_le_str(
+  h : Array[@types.Value],
+  v : String,
+  inclusive : Bool,
+  orig_val : @types.Value,
+) -> Double {
+  let m = h.length()
+  let h0 = match h[0] {
+    Str(x) => x
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  let hlast = match h[m - 1] {
+    Str(x) => x
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  let c0 = v.lexical_compare(h0)
+  if c0 < 0 || (c0 == 0 && !inclusive) {
+    return 0.0
+  }
+  let clast = v.lexical_compare(hlast)
+  if clast > 0 || (clast == 0 && inclusive) {
+    return 1.0
+  }
+  let nbuckets = m - 1
+  let mut full_below = 0.0
+  let mut partial = 0.0
+  for b in 0..<nbuckets {
+    let lo = match h[b] {
+      Str(x) => x
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    let hi = match h[b + 1] {
+      Str(x) => x
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    let chi = v.lexical_compare(hi)
+    if chi > 0 || (chi == 0 && inclusive) {
+      full_below += 1.0
+    } else {
+      let clo = v.lexical_compare(lo)
+      if clo > 0 || (clo == 0 && inclusive) {
+        partial = 0.5
+      }
+      break
+    }
+  }
+  clamp_sel((full_below + partial) / nbuckets.to_double())
+}
+
+///|
+fn hist_cdf_le_bool(
+  h : Array[@types.Value],
+  v : Bool,
+  inclusive : Bool,
+  orig_val : @types.Value,
+) -> Double {
+  let m = h.length()
+  let h0 = match h[0] {
+    Bool(x) => x
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  let hlast = match h[m - 1] {
+    Bool(x) => x
+    _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+  }
+  let c0 = bool_cmp(v, h0)
+  if c0 < 0 || (c0 == 0 && !inclusive) {
+    return 0.0
+  }
+  let clast = bool_cmp(v, hlast)
+  if clast > 0 || (clast == 0 && inclusive) {
+    return 1.0
+  }
+  let nbuckets = m - 1
+  let mut full_below = 0.0
+  let mut partial = 0.0
+  for b in 0..<nbuckets {
+    let lo = match h[b] {
+      Bool(x) => x
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    let hi = match h[b + 1] {
+      Bool(x) => x
+      _ => return histogram_cdf_le_generic(h, orig_val, inclusive)
+    }
+    let chi = bool_cmp(v, hi)
+    if chi > 0 || (chi == 0 && inclusive) {
+      full_below += 1.0
+    } else {
+      let clo = bool_cmp(v, lo)
+      if clo > 0 || (clo == 0 && inclusive) {
+        partial = 0.5
+      }
+      break
+    }
+  }
+  clamp_sel((full_below + partial) / nbuckets.to_double())
+}
+
+///|
+/// Evaluate empirical cumulative distribution `P(X <= val | X IS NOT NULL)` in `[0, 1]`
+/// using the sorted Equi-Depth Histogram `cs.histogram`.
+pub fn histogram_cdf_le(
+  cs : ColumnStats,
+  val : @types.Value,
+  inclusive : Bool,
+) -> Double {
+  let h = cs.histogram
+  let m = h.length()
+  if m == 0 {
+    return 0.0
+  }
+  if m == 1 {
+    return match @types.sql_compare(val, h[0]) {
+      Some(c) =>
+        if c < 0 {
+          0.0
+        } else if c > 0 {
+          1.0
+        } else if inclusive {
+          1.0
+        } else {
+          0.0
+        }
+      None => 0.33
+    }
+  }
+  match (val, h[0]) {
+    (Int(v), Int(_)) => hist_cdf_le_int(h, v, inclusive, val)
+    (Float(v), Float(_)) =>
+      if v.is_nan() {
+        0.33
+      } else {
+        hist_cdf_le_float(h, v, inclusive, val)
+      }
+    (Str(v), Str(_)) => hist_cdf_le_str(h, v, inclusive, val)
+    (Bool(v), Bool(_)) => hist_cdf_le_bool(h, v, inclusive, val)
+    (Int(v), Float(_)) => hist_cdf_le_float(h, v.to_double(), inclusive, val)
+    (Float(v), Int(_)) =>
+      if v.is_nan() {
+        0.33
+      } else {
+        hist_cdf_le_float_int(h, v, inclusive, val)
+      }
+    _ => histogram_cdf_le_generic(h, val, inclusive)
+  }
+}
+
+///|
 /// Exact MCV + Non-MCV tail equality selectivity `P(col = val)`.
 pub fn col_eq_selectivity(
   ts : TableStats,
@@ -136,11 +516,11 @@ pub fn col_eq_selectivity(
   let eps = 0.25 / total
   match (cs.min_val, cs.max_val) {
     (Some(mn), Some(mx)) => {
-      match @types.sql_compare(val, mn) {
+      match value_sql_cmp_fast(val, mn) {
         Some(c) if c < 0 => return eps
         _ => ()
       }
-      match @types.sql_compare(val, mx) {
+      match value_sql_cmp_fast(val, mx) {
         Some(c) if c > 0 => return eps
         _ => ()
       }
@@ -149,7 +529,7 @@ pub fn col_eq_selectivity(
   }
   let mut mcv_sum = 0
   for entry in cs.mcv {
-    if @types.sql_eq(entry.0, val) == True {
+    if value_sql_eq_fast(entry.0, val) {
       return clamp_sel(entry.1.to_double() / total)
     }
     mcv_sum += entry.1
@@ -179,11 +559,19 @@ fn lookup_col_stats(
       if meta.base_table == "" || meta.base_col == "" {
         return None
       }
-      match stats.tables.get(meta.base_table.to_lower()) {
+      let ts_opt = match stats.tables.get(meta.base_table) {
+        Some(ts) => Some(ts)
+        None => stats.tables.get(meta.base_table.to_lower())
+      }
+      match ts_opt {
         Some(ts) =>
-          match ts.columns.get(meta.base_col.to_lower()) {
+          match ts.columns.get(meta.base_col) {
             Some(cs) => Some((ts, cs))
-            None => None
+            None =>
+              match ts.columns.get(meta.base_col.to_lower()) {
+                Some(cs) => Some((ts, cs))
+                None => None
+              }
           }
         None => None
       }
@@ -341,9 +729,13 @@ fn estimate_col_lit_cmp(
 }
 
 ///|
-priv struct RangeBound {
-  mut lo : (@types.Value, Bool)?
-  mut hi : (@types.Value, Bool)?
+fn find_col_id_index(cids : Array[@plan.ColId], cid : @plan.ColId) -> Int32 {
+  for i in 0..<cids.length() {
+    if cids[i] == cid {
+      return i
+    }
+  }
+  -1
 }
 
 ///|
@@ -357,9 +749,13 @@ pub fn estimate_conjuncts_selectivity(
   if conjuncts.is_empty() {
     return 1.0
   }
-  let ranges : Map[@plan.ColId, RangeBound] = Map([])
+  let range_cids : Array[@plan.ColId] = []
+  let range_lo_v : Array[@types.Value] = []
+  let range_lo_inc : Array[Bool] = []
+  let range_hi_v : Array[@types.Value] = []
+  let range_hi_inc : Array[Bool] = []
   let others : Array[@plan.BExpr] = []
-  let eq_cols : Map[@plan.ColId, Bool] = Map([])
+  let eq_cids : Array[@plan.ColId] = []
 
   for p in conjuncts {
     let normalized : (@plan.ColId, @sql.BinOp, @types.Value)? = match p {
@@ -371,80 +767,123 @@ pub fn estimate_conjuncts_selectivity(
     }
     match normalized {
       Some((cid, Eq, _)) => {
-        eq_cols[cid] = true
+        if find_col_id_index(eq_cids, cid) < 0 {
+          eq_cids.push(cid)
+        }
         others.push(p)
       }
-      Some((cid, Lt, v)) =>
-        match ranges.get(cid) {
-          Some(rb) =>
-            match rb.hi {
-              Some((old_v, old_inc)) =>
-                match @types.sql_compare(v, old_v) {
-                  Some(c) if c < 0 || (c == 0 && old_inc) =>
-                    rb.hi = Some((v, false))
-                  _ => ()
-                }
-              None => rb.hi = Some((v, false))
+      Some((cid, Lt, v)) => {
+        let idx = find_col_id_index(range_cids, cid)
+        if idx < 0 {
+          range_cids.push(cid)
+          range_lo_v.push(Null)
+          range_lo_inc.push(false)
+          range_hi_v.push(v)
+          range_hi_inc.push(false)
+        } else {
+          let old_v = range_hi_v[idx]
+          if old_v is Null {
+            range_hi_v[idx] = v
+            range_hi_inc[idx] = false
+          } else {
+            match value_sql_cmp_fast(v, old_v) {
+              Some(c) if c < 0 || (c == 0 && range_hi_inc[idx]) => {
+                range_hi_v[idx] = v
+                range_hi_inc[idx] = false
+              }
+              _ => ()
             }
-          None => ranges[cid] = { lo: None, hi: Some((v, false)), }
+          }
         }
-      Some((cid, Le, v)) =>
-        match ranges.get(cid) {
-          Some(rb) =>
-            match rb.hi {
-              Some((old_v, _)) =>
-                match @types.sql_compare(v, old_v) {
-                  Some(c) if c < 0 => rb.hi = Some((v, true))
-                  _ => ()
-                }
-              None => rb.hi = Some((v, true))
+      }
+      Some((cid, Le, v)) => {
+        let idx = find_col_id_index(range_cids, cid)
+        if idx < 0 {
+          range_cids.push(cid)
+          range_lo_v.push(Null)
+          range_lo_inc.push(false)
+          range_hi_v.push(v)
+          range_hi_inc.push(true)
+        } else {
+          let old_v = range_hi_v[idx]
+          if old_v is Null {
+            range_hi_v[idx] = v
+            range_hi_inc[idx] = true
+          } else {
+            match value_sql_cmp_fast(v, old_v) {
+              Some(c) if c < 0 => {
+                range_hi_v[idx] = v
+                range_hi_inc[idx] = true
+              }
+              _ => ()
             }
-          None => ranges[cid] = { lo: None, hi: Some((v, true)), }
+          }
         }
-      Some((cid, Gt, v)) =>
-        match ranges.get(cid) {
-          Some(rb) =>
-            match rb.lo {
-              Some((old_v, old_inc)) =>
-                match @types.sql_compare(v, old_v) {
-                  Some(c) if c > 0 || (c == 0 && old_inc) =>
-                    rb.lo = Some((v, false))
-                  _ => ()
-                }
-              None => rb.lo = Some((v, false))
+      }
+      Some((cid, Gt, v)) => {
+        let idx = find_col_id_index(range_cids, cid)
+        if idx < 0 {
+          range_cids.push(cid)
+          range_lo_v.push(v)
+          range_lo_inc.push(false)
+          range_hi_v.push(Null)
+          range_hi_inc.push(false)
+        } else {
+          let old_v = range_lo_v[idx]
+          if old_v is Null {
+            range_lo_v[idx] = v
+            range_lo_inc[idx] = false
+          } else {
+            match value_sql_cmp_fast(v, old_v) {
+              Some(c) if c > 0 || (c == 0 && range_lo_inc[idx]) => {
+                range_lo_v[idx] = v
+                range_lo_inc[idx] = false
+              }
+              _ => ()
             }
-          None => ranges[cid] = { lo: Some((v, false)), hi: None, }
+          }
         }
-      Some((cid, Ge, v)) =>
-        match ranges.get(cid) {
-          Some(rb) =>
-            match rb.lo {
-              Some((old_v, _)) =>
-                match @types.sql_compare(v, old_v) {
-                  Some(c) if c > 0 => rb.lo = Some((v, true))
-                  _ => ()
-                }
-              None => rb.lo = Some((v, true))
+      }
+      Some((cid, Ge, v)) => {
+        let idx = find_col_id_index(range_cids, cid)
+        if idx < 0 {
+          range_cids.push(cid)
+          range_lo_v.push(v)
+          range_lo_inc.push(true)
+          range_hi_v.push(Null)
+          range_hi_inc.push(false)
+        } else {
+          let old_v = range_lo_v[idx]
+          if old_v is Null {
+            range_lo_v[idx] = v
+            range_lo_inc[idx] = true
+          } else {
+            match value_sql_cmp_fast(v, old_v) {
+              Some(c) if c > 0 => {
+                range_lo_v[idx] = v
+                range_lo_inc[idx] = true
+              }
+              _ => ()
             }
-          None => ranges[cid] = { lo: Some((v, true)), hi: None, }
+          }
         }
+      }
       _ => others.push(p)
     }
   }
 
   let mut sel = 1.0
   for p in others {
-    // Redundant `IS NOT NULL` alongside `col = lit` on the same column adds no extra filtering!
     match p {
-      Unary(op=IsNotNull, Col(cid)) if eq_cols.contains(cid) ||
-        ranges.contains(cid) => ()
+      Unary(op=IsNotNull, Col(cid)) if find_col_id_index(eq_cids, cid) >= 0 ||
+        find_col_id_index(range_cids, cid) >= 0 => ()
       _ => sel *= estimate_expr_selectivity(p, stats, schema_map)
     }
   }
 
-  for cid, rb in ranges {
-    if eq_cols.contains(cid) {
-      // Equality already pins `cid` to a single point; check if range contradicts it
+  for idx in 0..<range_cids.length() {
+    let cid = range_cids[idx]
+    if find_col_id_index(eq_cids, cid) >= 0 {
       continue
     }
     match lookup_col_stats(stats, schema_map, cid) {
@@ -454,13 +893,15 @@ pub fn estimate_conjuncts_selectivity(
         } else {
           let total = ts.row_count.to_double()
           let non_null_frac = (ts.row_count - cs.null_count).to_double() / total
-          let cdf_hi = match rb.hi {
-            Some((hv, inc)) => histogram_cdf_le(cs, hv, inc)
-            None => 1.0
+          let cdf_hi = if range_hi_v[idx] is Null {
+            1.0
+          } else {
+            histogram_cdf_le(cs, range_hi_v[idx], range_hi_inc[idx])
           }
-          let cdf_lo = match rb.lo {
-            Some((lv, inc)) => histogram_cdf_le(cs, lv, !inc)
-            None => 0.0
+          let cdf_lo = if range_lo_v[idx] is Null {
+            0.0
+          } else {
+            histogram_cdf_le(cs, range_lo_v[idx], !range_lo_inc[idx])
           }
           let eps = 0.25 / total
           let interval = if cdf_hi > cdf_lo {
@@ -477,11 +918,12 @@ pub fn estimate_conjuncts_selectivity(
 }
 
 ///|
-/// Zero-allocation single-`PExpr` scan selectivity estimator over `ts.col_by_idx`.
-pub fn estimate_single_scan_pexpr_fast(
+fn estimate_single_scan_pexpr_core(
   p : @plan.PExpr,
   ts : TableStats,
   col_indices : Array[Int32],
+  cdf_out : FixedArray[Double]?,
+  cdf_idx : Int32,
 ) -> Double {
   if ts.row_count <= 0 {
     return 0.0
@@ -525,6 +967,10 @@ pub fn estimate_single_scan_pexpr_fast(
             Some(cs) => {
               let nn = (ts.row_count - cs.null_count).to_double() / total
               let cdf = histogram_cdf_le(cs, v, eff_op is Le)
+              match cdf_out {
+                Some(arr) => arr[cdf_idx] = cdf
+                None => ()
+              }
               clamp_sel(if cdf > 0.0 { nn * cdf } else { eps })
             }
             None => 0.25
@@ -534,6 +980,10 @@ pub fn estimate_single_scan_pexpr_fast(
             Some(cs) => {
               let nn = (ts.row_count - cs.null_count).to_double() / total
               let cdf = histogram_cdf_le(cs, v, !(eff_op is Ge))
+              match cdf_out {
+                Some(arr) => arr[cdf_idx] = cdf
+                None => ()
+              }
               clamp_sel(if 1.0 > cdf { nn * (1.0 - cdf) } else { eps })
             }
             None => 0.25
@@ -650,9 +1100,30 @@ pub fn estimate_single_scan_pexpr_fast(
 }
 
 ///|
-/// Zero-`Map` scan selectivity estimator directly indexing `ts.col_by_idx[col_indices[slot]]`.
-/// Uses a zero-allocation fast path when `preds.length() <= 1`.
-pub fn estimate_scan_conjuncts_selectivity_fast(
+/// Zero-allocation single-`PExpr` scan selectivity estimator over `ts.col_by_idx`.
+pub fn estimate_single_scan_pexpr_fast(
+  p : @plan.PExpr,
+  ts : TableStats,
+  col_indices : Array[Int32],
+) -> Double {
+  estimate_single_scan_pexpr_core(p, ts, col_indices, None, 0)
+}
+
+///|
+/// Single-`PExpr` scan selectivity estimator that also records the raw histogram
+/// CDF for range predicates into `cdf_out[cdf_idx]` (left at `-1.0` otherwise).
+pub fn estimate_single_scan_pexpr_fast_cdf(
+  p : @plan.PExpr,
+  ts : TableStats,
+  col_indices : Array[Int32],
+  cdf_out : FixedArray[Double],
+  cdf_idx : Int32,
+) -> Double {
+  estimate_single_scan_pexpr_core(p, ts, col_indices, Some(cdf_out), cdf_idx)
+}
+
+///|
+fn estimate_scan_conjuncts_selectivity_fast_wide(
   preds : Array[@plan.PExpr],
   ts : TableStats,
   col_indices : Array[Int32],
@@ -712,7 +1183,7 @@ pub fn estimate_scan_conjuncts_selectivity_fast(
               hi_v[s] = v
               hi_inc[s] = false
             } else {
-              match @types.sql_compare(v, hi_v[s]) {
+              match value_sql_cmp_fast(v, hi_v[s]) {
                 Some(c) if c < 0 || (c == 0 && hi_inc[s]) => {
                   hi_v[s] = v
                   hi_inc[s] = false
@@ -726,7 +1197,7 @@ pub fn estimate_scan_conjuncts_selectivity_fast(
               hi_v[s] = v
               hi_inc[s] = true
             } else {
-              match @types.sql_compare(v, hi_v[s]) {
+              match value_sql_cmp_fast(v, hi_v[s]) {
                 Some(c) if c < 0 => {
                   hi_v[s] = v
                   hi_inc[s] = true
@@ -740,7 +1211,7 @@ pub fn estimate_scan_conjuncts_selectivity_fast(
               lo_v[s] = v
               lo_inc[s] = false
             } else {
-              match @types.sql_compare(v, lo_v[s]) {
+              match value_sql_cmp_fast(v, lo_v[s]) {
                 Some(c) if c > 0 || (c == 0 && lo_inc[s]) => {
                   lo_v[s] = v
                   lo_inc[s] = false
@@ -754,7 +1225,7 @@ pub fn estimate_scan_conjuncts_selectivity_fast(
               lo_v[s] = v
               lo_inc[s] = true
             } else {
-              match @types.sql_compare(v, lo_v[s]) {
+              match value_sql_cmp_fast(v, lo_v[s]) {
                 Some(c) if c > 0 => {
                   lo_v[s] = v
                   lo_inc[s] = true
@@ -802,6 +1273,325 @@ pub fn estimate_scan_conjuncts_selectivity_fast(
         None => sel *= 0.25
       }
     } else if has_nn[s] && !has_eq[s] {
+      let bci = col_indices[s]
+      sel *= if bci >= 0 && bci < ts.col_by_idx.length() {
+        match ts.col_by_idx[bci] {
+          Some(cs) =>
+            clamp_sel((ts.row_count - cs.null_count).to_double() / total)
+          None => 0.95
+        }
+      } else {
+        0.95
+      }
+    }
+  }
+  clamp_sel(sel)
+}
+
+///|
+/// Zero-`Map` scan selectivity estimator directly indexing `ts.col_by_idx[col_indices[slot]]`.
+/// Uses a zero-allocation fast path when `preds.length() <= 1`, and a bitmask/lazy-array
+/// path for `ncols <= 64`. Optional `pre_sels`/`pre_cdfs` reuse per-predicate selectivity
+/// and raw histogram CDF values already computed for predicate ordering.
+pub fn estimate_scan_conjuncts_selectivity_fast(
+  preds : Array[@plan.PExpr],
+  ts : TableStats,
+  col_indices : Array[Int32],
+  pre_sels~ : FixedArray[Double]? = None,
+  pre_cdfs~ : FixedArray[Double]? = None,
+) -> Double {
+  let np = preds.length()
+  if np == 0 {
+    return 1.0
+  }
+  if ts.row_count <= 0 {
+    return 0.0
+  }
+  if np == 1 {
+    return estimate_single_scan_pexpr_fast(preds[0], ts, col_indices)
+  }
+  let ncols = col_indices.length()
+  if ncols > 64 {
+    return estimate_scan_conjuncts_selectivity_fast_wide(preds, ts, col_indices)
+  }
+  let total = ts.row_count.to_double()
+  let eps = 0.25 / total
+  let mut sel = 1.0
+  let mut eq_mask = 0UL
+  let mut lo_mask = 0UL
+  let mut hi_mask = 0UL
+  let mut nn_mask = 0UL
+  let mut lo_inc_mask = 0UL
+  let mut hi_inc_mask = 0UL
+  let mut lo_v : FixedArray[@types.Value]? = None
+  let mut hi_v : FixedArray[@types.Value]? = None
+  let mut lo_cdf : FixedArray[Double]? = None
+  let mut hi_cdf : FixedArray[Double]? = None
+  let has_pre_cdfs = pre_cdfs is Some(_)
+  let mut pi = 0
+
+  for p in preds {
+    let pre_sel = match pre_sels {
+      Some(arr) => if pi < arr.length() { arr[pi] } else { -1.0 }
+      None => -1.0
+    }
+    let pre_cdf = match pre_cdfs {
+      Some(arr) => if pi < arr.length() { arr[pi] } else { -1.0 }
+      None => -1.0
+    }
+    match p {
+      PBinary(op=Eq | Lt | Le | Gt | Ge as op, PSlot(s), PLit(v))
+      | PBinary(op=Eq | Lt | Le | Gt | Ge as op, PLit(v), PSlot(s)) if s >= 0 &&
+        s < ncols => {
+        let eff_op = match p {
+          PBinary(PLit(_), PSlot(_), ..) => flip_cmp_op(op)
+          _ => op
+        }
+        if v is Null {
+          return 0.0
+        }
+        let bci = col_indices[s]
+        let cs_opt = if bci >= 0 && bci < ts.col_by_idx.length() {
+          ts.col_by_idx[bci]
+        } else {
+          None
+        }
+        let bit = 1UL << s
+        match eff_op {
+          Eq => {
+            eq_mask = eq_mask | bit
+            sel *= if pre_sel >= 0.0 {
+              pre_sel
+            } else {
+              match cs_opt {
+                Some(cs) => col_eq_selectivity(ts, cs, v)
+                None => 0.10
+              }
+            }
+          }
+          Lt => {
+            let hv = match hi_v {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, @types.Value::Null)
+                hi_v = Some(a)
+                a
+              }
+            }
+            let hc = match hi_cdf {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, 0.0)
+                hi_cdf = Some(a)
+                a
+              }
+            }
+            if (hi_mask & bit) == 0UL {
+              hi_mask = hi_mask | bit
+              hv[s] = v
+              hi_inc_mask = hi_inc_mask & bit.lnot()
+              if has_pre_cdfs {
+                hc[s] = pre_cdf
+              }
+            } else {
+              match value_sql_cmp_fast(v, hv[s]) {
+                Some(c) if c < 0 || (c == 0 && (hi_inc_mask & bit) != 0UL) => {
+                  hv[s] = v
+                  hi_inc_mask = hi_inc_mask & bit.lnot()
+                  if has_pre_cdfs {
+                    hc[s] = pre_cdf
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          Le => {
+            let hv = match hi_v {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, @types.Value::Null)
+                hi_v = Some(a)
+                a
+              }
+            }
+            let hc = match hi_cdf {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, 0.0)
+                hi_cdf = Some(a)
+                a
+              }
+            }
+            if (hi_mask & bit) == 0UL {
+              hi_mask = hi_mask | bit
+              hv[s] = v
+              hi_inc_mask = hi_inc_mask | bit
+              if has_pre_cdfs {
+                hc[s] = pre_cdf
+              }
+            } else {
+              match value_sql_cmp_fast(v, hv[s]) {
+                Some(c) if c < 0 => {
+                  hv[s] = v
+                  hi_inc_mask = hi_inc_mask | bit
+                  if has_pre_cdfs {
+                    hc[s] = pre_cdf
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          Gt => {
+            let lv = match lo_v {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, @types.Value::Null)
+                lo_v = Some(a)
+                a
+              }
+            }
+            let lc = match lo_cdf {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, 0.0)
+                lo_cdf = Some(a)
+                a
+              }
+            }
+            if (lo_mask & bit) == 0UL {
+              lo_mask = lo_mask | bit
+              lv[s] = v
+              lo_inc_mask = lo_inc_mask & bit.lnot()
+              if has_pre_cdfs {
+                lc[s] = pre_cdf
+              }
+            } else {
+              match value_sql_cmp_fast(v, lv[s]) {
+                Some(c) if c > 0 || (c == 0 && (lo_inc_mask & bit) != 0UL) => {
+                  lv[s] = v
+                  lo_inc_mask = lo_inc_mask & bit.lnot()
+                  if has_pre_cdfs {
+                    lc[s] = pre_cdf
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          Ge => {
+            let lv = match lo_v {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, @types.Value::Null)
+                lo_v = Some(a)
+                a
+              }
+            }
+            let lc = match lo_cdf {
+              Some(a) => a
+              None => {
+                let a = FixedArray::make(ncols, 0.0)
+                lo_cdf = Some(a)
+                a
+              }
+            }
+            if (lo_mask & bit) == 0UL {
+              lo_mask = lo_mask | bit
+              lv[s] = v
+              lo_inc_mask = lo_inc_mask | bit
+              if has_pre_cdfs {
+                lc[s] = pre_cdf
+              }
+            } else {
+              match value_sql_cmp_fast(v, lv[s]) {
+                Some(c) if c > 0 => {
+                  lv[s] = v
+                  lo_inc_mask = lo_inc_mask | bit
+                  if has_pre_cdfs {
+                    lc[s] = pre_cdf
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => sel *= 0.33
+        }
+      }
+      PUnary(op=IsNotNull, PSlot(s)) if s >= 0 && s < ncols =>
+        nn_mask = nn_mask | (1UL << s)
+      PLit(Bool(false)) | PLit(Null) => return 0.0
+      PLit(Bool(true)) => ()
+      _ =>
+        sel *= if pre_sel >= 0.0 {
+          pre_sel
+        } else {
+          estimate_single_scan_pexpr_fast(p, ts, col_indices)
+        }
+    }
+    pi += 1
+  }
+
+  for s in 0..<ncols {
+    let bit = 1UL << s
+    let has_eq = (eq_mask & bit) != 0UL
+    let has_range = ((lo_mask | hi_mask) & bit) != 0UL
+    if has_range && !has_eq {
+      let bci = col_indices[s]
+      let cs_opt = if bci >= 0 && bci < ts.col_by_idx.length() {
+        ts.col_by_idx[bci]
+      } else {
+        None
+      }
+      match cs_opt {
+        Some(cs) => {
+          let nn = (ts.row_count - cs.null_count).to_double() / total
+          let cdf_hi = if (hi_mask & bit) != 0UL {
+            let cached = match hi_cdf {
+              Some(a) => a[s]
+              None => -1.0
+            }
+            if has_pre_cdfs && cached >= 0.0 {
+              cached
+            } else {
+              let hv = match hi_v {
+                Some(a) => a
+                None => FixedArray::make(ncols, @types.Value::Null)
+              }
+              histogram_cdf_le(cs, hv[s], (hi_inc_mask & bit) != 0UL)
+            }
+          } else {
+            1.0
+          }
+          let cdf_lo = if (lo_mask & bit) != 0UL {
+            let cached = match lo_cdf {
+              Some(a) => a[s]
+              None => -1.0
+            }
+            if has_pre_cdfs && cached >= 0.0 {
+              cached
+            } else {
+              let lv = match lo_v {
+                Some(a) => a
+                None => FixedArray::make(ncols, @types.Value::Null)
+              }
+              histogram_cdf_le(cs, lv[s], (lo_inc_mask & bit) == 0UL)
+            }
+          } else {
+            0.0
+          }
+          let interval = if cdf_hi > cdf_lo {
+            nn * (cdf_hi - cdf_lo)
+          } else {
+            eps
+          }
+          sel *= clamp_sel(interval)
+        }
+        None => sel *= 0.25
+      }
+    } else if (nn_mask & bit) != 0UL && !has_eq {
       let bci = col_indices[s]
       sel *= if bci >= 0 && bci < ts.col_by_idx.length() {
         match ts.col_by_idx[bci] {

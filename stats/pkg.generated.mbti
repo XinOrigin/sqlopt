@@ -21,9 +21,11 @@ pub fn estimate_expr_selectivity(@plan.BExpr, StatsCatalog, Map[@plan.ColId, @pl
 
 pub fn estimate_join_cardinality(Double, Double, Array[@plan.BExpr], Array[@plan.BExpr], @plan.BExpr?, @sql.JoinKind, StatsCatalog, Map[@plan.ColId, @plan.ColMeta]) -> Double
 
-pub fn estimate_scan_conjuncts_selectivity_fast(Array[@plan.PExpr], TableStats, Array[Int32]) -> Double
+pub fn estimate_scan_conjuncts_selectivity_fast(Array[@plan.PExpr], TableStats, Array[Int32], pre_sels? : FixedArray[Double]?, pre_cdfs? : FixedArray[Double]?) -> Double
 
 pub fn estimate_single_scan_pexpr_fast(@plan.PExpr, TableStats, Array[Int32]) -> Double
+
+pub fn estimate_single_scan_pexpr_fast_cdf(@plan.PExpr, TableStats, Array[Int32], FixedArray[Double], Int32) -> Double
 
 pub fn histogram_cdf_le(ColumnStats, @types.Value, Bool) -> Double
 

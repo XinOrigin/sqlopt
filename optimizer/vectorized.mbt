@@ -1607,29 +1607,39 @@ fn lower_holistic_scan(
   for p in residual_preds {
     ppreds.push(compile_pexpr_fast(p, out_cols, rec_sub))
   }
+  let mut pre_sels_opt : FixedArray[Double]? = None
+  let mut pre_cdfs_opt : FixedArray[Double]? = None
   match fast_ts_opt {
     Some(ts) if ppreds.length() > 1 => {
       let np_s = ppreds.length()
       let sels = FixedArray::make(np_s, 1.0)
+      let cdfs = FixedArray::make(np_s, -1.0)
       for pi in 0..<np_s {
-        sels[pi] = @stats.estimate_single_scan_pexpr_fast(
+        sels[pi] = @stats.estimate_single_scan_pexpr_fast_cdf(
           ppreds[pi],
           ts,
           col_indices,
+          cdfs,
+          pi,
         )
       }
       for i in 1..<np_s {
         let cs = sels[i]
+        let cc = cdfs[i]
         let cp = ppreds[i]
         let mut j = i - 1
         while j >= 0 && sels[j] > cs {
           sels[j + 1] = sels[j]
+          cdfs[j + 1] = cdfs[j]
           ppreds[j + 1] = ppreds[j]
           j -= 1
         }
         sels[j + 1] = cs
+        cdfs[j + 1] = cc
         ppreds[j + 1] = cp
       }
+      pre_sels_opt = Some(sels)
+      pre_cdfs_opt = Some(cdfs)
     }
     _ => ()
   }
@@ -1642,7 +1652,11 @@ fn lower_holistic_scan(
       if range_only_preds.is_empty() {
         (
           @stats.estimate_scan_conjuncts_selectivity_fast(
-            ppreds, ts, col_indices,
+            ppreds,
+            ts,
+            col_indices,
+            pre_sels=pre_sels_opt,
+            pre_cdfs=pre_cdfs_opt,
           ),
           1.0,
         )

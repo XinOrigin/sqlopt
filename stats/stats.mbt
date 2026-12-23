@@ -54,14 +54,19 @@ pub fn StatsCatalog::table_row_count(
   catalog : @types.Catalog,
   table_name : String,
 ) -> Double {
-  let key = table_name.to_lower()
-  match self.tables.get(key) {
+  match self.tables.get(table_name) {
     Some(ts) => ts.row_count.to_double()
-    None =>
-      match catalog.get_table(key) {
-        Some(tbl) => tbl.row_count().to_double()
-        None => 100.0
+    None => {
+      let key = table_name.to_lower()
+      match self.tables.get(key) {
+        Some(ts) => ts.row_count.to_double()
+        None =>
+          match catalog.tables.get(key) {
+            Some(tbl) => tbl.row_count().to_double()
+            None => 100.0
+          }
       }
+    }
   }
 }
 
@@ -71,8 +76,16 @@ pub fn StatsCatalog::get_col_stats(
   table_name : String,
   col_name : String,
 ) -> ColumnStats? {
-  match self.tables.get(table_name.to_lower()) {
-    Some(ts) => ts.columns.get(col_name.to_lower())
+  let ts_opt = match self.tables.get(table_name) {
+    Some(ts) => Some(ts)
+    None => self.tables.get(table_name.to_lower())
+  }
+  match ts_opt {
+    Some(ts) =>
+      match ts.columns.get(col_name) {
+        Some(cs) => Some(cs)
+        None => ts.columns.get(col_name.to_lower())
+      }
     None => None
   }
 }
@@ -1093,8 +1106,9 @@ pub fn StatsCatalog::analyze_table(
     col_map[col_name] = cs
     col_by_idx[c_idx] = Some(cs)
   }
-  self.tables[table.name.to_lower()] = {
-    table_name: table.name.to_lower(),
+  let tname = table.name.to_lower()
+  self.tables[tname] = {
+    table_name: tname,
     row_count: nrows,
     columns: col_map,
     col_by_idx,
