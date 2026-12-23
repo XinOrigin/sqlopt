@@ -72,6 +72,26 @@ priv struct HLeafBound {
   e0 : Int32
   preds : Array[HBoundPred]
   always_false : Bool
+  p_tag : Int32
+  p_data_i : FixedArray[Int32]
+  p_data_f : FixedArray[Double]
+  p_data_s : FixedArray[Int32]
+  p_valid : FixedArray[UInt64]
+  p_has_nulls : Bool
+  p_op : @sql.BinOp
+  p_rhs_i : Int32
+  p_rhs_f : Double
+  p_did : Int32
+  p_is_lt : Bool
+  p_thr : Int32
+  p_ldata : FixedArray[Int32]
+  p_rdata : FixedArray[Int32]
+  p_lvalid : FixedArray[UInt64]
+  p_rvalid : FixedArray[UInt64]
+  p_lnulls : Bool
+  p_rnulls : Bool
+  p_op2 : @sql.BinOp
+  p_rhs_i2 : Int32
 }
 
 ///|
@@ -341,6 +361,108 @@ fn bind_leaf_ir(lir : @plan.HLeafIR, catalog : @types.Catalog) -> HLeafBound? {
     }
     preds[i] = bp
   }
+  let mut p_tag = 0
+  let mut p_data_i : FixedArray[Int32] = []
+  let mut p_data_f : FixedArray[Double] = []
+  let mut p_data_s : FixedArray[Int32] = []
+  let mut p_valid : FixedArray[UInt64] = []
+  let mut p_has_nulls = false
+  let mut p_op : @sql.BinOp = Eq
+  let mut p_rhs_i = 0
+  let mut p_rhs_f = 0.0
+  let mut p_did = 0
+  let mut p_is_lt = false
+  let mut p_thr = 0
+  let mut p_ldata : FixedArray[Int32] = []
+  let mut p_rdata : FixedArray[Int32] = []
+  let mut p_lvalid : FixedArray[UInt64] = []
+  let mut p_rvalid : FixedArray[UInt64] = []
+  let mut p_lnulls = false
+  let mut p_rnulls = false
+  let mut p_op2 : @sql.BinOp = Eq
+  let mut p_rhs_i2 = 0
+  if always_false {
+    p_tag = 12
+  } else if np == 1 {
+    match preds[0] {
+      BPIntConst(data~, valid~, has_nulls~, op~, rhs~, ..) => {
+        p_tag = 1
+        p_data_i = data
+        p_valid = valid
+        p_has_nulls = has_nulls
+        p_op = op
+        p_rhs_i = rhs
+      }
+      BPFloatConst(data~, valid~, has_nulls~, op~, rhs~, ..) => {
+        p_tag = 2
+        p_data_f = data
+        p_valid = valid
+        p_has_nulls = has_nulls
+        p_op = op
+        p_rhs_f = rhs
+      }
+      BPStrEq(dict_ids~, valid~, has_nulls~, dict_id~, ..) => {
+        p_tag = 3
+        p_data_s = dict_ids
+        p_valid = valid
+        p_has_nulls = has_nulls
+        p_did = dict_id
+      }
+      BPStrNe(dict_ids~, valid~, has_nulls~, dict_id~, ..) => {
+        p_tag = 4
+        p_data_s = dict_ids
+        p_valid = valid
+        p_has_nulls = has_nulls
+        p_did = dict_id
+      }
+      BPStrCmp(dict_ids~, valid~, has_nulls~, is_lt~, threshold_did~, ..) => {
+        p_tag = 5
+        p_data_s = dict_ids
+        p_valid = valid
+        p_has_nulls = has_nulls
+        p_is_lt = is_lt
+        p_thr = threshold_did
+      }
+      BPIntColCmp(ldata~, lvalid~, lnulls~, rdata~, rvalid~, rnulls~, op~) => {
+        p_tag = 6
+        p_ldata = ldata
+        p_lvalid = lvalid
+        p_lnulls = lnulls
+        p_rdata = rdata
+        p_rvalid = rvalid
+        p_rnulls = rnulls
+        p_op = op
+      }
+      BPColIsNull(valid~, has_nulls~) => {
+        p_tag = 7
+        p_valid = valid
+        p_has_nulls = has_nulls
+      }
+      BPColIsNotNull(valid~, has_nulls~) => {
+        p_tag = 8
+        p_valid = valid
+        p_has_nulls = has_nulls
+      }
+      _ => p_tag = 10
+    }
+  } else if np == 2 {
+    match (preds[0], preds[1]) {
+      (
+        BPIntConst(data=d1, has_nulls=false, base_col=bc1, op=op1, rhs=r1, ..),
+        BPIntConst(has_nulls=false, base_col=bc2, op=op2, rhs=r2, ..),
+      ) if bc1 == bc2 => {
+        p_tag = 9
+        p_data_i = d1
+        p_op = op1
+        p_rhs_i = r1
+        p_op2 = op2
+        p_rhs_i2 = r2
+      }
+      _ => p_tag = 10
+    }
+  } else if np > 2 {
+    p_tag = 10
+  }
   Some({
     leaf_id: lir.leaf_id,
     tbl,
@@ -350,6 +472,26 @@ fn bind_leaf_ir(lir : @plan.HLeafIR, catalog : @types.Catalog) -> HLeafBound? {
     e0,
     preds,
     always_false,
+    p_tag,
+    p_data_i,
+    p_data_f,
+    p_data_s,
+    p_valid,
+    p_has_nulls,
+    p_op,
+    p_rhs_i,
+    p_rhs_f,
+    p_did,
+    p_is_lt,
+    p_thr,
+    p_ldata,
+    p_rdata,
+    p_lvalid,
+    p_rvalid,
+    p_lnulls,
+    p_rnulls,
+    p_op2,
+    p_rhs_i2,
   })
 }
 
@@ -536,6 +678,41 @@ fn eval_bound_preds_row(
   catalog : @types.Catalog,
   stats : @types.ExecStats,
 ) -> Bool raise @types.SqlOptError {
+  match leaf.p_tag {
+    0 => return true
+    1 =>
+      return !((leaf.p_has_nulls && !@types.bitmap_is_valid(leaf.p_valid, r)) ||
+        !eval_int_cmp(leaf.p_op, leaf.p_data_i[r], leaf.p_rhs_i))
+    2 =>
+      return !((leaf.p_has_nulls && !@types.bitmap_is_valid(leaf.p_valid, r)) ||
+        !eval_float_cmp(leaf.p_op, leaf.p_data_f[r], leaf.p_rhs_f))
+    3 =>
+      return !((leaf.p_has_nulls && !@types.bitmap_is_valid(leaf.p_valid, r)) ||
+        leaf.p_data_s[r] != leaf.p_did)
+    4 =>
+      return !((leaf.p_has_nulls && !@types.bitmap_is_valid(leaf.p_valid, r)) ||
+        leaf.p_data_s[r] == leaf.p_did)
+    5 =>
+      return !((leaf.p_has_nulls && !@types.bitmap_is_valid(leaf.p_valid, r)) ||
+        (if leaf.p_is_lt {
+          leaf.p_data_s[r] >= leaf.p_thr
+        } else {
+          leaf.p_data_s[r] < leaf.p_thr
+        }))
+    6 =>
+      return !((leaf.p_lnulls && !@types.bitmap_is_valid(leaf.p_lvalid, r)) ||
+        (leaf.p_rnulls && !@types.bitmap_is_valid(leaf.p_rvalid, r)) ||
+        !eval_int_cmp(leaf.p_op, leaf.p_ldata[r], leaf.p_rdata[r]))
+    7 => return leaf.p_has_nulls && !@types.bitmap_is_valid(leaf.p_valid, r)
+    8 => return !leaf.p_has_nulls || @types.bitmap_is_valid(leaf.p_valid, r)
+    9 => {
+      let v = leaf.p_data_i[r]
+      return eval_int_cmp(leaf.p_op, v, leaf.p_rhs_i) &&
+        eval_int_cmp(leaf.p_op2, v, leaf.p_rhs_i2)
+    }
+    12 => return false
+    _ => ()
+  }
   for bp in leaf.preds {
     match bp {
       BPAlwaysFalse => return false
@@ -597,6 +774,221 @@ fn eval_bound_preds_row(
     }
   }
   true
+}
+
+///|
+fn fill_blk_sel_fast(
+  leaf : HLeafBound,
+  b_lo : Int32,
+  b_hi : Int32,
+  blk_sel : FixedArray[Int32],
+  catalog : @types.Catalog,
+  stats : @types.ExecStats,
+) -> Int32 raise @types.SqlOptError {
+  let mut cnt = 0
+  match leaf.p_tag {
+    0 =>
+      for r in b_lo..<b_hi {
+        blk_sel[cnt] = r
+        cnt += 1
+      }
+    1 => {
+      let data = leaf.p_data_i
+      let op = leaf.p_op
+      let rhs = leaf.p_rhs_i
+      if !leaf.p_has_nulls {
+        for r in b_lo..<b_hi {
+          if eval_int_cmp(op, data[r], rhs) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      } else {
+        let valid = leaf.p_valid
+        for r in b_lo..<b_hi {
+          if @types.bitmap_is_valid(valid, r) && eval_int_cmp(op, data[r], rhs) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      }
+    }
+    2 => {
+      let data = leaf.p_data_f
+      let op = leaf.p_op
+      let rhs = leaf.p_rhs_f
+      if !leaf.p_has_nulls {
+        for r in b_lo..<b_hi {
+          if eval_float_cmp(op, data[r], rhs) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      } else {
+        let valid = leaf.p_valid
+        for r in b_lo..<b_hi {
+          if @types.bitmap_is_valid(valid, r) &&
+            eval_float_cmp(op, data[r], rhs) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      }
+    }
+    3 => {
+      let data = leaf.p_data_s
+      let did = leaf.p_did
+      if !leaf.p_has_nulls {
+        for r in b_lo..<b_hi {
+          if data[r] == did {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      } else {
+        let valid = leaf.p_valid
+        for r in b_lo..<b_hi {
+          if @types.bitmap_is_valid(valid, r) && data[r] == did {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      }
+    }
+    4 => {
+      let data = leaf.p_data_s
+      let did = leaf.p_did
+      if !leaf.p_has_nulls {
+        for r in b_lo..<b_hi {
+          if data[r] != did {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      } else {
+        let valid = leaf.p_valid
+        for r in b_lo..<b_hi {
+          if @types.bitmap_is_valid(valid, r) && data[r] != did {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      }
+    }
+    5 => {
+      let data = leaf.p_data_s
+      let thr = leaf.p_thr
+      let is_lt = leaf.p_is_lt
+      if !leaf.p_has_nulls {
+        if is_lt {
+          for r in b_lo..<b_hi {
+            if data[r] < thr {
+              blk_sel[cnt] = r
+              cnt += 1
+            }
+          }
+        } else {
+          for r in b_lo..<b_hi {
+            if data[r] >= thr {
+              blk_sel[cnt] = r
+              cnt += 1
+            }
+          }
+        }
+      } else {
+        let valid = leaf.p_valid
+        if is_lt {
+          for r in b_lo..<b_hi {
+            if @types.bitmap_is_valid(valid, r) && data[r] < thr {
+              blk_sel[cnt] = r
+              cnt += 1
+            }
+          }
+        } else {
+          for r in b_lo..<b_hi {
+            if @types.bitmap_is_valid(valid, r) && data[r] >= thr {
+              blk_sel[cnt] = r
+              cnt += 1
+            }
+          }
+        }
+      }
+    }
+    6 => {
+      let ld = leaf.p_ldata
+      let rd = leaf.p_rdata
+      let op = leaf.p_op
+      if !leaf.p_lnulls && !leaf.p_rnulls {
+        for r in b_lo..<b_hi {
+          if eval_int_cmp(op, ld[r], rd[r]) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      } else {
+        let lv = leaf.p_lvalid
+        let rv = leaf.p_rvalid
+        let ln = leaf.p_lnulls
+        let rn = leaf.p_rnulls
+        for r in b_lo..<b_hi {
+          if (!ln || @types.bitmap_is_valid(lv, r)) &&
+            (!rn || @types.bitmap_is_valid(rv, r)) &&
+            eval_int_cmp(op, ld[r], rd[r]) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      }
+    }
+    7 =>
+      if leaf.p_has_nulls {
+        let valid = leaf.p_valid
+        for r in b_lo..<b_hi {
+          if !@types.bitmap_is_valid(valid, r) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      }
+    8 =>
+      if !leaf.p_has_nulls {
+        for r in b_lo..<b_hi {
+          blk_sel[cnt] = r
+          cnt += 1
+        }
+      } else {
+        let valid = leaf.p_valid
+        for r in b_lo..<b_hi {
+          if @types.bitmap_is_valid(valid, r) {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        }
+      }
+    9 => {
+      let data = leaf.p_data_i
+      let op1 = leaf.p_op
+      let r1 = leaf.p_rhs_i
+      let op2 = leaf.p_op2
+      let r2 = leaf.p_rhs_i2
+      for r in b_lo..<b_hi {
+        let v = data[r]
+        if eval_int_cmp(op1, v, r1) && eval_int_cmp(op2, v, r2) {
+          blk_sel[cnt] = r
+          cnt += 1
+        }
+      }
+    }
+    12 => ()
+    _ =>
+      for r in b_lo..<b_hi {
+        if eval_bound_preds_row(leaf, r, catalog, stats) {
+          blk_sel[cnt] = r
+          cnt += 1
+        }
+      }
+  }
+  cnt
 }
 
 ///|
@@ -4601,35 +4993,6 @@ fn leaf_in_array(lid : Int32, arr : FixedArray[Int32]) -> Bool {
 }
 
 ///|
-fn eval_dleaf_single_pred(
-  tag : Int32,
-  dr : Int32,
-  idata : FixedArray[Int32],
-  iop : @sql.BinOp,
-  irhs : Int32,
-  irhs2 : Int32,
-  iop2 : @sql.BinOp,
-  sdata : FixedArray[Int32],
-  sdid : Int32,
-  fdata : FixedArray[Double],
-  fop : @sql.BinOp,
-  frhs : Double,
-) -> Bool {
-  if tag == 1 {
-    eval_int_cmp(iop, idata[dr], irhs)
-  } else if tag == 2 {
-    sdata[dr] == sdid
-  } else if tag == 3 {
-    eval_float_cmp(fop, fdata[dr], frhs)
-  } else if tag == 4 {
-    let v = idata[dr]
-    eval_int_cmp(iop, v, irhs) && eval_int_cmp(iop2, v, irhs2)
-  } else {
-    true
-  }
-}
-
-///|
 fn exec_0step_scan_into_sink(
   dleaf : HLeafBound,
   kh : HKeyRangeFilter?,
@@ -4836,56 +5199,25 @@ fn exec_pk_pipeline_into_sink(
   let syns = dleaf.ct.synopses
   let nfp = dleaf.preds.length()
   let mut d_tag = 5
-  let mut d_idata : FixedArray[Int32] = []
-  let mut d_iop : @sql.BinOp = Eq
-  let mut d_irhs = 0
-  let mut d_iop2 : @sql.BinOp = Eq
-  let mut d_irhs2 = 0
-  let mut d_sdata : FixedArray[Int32] = []
-  let mut d_sdid = 0
-  let mut d_fdata : FixedArray[Double] = []
-  let mut d_fop : @sql.BinOp = Eq
-  let mut d_frhs = 0.0
   if nfp == 0 {
     d_tag = 0
   } else if nfp == 1 {
     match dleaf.preds[0] {
-      BPIntConst(data~, has_nulls=false, op~, rhs~, ..) => {
-        d_tag = 1
-        d_idata = data
-        d_iop = op
-        d_irhs = rhs
-      }
-      BPStrEq(dict_ids~, has_nulls=false, dict_id~, ..) => {
-        d_tag = 2
-        d_sdata = dict_ids
-        d_sdid = dict_id
-      }
-      BPFloatConst(data~, has_nulls=false, op~, rhs~, ..) => {
-        d_tag = 3
-        d_fdata = data
-        d_fop = op
-        d_frhs = rhs
-      }
+      BPIntConst(has_nulls=false, ..) => d_tag = 1
+      BPStrEq(has_nulls=false, ..) => d_tag = 2
+      BPFloatConst(has_nulls=false, ..) => d_tag = 3
       _ => ()
     }
   } else if nfp == 2 {
     match (dleaf.preds[0], dleaf.preds[1]) {
       (
-        BPIntConst(data=d1, has_nulls=false, base_col=bc1, op=op1, rhs=r1, ..),
-        BPIntConst(has_nulls=false, base_col=bc2, op=op2, rhs=r2, ..),
-      ) if bc1 == bc2 => {
-        d_tag = 4
-        d_idata = d1
-        d_iop = op1
-        d_irhs = r1
-        d_iop2 = op2
-        d_irhs2 = r2
-      }
+        BPIntConst(has_nulls=false, base_col=bc1, ..),
+        BPIntConst(has_nulls=false, base_col=bc2, ..),
+      ) if bc1 == bc2 => d_tag = 4
       _ => ()
     }
   }
-  let blk_sel : FixedArray[Int32] = if d_tag == 5 {
+  let blk_sel : FixedArray[Int32] = if d_tag != 0 {
     FixedArray::make(64, 0)
   } else {
     []
@@ -5172,8 +5504,9 @@ fn exec_pk_pipeline_into_sink(
   let mut base = s0 >> 6 << 6
   while base < e0 && !sink.stopped {
     let mut all_pass = false
-    let cnt = if d_tag == 5 {
-      fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
+    let mut cnt = 0
+    if d_tag == 5 {
+      cnt = fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
     } else {
       let w = base >> 6
       if !check_word_kr_bound(kh, syns, w) {
@@ -5209,21 +5542,26 @@ fn exec_pk_pipeline_into_sink(
           base + 64
         }) -
         (if s0 > base { s0 } else { base })
-      -1
+      if d_tag != 0 {
+        let b_lo0 = if s0 > base { s0 } else { base }
+        let b_hi0 = if e0 < base + 64 { e0 } else { base + 64 }
+        if all_pass {
+          let mut c = 0
+          for r in b_lo0..<b_hi0 {
+            blk_sel[c] = r
+            c += 1
+          }
+          cnt = c
+        } else {
+          cnt = fill_blk_sel_fast(dleaf, b_lo0, b_hi0, blk_sel, catalog, stats)
+        }
+      }
     }
     let b_lo = if s0 > base { s0 } else { base }
     let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
-    let iter_n = if d_tag == 5 { cnt } else { b_hi - b_lo }
+    let iter_n = if d_tag == 0 { b_hi - b_lo } else { cnt }
     for i in 0..<iter_n {
-      let dr = if d_tag == 5 { blk_sel[i] } else { b_lo + i }
-      if d_tag != 5 &&
-        !all_pass &&
-        !eval_dleaf_single_pred(
-          d_tag, dr, d_idata, d_iop, d_irhs, d_irhs2, d_iop2, d_sdata, d_sdid, d_fdata,
-          d_fop, d_frhs,
-        ) {
-        continue
-      }
+      let dr = if d_tag == 0 { b_lo + i } else { blk_sel[i] }
       cur_rows[d_lid] = dr
       let mut ok = true
       for j in 0..<npk {
@@ -5680,56 +6018,25 @@ fn exec_static_index_pipeline_into_sink(
   let syns = dleaf.ct.synopses
   let nfp = dleaf.preds.length()
   let mut d_tag = 5
-  let mut d_idata : FixedArray[Int32] = []
-  let mut d_iop : @sql.BinOp = Eq
-  let mut d_irhs = 0
-  let mut d_iop2 : @sql.BinOp = Eq
-  let mut d_irhs2 = 0
-  let mut d_sdata : FixedArray[Int32] = []
-  let mut d_sdid = 0
-  let mut d_fdata : FixedArray[Double] = []
-  let mut d_fop : @sql.BinOp = Eq
-  let mut d_frhs = 0.0
   if nfp == 0 {
     d_tag = 0
   } else if nfp == 1 {
     match dleaf.preds[0] {
-      BPIntConst(data~, has_nulls=false, op~, rhs~, ..) => {
-        d_tag = 1
-        d_idata = data
-        d_iop = op
-        d_irhs = rhs
-      }
-      BPStrEq(dict_ids~, has_nulls=false, dict_id~, ..) => {
-        d_tag = 2
-        d_sdata = dict_ids
-        d_sdid = dict_id
-      }
-      BPFloatConst(data~, has_nulls=false, op~, rhs~, ..) => {
-        d_tag = 3
-        d_fdata = data
-        d_fop = op
-        d_frhs = rhs
-      }
+      BPIntConst(has_nulls=false, ..) => d_tag = 1
+      BPStrEq(has_nulls=false, ..) => d_tag = 2
+      BPFloatConst(has_nulls=false, ..) => d_tag = 3
       _ => ()
     }
   } else if nfp == 2 {
     match (dleaf.preds[0], dleaf.preds[1]) {
       (
-        BPIntConst(data=d1, has_nulls=false, base_col=bc1, op=op1, rhs=r1, ..),
-        BPIntConst(has_nulls=false, base_col=bc2, op=op2, rhs=r2, ..),
-      ) if bc1 == bc2 => {
-        d_tag = 4
-        d_idata = d1
-        d_iop = op1
-        d_irhs = r1
-        d_iop2 = op2
-        d_irhs2 = r2
-      }
+        BPIntConst(has_nulls=false, base_col=bc1, ..),
+        BPIntConst(has_nulls=false, base_col=bc2, ..),
+      ) if bc1 == bc2 => d_tag = 4
       _ => ()
     }
   }
-  let blk_sel : FixedArray[Int32] = if d_tag == 5 {
+  let blk_sel : FixedArray[Int32] = if d_tag != 0 {
     FixedArray::make(64, 0)
   } else {
     []
@@ -5742,8 +6049,9 @@ fn exec_static_index_pipeline_into_sink(
 
   while base < e0 && !sink.stopped {
     let mut all_pass = false
-    let cnt = if d_tag == 5 {
-      fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
+    let mut cnt = 0
+    if d_tag == 5 {
+      cnt = fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
     } else {
       let w = base >> 6
       if !check_word_kr_bound(kh, syns, w) {
@@ -5779,22 +6087,27 @@ fn exec_static_index_pipeline_into_sink(
           base + 64
         }) -
         (if s0 > base { s0 } else { base })
-      -1
+      if d_tag != 0 {
+        let b_lo0 = if s0 > base { s0 } else { base }
+        let b_hi0 = if e0 < base + 64 { e0 } else { base + 64 }
+        if all_pass {
+          let mut c = 0
+          for r in b_lo0..<b_hi0 {
+            blk_sel[c] = r
+            c += 1
+          }
+          cnt = c
+        } else {
+          cnt = fill_blk_sel_fast(dleaf, b_lo0, b_hi0, blk_sel, catalog, stats)
+        }
+      }
     }
     let b_lo = if s0 > base { s0 } else { base }
     let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
-    let iter_n = if d_tag == 5 { cnt } else { b_hi - b_lo }
+    let iter_n = if d_tag == 0 { b_hi - b_lo } else { cnt }
 
     for i in 0..<iter_n {
-      let dr = if d_tag == 5 { blk_sel[i] } else { b_lo + i }
-      if d_tag != 5 &&
-        !all_pass &&
-        !eval_dleaf_single_pred(
-          d_tag, dr, d_idata, d_iop, d_irhs, d_irhs2, d_iop2, d_sdata, d_sdid, d_fdata,
-          d_fop, d_frhs,
-        ) {
-        continue
-      }
+      let dr = if d_tag == 0 { b_lo + i } else { blk_sel[i] }
       cur_rows[d_lid] = dr
 
       let mut si = 0
@@ -6222,23 +6535,10 @@ fn exec_root_linear_into_sink(
         } else {
           2
         }
-        let blk_sel : FixedArray[Int32] = if d_pred_tag == 2 {
+        let blk_sel : FixedArray[Int32] = if d_pred_tag != 0 {
           FixedArray::make(64, 0)
         } else {
           []
-        }
-        let mut p_int_data : FixedArray[Int32] = []
-        let mut p_int_op : @sql.BinOp = Eq
-        let mut p_int_rhs = 0
-        if d_pred_tag == 1 {
-          match dleaf.preds[0] {
-            BPIntConst(data~, op~, rhs~, ..) => {
-              p_int_data = data
-              p_int_op = op
-              p_int_rhs = rhs
-            }
-            _ => ()
-          }
         }
         let is_cnt_cnt = sink.aggs.length() == 2 &&
           sink.aggs[0] is HACountStar &&
@@ -6266,8 +6566,9 @@ fn exec_root_linear_into_sink(
         let mut base = s0 >> 6 << 6
         while base < e0 && !sink.stopped {
           let mut all_pass = false
-          let cnt = if d_pred_tag == 2 {
-            fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
+          let mut cnt = 0
+          if d_pred_tag == 2 {
+            cnt = fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
           } else {
             let w = base >> 6
             if !check_word_kr_bound(kh, syns, w) {
@@ -6291,20 +6592,30 @@ fn exec_root_linear_into_sink(
                 base + 64
               }) -
               (if s0 > base { s0 } else { base })
-            -1
+            if d_pred_tag != 0 {
+              let b_lo0 = if s0 > base { s0 } else { base }
+              let b_hi0 = if e0 < base + 64 { e0 } else { base + 64 }
+              if all_pass {
+                let mut c = 0
+                for r in b_lo0..<b_hi0 {
+                  blk_sel[c] = r
+                  c += 1
+                }
+                cnt = c
+              } else {
+                cnt = fill_blk_sel_fast(
+                  dleaf, b_lo0, b_hi0, blk_sel, catalog, stats,
+                )
+              }
+            }
           }
           let b_lo = if s0 > base { s0 } else { base }
           let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
-          let iter_n = if d_pred_tag == 2 { cnt } else { b_hi - b_lo }
+          let iter_n = if d_pred_tag == 0 { b_hi - b_lo } else { cnt }
           match fast_cnt_cnt {
             Some(gdi) =>
               for i in 0..<iter_n {
-                let dr = if d_pred_tag == 2 { blk_sel[i] } else { b_lo + i }
-                if d_pred_tag == 1 &&
-                  !all_pass &&
-                  !eval_int_cmp(p_int_op, p_int_data[dr], p_int_rhs) {
-                  continue
-                }
+                let dr = if d_pred_tag == 0 { b_lo + i } else { blk_sel[i] }
                 step_probed += 1
                 let gid = gdi[dr]
                 let kv = key_data[dr]
@@ -6322,12 +6633,7 @@ fn exec_root_linear_into_sink(
               }
             None =>
               for i in 0..<iter_n {
-                let dr = if d_pred_tag == 2 { blk_sel[i] } else { b_lo + i }
-                if d_pred_tag == 1 &&
-                  !all_pass &&
-                  !eval_int_cmp(p_int_op, p_int_data[dr], p_int_rhs) {
-                  continue
-                }
+                let dr = if d_pred_tag == 0 { b_lo + i } else { blk_sel[i] }
                 step_probed += 1
                 cur_rows[d_lid] = dr
                 let gid = match dd_pair {
@@ -6455,31 +6761,12 @@ fn exec_root_linear_into_sink(
         let cs_ok = !csr_leaf.always_false && cs_s0 < cs_e0
         let no_preds = csr_leaf.preds.is_empty()
         let mut d_range_ok = false
-        let mut dr_data : FixedArray[Int32] = []
-        let mut dr_op1 : @sql.BinOp = Eq
-        let mut dr_r1 = 0
-        let mut dr_op2 : @sql.BinOp = Eq
-        let mut dr_r2 = 0
         if dleaf.preds.length() == 2 {
           match (dleaf.preds[0], dleaf.preds[1]) {
             (
-              BPIntConst(
-                data=d1,
-                has_nulls=false,
-                base_col=bc1,
-                op=op1,
-                rhs=r1,
-                ..
-              ),
-              BPIntConst(has_nulls=false, base_col=bc2, op=op2, rhs=r2, ..),
-            ) if bc1 == bc2 => {
-              d_range_ok = true
-              dr_data = d1
-              dr_op1 = op1
-              dr_r1 = r1
-              dr_op2 = op2
-              dr_r2 = r2
-            }
+              BPIntConst(has_nulls=false, base_col=bc1, ..),
+              BPIntConst(has_nulls=false, base_col=bc2, ..),
+            ) if bc1 == bc2 => d_range_ok = true
             _ => ()
           }
         }
@@ -6521,22 +6808,22 @@ fn exec_root_linear_into_sink(
             let b_lo0 = if s0 > base { s0 } else { base }
             let b_hi0 = if e0 < base + 64 { e0 } else { base + 64 }
             stats.logical_rows_scanned += b_hi0 - b_lo0
-            -1
+            if all_pass {
+              let mut c = 0
+              for r in b_lo0..<b_hi0 {
+                blk_sel[c] = r
+                c += 1
+              }
+              c
+            } else {
+              fill_blk_sel_fast(dleaf, b_lo0, b_hi0, blk_sel, catalog, stats)
+            }
           } else {
             fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
           }
-          let b_lo = if s0 > base { s0 } else { base }
-          let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
-          let iter_n = if d_range_ok { b_hi - b_lo } else { cnt }
+          let iter_n = cnt
           for i in 0..<iter_n {
-            let dr = if d_range_ok { b_lo + i } else { blk_sel[i] }
-            if d_range_ok && !all_pass {
-              let dv = dr_data[dr]
-              if !eval_int_cmp(dr_op1, dv, dr_r1) ||
-                !eval_int_cmp(dr_op2, dv, dr_r2) {
-                continue
-              }
-            }
+            let dr = blk_sel[i]
             cur_rows[dleaf.leaf_id] = dr
             let kr = cur_rows[key_leaf]
             step_probed += 1
@@ -8779,10 +9066,17 @@ fn try_exec_holistic_prog(
   stats : @types.ExecStats,
 ) -> @types.QueryResult? raise @types.SqlOptError {
   let nleaves = prog.leaves.length()
-  let leaves : Array[HLeafBound] = []
-  for i in 0..<nleaves {
+  if nleaves == 0 {
+    return None
+  }
+  let first_leaf = match bind_leaf_ir(prog.leaves[0], catalog) {
+    Some(lb) => lb
+    None => return None
+  }
+  let leaves : Array[HLeafBound] = Array::make(nleaves, first_leaf)
+  for i in 1..<nleaves {
     match bind_leaf_ir(prog.leaves[i], catalog) {
-      Some(lb) => leaves.push(lb)
+      Some(lb) => leaves[i] = lb
       None => return None
     }
   }
