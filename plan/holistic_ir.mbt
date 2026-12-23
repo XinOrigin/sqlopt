@@ -45,6 +45,7 @@ pub(all) enum HPredIR {
 }
 
 ///|
+#valtype
 #derive(@debug.Debug)
 pub(all) struct HLeafIR {
   leaf_id : Int32
@@ -186,6 +187,7 @@ pub(all) struct HolisticProgram {
 }
 
 ///|
+#valtype
 priv struct HSlotIR {
   leaf_id : Int32
   base_col : Int32
@@ -685,6 +687,9 @@ fn filter_live_leaves_fa(
   }
   if cnt == 0 {
     return []
+  }
+  if cnt == all_leaves.length() {
+    return all_leaves
   }
   let out = FixedArray::make(cnt, 0)
   let mut j = 0

@@ -186,7 +186,7 @@ fn enforce_sort_order(
     est_rows: cc.est_rows,
     total_cost: cc.total_cost + scost,
   })
-  Some((sorted, required.copy()))
+  Some((sorted, required))
 }
 
 ///|
@@ -489,18 +489,25 @@ fn extract_pure_col_keys(
   lkeys : Array[@plan.BExpr],
   rkeys : Array[@plan.BExpr],
 ) -> (Array[@plan.ColId], Array[@plan.ColId], Bool) {
-  let lc : Array[@plan.ColId] = []
-  let rc : Array[@plan.ColId] = []
-  if lkeys.is_empty() {
-    return (lc, rc, false)
+  let n = lkeys.length()
+  if n == 0 {
+    return ([], [], false)
   }
-  for i in 0..<lkeys.length() {
+  for i in 0..<n {
+    match (lkeys[i], rkeys[i]) {
+      (Col(_), Col(_)) => ()
+      _ => return ([], [], false)
+    }
+  }
+  let lc : Array[@plan.ColId] = Array(capacity=n)
+  let rc : Array[@plan.ColId] = Array(capacity=n)
+  for i in 0..<n {
     match (lkeys[i], rkeys[i]) {
       (Col(a), Col(b)) => {
         lc.push(a)
         rc.push(b)
       }
-      _ => return ([], [], false)
+      _ => ()
     }
   }
   (lc, rc, true)

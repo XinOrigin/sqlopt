@@ -28,6 +28,50 @@ fn is_nonempty_side_expr(
 }
 
 ///|
+fn schema_bits_ok(schema : Array[@plan.ColMeta]) -> (UInt64, Bool) {
+  let mut bits = 0UL
+  for c in schema {
+    let id = c.col_id.id
+    if id >= 0 && id < 63 {
+      bits = bits | (1UL << id)
+    } else {
+      return (bits, false)
+    }
+  }
+  (bits, true)
+}
+
+///|
+fn side_ok_bits(expr : @plan.BExpr, avail_bits : UInt64) -> Bool {
+  match expr {
+    Col(cid) => {
+      let id = cid.id
+      id >= 0 && id < 63 && ((avail_bits >> id) & 1UL) != 0UL
+    }
+    Lit(_) | OuterCol(_) => false
+    _ =>
+      if @plan.contains_subquery(expr) {
+        false
+      } else {
+        let b = expr_col_bits(expr)
+        b != 0UL && (b & (1UL << 63)) == 0UL && (b & avail_bits) == b
+      }
+  }
+}
+
+///|
+fn side_ok(
+  expr : @plan.BExpr,
+  bits : UInt64,
+  map_opt : Map[@plan.ColId, Bool]?,
+) -> Bool {
+  match map_opt {
+    Some(m) => is_nonempty_side_expr(expr, m)
+    None => side_ok_bits(expr, bits)
+  }
+}
+
+///|
 /// Decompose a join `ON` condition into aligned `(left_keys, right_keys, residual)`.
 /// Automatically flips `right_expr = left_expr` into `(left_expr, right_expr)` and
 /// rejects constant or cross-referenced expressions into `residual`.
@@ -42,25 +86,53 @@ pub fn extract_equi_join_keys(
   match cond {
     None => return (lkeys, rkeys, None)
     Some(c) => {
-      let l_avail = schema_col_set(lschema)
-      let r_avail = schema_col_set(rschema)
-      let parts : Array[@plan.BExpr] = []
-      @plan.split_conjuncts(c, parts)
-      for p in parts {
-        match p {
-          Binary(op=Eq, a, b) =>
-            if is_nonempty_side_expr(a, l_avail) &&
-              is_nonempty_side_expr(b, r_avail) {
-              lkeys.push(a)
-              rkeys.push(b)
-            } else if is_nonempty_side_expr(b, l_avail) &&
-              is_nonempty_side_expr(a, r_avail) {
-              lkeys.push(b)
-              rkeys.push(a)
-            } else {
-              residuals.push(p)
+      let (l_bits, l_ok) = schema_bits_ok(lschema)
+      let (r_bits, r_ok) = schema_bits_ok(rschema)
+      let use_bits = l_ok && r_ok
+      let l_avail_opt : Map[@plan.ColId, Bool]? = if use_bits {
+        None
+      } else {
+        Some(schema_col_set(lschema))
+      }
+      let r_avail_opt : Map[@plan.ColId, Bool]? = if use_bits {
+        None
+      } else {
+        Some(schema_col_set(rschema))
+      }
+      match c {
+        Binary(op=Eq, a, b) => {
+          if side_ok(a, l_bits, l_avail_opt) && side_ok(b, r_bits, r_avail_opt) {
+            lkeys.push(a)
+            rkeys.push(b)
+            return (lkeys, rkeys, None)
+          }
+          if side_ok(b, l_bits, l_avail_opt) && side_ok(a, r_bits, r_avail_opt) {
+            lkeys.push(b)
+            rkeys.push(a)
+            return (lkeys, rkeys, None)
+          }
+          return (lkeys, rkeys, Some(c))
+        }
+        _ => {
+          let parts : Array[@plan.BExpr] = []
+          @plan.split_conjuncts(c, parts)
+          for p in parts {
+            match p {
+              Binary(op=Eq, a, b) =>
+                if side_ok(a, l_bits, l_avail_opt) &&
+                  side_ok(b, r_bits, r_avail_opt) {
+                  lkeys.push(a)
+                  rkeys.push(b)
+                } else if side_ok(b, l_bits, l_avail_opt) &&
+                  side_ok(a, r_bits, r_avail_opt) {
+                  lkeys.push(b)
+                  rkeys.push(a)
+                } else {
+                  residuals.push(p)
+                }
+              _ => residuals.push(p)
             }
-          _ => residuals.push(p)
+          }
         }
       }
     }
@@ -74,8 +146,7 @@ pub fn extract_equi_join_keys(
 }
 
 ///|
-/// Build a `PHashJoin` when ≥ 1 equi-join key exists, otherwise fall back to `PNestedLoopJoin`.
-pub fn build_hash_or_nl_join(
+fn build_hash_or_nl_join_keys(
   lphys : @plan.PhysicalPlan,
   rphys : @plan.PhysicalPlan,
   lschema : Array[@plan.ColMeta],
@@ -84,20 +155,13 @@ pub fn build_hash_or_nl_join(
   cond : @plan.BExpr?,
   est_rows_override : Double?,
   rec_sub : (@plan.LogicalPlan) -> @plan.PhysicalPlan raise @types.SqlOptError,
-  allow_cbo~ : Bool = false,
+  allow_cbo : Bool,
+  lkeys_b : Array[@plan.BExpr],
+  rkeys_b : Array[@plan.BExpr],
+  residual_b : @plan.BExpr?,
 ) -> @plan.PhysicalPlan raise @types.SqlOptError {
-  let combined_schema : Array[@plan.ColMeta] = []
-  for c in lschema {
-    combined_schema.push(c)
-  }
-  for c in rschema {
-    combined_schema.push(c)
-  }
   let lc = lphys.cost()
   let rc = rphys.cost()
-  let (lkeys_b, rkeys_b, residual_b) = extract_equi_join_keys(
-    cond, lschema, rschema,
-  )
   if kind != Cross && lkeys_b.length() > 0 {
     let left_keys : Array[@plan.PExpr] = []
     for lk in lkeys_b {
@@ -108,7 +172,16 @@ pub fn build_hash_or_nl_join(
       right_keys.push(@plan.compile_pexpr(rk, rschema, rec_sub))
     }
     let residual : @plan.PExpr? = match residual_b {
-      Some(rb) => Some(@plan.compile_pexpr(rb, combined_schema, rec_sub))
+      Some(rb) => {
+        let combined_schema : Array[@plan.ColMeta] = []
+        for c in lschema {
+          combined_schema.push(c)
+        }
+        for c in rschema {
+          combined_schema.push(c)
+        }
+        Some(@plan.compile_pexpr(rb, combined_schema, rec_sub))
+      }
       None => None
     }
     let est_rows = match est_rows_override {
@@ -202,7 +275,16 @@ pub fn build_hash_or_nl_join(
     )
   } else {
     let pcond : @plan.PExpr? = match cond {
-      Some(c) => Some(@plan.compile_pexpr(c, combined_schema, rec_sub))
+      Some(c) => {
+        let combined_schema : Array[@plan.ColMeta] = []
+        for lc_ in lschema {
+          combined_schema.push(lc_)
+        }
+        for rc_ in rschema {
+          combined_schema.push(rc_)
+        }
+        Some(@plan.compile_pexpr(c, combined_schema, rec_sub))
+      }
       None => None
     }
     let raw_pairs = lc.est_rows * rc.est_rows
@@ -245,6 +327,28 @@ pub fn build_hash_or_nl_join(
       cost~,
     )
   }
+}
+
+///|
+/// Build a `PHashJoin` when ≥ 1 equi-join key exists, otherwise fall back to `PNestedLoopJoin`.
+pub fn build_hash_or_nl_join(
+  lphys : @plan.PhysicalPlan,
+  rphys : @plan.PhysicalPlan,
+  lschema : Array[@plan.ColMeta],
+  rschema : Array[@plan.ColMeta],
+  kind : @sql.JoinKind,
+  cond : @plan.BExpr?,
+  est_rows_override : Double?,
+  rec_sub : (@plan.LogicalPlan) -> @plan.PhysicalPlan raise @types.SqlOptError,
+  allow_cbo~ : Bool = false,
+) -> @plan.PhysicalPlan raise @types.SqlOptError {
+  let (lkeys_b, rkeys_b, residual_b) = extract_equi_join_keys(
+    cond, lschema, rschema,
+  )
+  build_hash_or_nl_join_keys(
+    lphys, rphys, lschema, rschema, kind, cond, est_rows_override, rec_sub, allow_cbo,
+    lkeys_b, rkeys_b, residual_b,
+  )
 }
 
 ///|
