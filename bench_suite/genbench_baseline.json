@@ -1,0 +1,191 @@
+{
+  "scale": 50,
+  "level": "O7_HolisticFusion",
+  "total_work": 204356,
+  "total_logical_work": 507461,
+  "total_plan_us": 136.5629,
+  "total_exec_us": 51566.60820000001,
+  "queries": [
+    {
+      "id": "G01",
+      "rows": 12,
+      "work": 49441,
+      "logical_work": 39024,
+      "exec_us": 855.8459,
+      "plan_us": 3.1542000000000003,
+      "holistic": false
+    },
+    {
+      "id": "G02",
+      "rows": 15,
+      "work": 330,
+      "logical_work": 20909,
+      "exec_us": 396.89590000000004,
+      "plan_us": 3.6834000000000002,
+      "holistic": true
+    },
+    {
+      "id": "G03",
+      "rows": 10,
+      "work": 10383,
+      "logical_work": 46445,
+      "exec_us": 898.825,
+      "plan_us": 10.0083,
+      "holistic": true
+    },
+    {
+      "id": "G04",
+      "rows": 5,
+      "work": 443,
+      "logical_work": 36060,
+      "exec_us": 230.22089999999997,
+      "plan_us": 7.8209,
+      "holistic": true
+    },
+    {
+      "id": "G05",
+      "rows": 25,
+      "work": 100,
+      "logical_work": 6482,
+      "exec_us": 131.30419999999998,
+      "plan_us": 13.2583,
+      "holistic": true
+    },
+    {
+      "id": "G06",
+      "rows": 3,
+      "work": 64,
+      "logical_work": 4426,
+      "exec_us": 43.7167,
+      "plan_us": 8.1541,
+      "holistic": true
+    },
+    {
+      "id": "G07",
+      "rows": 10,
+      "work": 4342,
+      "logical_work": 21626,
+      "exec_us": 323.2833,
+      "plan_us": 3.5208,
+      "holistic": false
+    },
+    {
+      "id": "G08",
+      "rows": 4,
+      "work": 57,
+      "logical_work": 3337,
+      "exec_us": 6.3957999999999995,
+      "plan_us": 6.1542,
+      "holistic": true
+    },
+    {
+      "id": "G09",
+      "rows": 5,
+      "work": 118,
+      "logical_work": 10372,
+      "exec_us": 110.6541,
+      "plan_us": 5.9792000000000005,
+      "holistic": true
+    },
+    {
+      "id": "G10",
+      "rows": 2,
+      "work": 12214,
+      "logical_work": 13600,
+      "exec_us": 879.3708,
+      "plan_us": 3.2042,
+      "holistic": true
+    },
+    {
+      "id": "G11",
+      "rows": 10,
+      "work": 129,
+      "logical_work": 8020,
+      "exec_us": 142.13330000000002,
+      "plan_us": 2.3125,
+      "holistic": true
+    },
+    {
+      "id": "G12",
+      "rows": 5,
+      "work": 379,
+      "logical_work": 27842,
+      "exec_us": 130.42919999999998,
+      "plan_us": 7.7082999999999995,
+      "holistic": false
+    },
+    {
+      "id": "G13",
+      "rows": 5,
+      "work": 3076,
+      "logical_work": 5246,
+      "exec_us": 65.4125,
+      "plan_us": 6.125,
+      "holistic": false
+    },
+    {
+      "id": "G14",
+      "rows": 1,
+      "work": 83617,
+      "logical_work": 30000,
+      "exec_us": 43814.65,
+      "plan_us": 1.8333000000000002,
+      "holistic": false
+    },
+    {
+      "id": "G15",
+      "rows": 15,
+      "work": 500,
+      "logical_work": 31911,
+      "exec_us": 332.0917,
+      "plan_us": 7.8667,
+      "holistic": true
+    },
+    {
+      "id": "G16",
+      "rows": 20,
+      "work": 17773,
+      "logical_work": 13339,
+      "exec_us": 373.5792,
+      "plan_us": 4.3667,
+      "holistic": false
+    },
+    {
+      "id": "G17",
+      "rows": 5,
+      "work": 10189,
+      "logical_work": 31929,
+      "exec_us": 623.7542000000001,
+      "plan_us": 7.3667,
+      "holistic": false
+    },
+    {
+      "id": "G18",
+      "rows": 12,
+      "work": 6401,
+      "logical_work": 60649,
+      "exec_us": 590.35,
+      "plan_us": 5.5375,
+      "holistic": false
+    },
+    {
+      "id": "G19",
+      "rows": 16,
+      "work": 658,
+      "logical_work": 85835,
+      "exec_us": 932.225,
+      "plan_us": 11.4,
+      "holistic": true
+    },
+    {
+      "id": "G20",
+      "rows": 10,
+      "work": 4142,
+      "logical_work": 10409,
+      "exec_us": 366.1375,
+      "plan_us": 10.5625,
+      "holistic": true
+    }
+  ],
+  "holistic": 12
+}

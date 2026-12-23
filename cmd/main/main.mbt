@@ -207,8 +207,169 @@ fn run_conformance_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
 }
 
 ///|
+fn run_genbench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
+  let scale = if args.length() > 2 { parse_pos_int(args[2], 50) } else { 50 }
+  let lv = if args.length() > 3 {
+    parse_opt_level(args[3])
+  } else {
+    O7_HolisticFusion
+  }
+  let (cat, stats) = @bench_suite.build_tpch_catalog(scale~)
+  let queries = @bench_suite.generic_queries()
+  let (s, _) = @bench_suite.evaluate_generic_suite(cat, stats, lv, repeats=10)
+  println(
+    "### Generic 20-Query Anti-Overfit Suite (`" +
+    lv.name() +
+    "`, scale=" +
+    scale.to_string() +
+    ")",
+  )
+  println(
+    "- Total Work: **" +
+    s.total_work.to_string() +
+    "** | Logical Work: **" +
+    s.total_logical_work.to_string() +
+    "**",
+  )
+  println(
+    "- Total Plan Time (us): **" +
+    round1(s.total_plan_time_us) +
+    "** | Total Exec Time (us): **" +
+    round1(s.total_exec_time_us) +
+    "**",
+  )
+  println("")
+  println(
+    "| Query | Rows Out | Work | Logical | Exec (us) | Plan (us) | Holistic |",
+  )
+  println("| :--- | ---: | ---: | ---: | ---: | ---: | :---: |")
+  let mut holistic_cnt = 0
+  let json = StringBuilder()
+  json.write_string(
+    "GENBENCH_JSON:{\"scale\":" +
+    scale.to_string() +
+    ",\"level\":\"" +
+    lv.name() +
+    "\",\"total_work\":" +
+    s.total_work.to_string() +
+    ",\"total_logical_work\":" +
+    s.total_logical_work.to_string() +
+    ",\"total_plan_us\":" +
+    s.total_plan_time_us.to_string() +
+    ",\"total_exec_us\":" +
+    s.total_exec_time_us.to_string() +
+    ",\"queries\":[",
+  )
+  for i in 0..<queries.length() {
+    let q = queries[i]
+    let r = s.queries[i]
+    let is_holistic = @bench_suite.compiles_to_holistic_program(
+      cat,
+      stats,
+      q.sql,
+    )
+    if is_holistic {
+      holistic_cnt += 1
+    }
+    println(
+      "| " +
+      q.id +
+      " | " +
+      r.output_rows.to_string() +
+      " | " +
+      r.total_work.to_string() +
+      " | " +
+      r.logical_work.to_string() +
+      " | " +
+      round1(r.exec_time_us) +
+      " | " +
+      round1(r.plan_time_us) +
+      " | " +
+      (if is_holistic { "yes" } else { "no" }) +
+      " |",
+    )
+    if i > 0 {
+      json.write_char(',')
+    }
+    json.write_string(
+      "{\"id\":\"" +
+      q.id +
+      "\",\"rows\":" +
+      r.output_rows.to_string() +
+      ",\"work\":" +
+      r.total_work.to_string() +
+      ",\"logical_work\":" +
+      r.logical_work.to_string() +
+      ",\"exec_us\":" +
+      r.exec_time_us.to_string() +
+      ",\"plan_us\":" +
+      r.plan_time_us.to_string() +
+      ",\"holistic\":" +
+      (if is_holistic { "true" } else { "false" }) +
+      "}",
+    )
+  }
+  json.write_string("]}")
+  println("")
+  println(
+    "HolisticProgram coverage: " +
+    holistic_cnt.to_string() +
+    "/" +
+    queries.length().to_string(),
+  )
+  println(json.to_string())
+}
+
+///|
+fn run_genbench_check_cli(
+  args : Array[String],
+) -> Unit raise @types.SqlOptError {
+  let scale = if args.length() > 2 { parse_pos_int(args[2], 2) } else { 2 }
+  let (cat, stats) = @bench_suite.build_tpch_catalog(scale~)
+  let (s0, ref_res) = @bench_suite.evaluate_generic_suite(
+    cat,
+    stats,
+    O0_Baseline,
+    repeats=1,
+  )
+  let (s7, _) = @bench_suite.evaluate_generic_suite(
+    cat,
+    stats,
+    O7_HolisticFusion,
+    repeats=1,
+    reference=Some(ref_res),
+  )
+  println(
+    "GENBENCH_EQ:PASS scale=" +
+    scale.to_string() +
+    " queries=" +
+    s7.queries.length().to_string() +
+    " o0_work=" +
+    s0.total_work.to_string() +
+    " o7_work=" +
+    s7.total_work.to_string() +
+    " o0_logical=" +
+    s0.total_logical_work.to_string() +
+    " o7_logical=" +
+    s7.total_logical_work.to_string(),
+  )
+}
+
+///|
 fn main {
   let cli_args = @env.args()
+  if cli_args.length() >= 2 && cli_args[1] == "--genbench-check" {
+    run_genbench_check_cli(cli_args) catch {
+      e => println("GENBENCH_EQ:FAIL " + e.message())
+    }
+    return
+  }
+  if cli_args.length() >= 2 && cli_args[1] == "--genbench" {
+    run_genbench_cli(cli_args) catch {
+      e => println("Error: " + e.message())
+    }
+    return
+  }
   if cli_args.length() >= 2 && cli_args[1] == "--dump-tpch" {
     try {
       let sc = if cli_args.length() >= 3 {
