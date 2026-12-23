@@ -9,6 +9,8 @@ priv struct BindCtx {
   mut next_rel_id : Int32
   col_names : Map[ColId, String]
   col_to_rel : Map[ColId, Int32]
+  mut ctes : Map[String, @sql.SelectStmt]
+  resolving : Map[String, Bool]
 }
 
 ///|
@@ -157,6 +159,37 @@ fn register_schema_types(
 }
 
 ///|
+fn BindCtx::wrap_derived(
+  self : BindCtx,
+  sub_bound : (LogicalPlan, Array[String]),
+  eff_alias : String,
+  col_types : Map[ColId, @types.DataType],
+) -> LogicalPlan {
+  let rel_id = self.alloc_rel()
+  let sub_schema = sub_bound.0.schema()
+  let exprs : Array[(ColId, BExpr)] = []
+  let out_cols : Array[ColMeta] = []
+  for i in 0..<sub_schema.length() {
+    let sc = sub_schema[i]
+    let out_name = sub_bound.1[i].to_lower()
+    let new_cid = self.alloc_col(rel_id, eff_alias + "." + out_name)
+    col_types[new_cid] = sc.col_type
+    exprs.push((new_cid, Col(sc.col_id)))
+    out_cols.push({
+      col_id: new_cid,
+      rel_id,
+      table_alias: eff_alias,
+      base_table: "",
+      base_col: "",
+      name: out_name,
+      col_type: sc.col_type,
+      nullable: sc.nullable,
+    })
+  }
+  LProject(input=sub_bound.0, exprs~, out_cols~)
+}
+
+///|
 fn BindCtx::bind_table_ref(
   self : BindCtx,
   tref : @sql.TableRef,
@@ -165,65 +198,63 @@ fn BindCtx::bind_table_ref(
 ) -> LogicalPlan raise @types.SqlOptError {
   match tref {
     BaseTable(name~, tbl_alias~) => {
-      let tbl = match self.catalog.get_table(name) {
-        Some(t) => t
-        None => raise @types.BindError("Unknown table: " + name)
-      }
-      let rel_id = self.alloc_rel()
-      let eff_alias = match tbl_alias {
-        Some(a) => a.to_lower()
-        None => tbl.name
-      }
-      let out_cols : Array[ColMeta] = []
-      for c in tbl.columns {
-        let cname = c.name.to_lower()
-        let cid = self.alloc_col(rel_id, eff_alias + "." + cname)
-        let meta : ColMeta = {
-          col_id: cid,
-          rel_id,
-          table_alias: eff_alias,
-          base_table: tbl.name,
-          base_col: cname,
-          name: cname,
-          col_type: c.col_type,
-          nullable: c.nullable,
+      let lname = name.to_lower()
+      match self.ctes.get(lname) {
+        Some(cte_query) => {
+          match self.resolving.get(lname) {
+            Some(true) =>
+              raise @types.BindError("Circular CTE reference: " + name)
+            _ => ()
+          }
+          self.resolving[lname] = true
+          let sub_bound = self.bind_select_internal(cte_query, None, col_types)
+          self.resolving[lname] = false
+          let eff_alias = match tbl_alias {
+            Some(a) => a.to_lower()
+            None => lname
+          }
+          self.wrap_derived(sub_bound, eff_alias, col_types)
         }
-        col_types[cid] = c.col_type
-        out_cols.push(meta)
+        None => {
+          let tbl = match self.catalog.get_table(name) {
+            Some(t) => t
+            None => raise @types.BindError("Unknown table: " + name)
+          }
+          let rel_id = self.alloc_rel()
+          let eff_alias = match tbl_alias {
+            Some(a) => a.to_lower()
+            None => tbl.name
+          }
+          let out_cols : Array[ColMeta] = []
+          for c in tbl.columns {
+            let cname = c.name.to_lower()
+            let cid = self.alloc_col(rel_id, eff_alias + "." + cname)
+            let meta : ColMeta = {
+              col_id: cid,
+              rel_id,
+              table_alias: eff_alias,
+              base_table: tbl.name,
+              base_col: cname,
+              name: cname,
+              col_type: c.col_type,
+              nullable: c.nullable,
+            }
+            col_types[cid] = c.col_type
+            out_cols.push(meta)
+          }
+          LScan(
+            rel_id~,
+            table_name=tbl.name,
+            table_alias=eff_alias,
+            pushed_preds=[],
+            out_cols~,
+          )
+        }
       }
-      LScan(
-        rel_id~,
-        table_name=tbl.name,
-        table_alias=eff_alias,
-        pushed_preds=[],
-        out_cols~,
-      )
     }
     SubqueryTable(query~, tbl_alias~) => {
       let sub_bound = self.bind_select_internal(query, outer_scope, col_types)
-      let rel_id = self.alloc_rel()
-      let eff_alias = tbl_alias.to_lower()
-      let sub_schema = sub_bound.0.schema()
-      let exprs : Array[(ColId, BExpr)] = []
-      let out_cols : Array[ColMeta] = []
-      for i in 0..<sub_schema.length() {
-        let sc = sub_schema[i]
-        let out_name = sub_bound.1[i].to_lower()
-        let new_cid = self.alloc_col(rel_id, eff_alias + "." + out_name)
-        col_types[new_cid] = sc.col_type
-        exprs.push((new_cid, Col(sc.col_id)))
-        out_cols.push({
-          col_id: new_cid,
-          rel_id,
-          table_alias: eff_alias,
-          base_table: "",
-          base_col: "",
-          name: out_name,
-          col_type: sc.col_type,
-          nullable: sc.nullable,
-        })
-      }
-      LProject(input=sub_bound.0, exprs~, out_cols~)
+      self.wrap_derived(sub_bound, tbl_alias.to_lower(), col_types)
     }
     JoinTable(left~, kind~, right~, on_cond~) => {
       let lplan = self.bind_table_ref(left, outer_scope, col_types)
@@ -646,6 +677,17 @@ fn BindCtx::bind_select_internal(
   outer_scope : Scope?,
   col_types : Map[ColId, @types.DataType],
 ) -> (LogicalPlan, Array[String]) raise @types.SqlOptError {
+  let saved_ctes = self.ctes
+  if sel.ctes.length() > 0 {
+    let next_ctes : Map[String, @sql.SelectStmt] = Map([])
+    for k, v in self.ctes {
+      next_ctes[k] = v
+    }
+    for cte in sel.ctes {
+      next_ctes[cte.name.to_lower()] = cte.query
+    }
+    self.ctes = next_ctes
+  }
   // 1. Bind FROM clause (comma-separated tables become explicit Cross/Inner joins)
   let mut plan : LogicalPlan = if sel.from.length() == 0 {
     LSingleRow(out_cols=[])
@@ -951,6 +993,9 @@ fn BindCtx::bind_select_internal(
       out_cols=plan.schema().copy(),
     )
   }
+  if sel.ctes.length() > 0 {
+    self.ctes = saved_ctes
+  }
   (plan, out_names)
 }
 
@@ -966,6 +1011,8 @@ pub fn bind_select(
     next_rel_id: 0,
     col_names: {},
     col_to_rel: {},
+    ctes: {},
+    resolving: {},
   }
   let col_types : Map[ColId, @types.DataType] = Map([])
   let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)

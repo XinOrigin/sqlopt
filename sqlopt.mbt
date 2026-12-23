@@ -139,6 +139,7 @@ pub fn Database::exec_script(
               Lit(v) => vals.push(v)
               _ => {
                 let sel_wrap : @sql.SelectStmt = {
+                  ctes: [],
                   distinct: false,
                   projections: [ExprItem(expr=e, item_alias=None)],
                   from: [],

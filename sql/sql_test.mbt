@@ -23,6 +23,27 @@ test "parse complex TPC-H style multi-join and EXISTS query" {
 }
 
 ///|
+test "parse WITH CTE single, chained, nested and EXPLAIN" {
+  let sel = @sql.parse_select_sql(
+    "WITH a AS (SELECT x FROM t), b AS (SELECT x FROM a) SELECT * FROM b",
+  )
+  assert_eq(sel.ctes.length(), 2)
+  assert_eq(sel.ctes[0].name, "a")
+  assert_eq(sel.ctes[1].name, "b")
+  assert_eq(sel.ctes[1].query.from.length(), 1)
+
+  let nested = @sql.parse_select_sql(
+    "WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS x) SELECT x FROM inner_cte) SELECT * FROM outer_cte",
+  )
+  assert_eq(nested.ctes.length(), 1)
+  assert_eq(nested.ctes[0].query.ctes.length(), 1)
+  assert_eq(nested.ctes[0].query.ctes[0].name, "inner_cte")
+
+  let stmt = @sql.parse_sql("EXPLAIN WITH c AS (SELECT 1 AS x) SELECT * FROM c")
+  assert_true(stmt is @sql.Stmt::Explain(analyze=false, _))
+}
+
+///|
 test "parse multi-statement DDL and DML script" {
   let script =
     #|CREATE TABLE dept (id INT NOT NULL, name TEXT);

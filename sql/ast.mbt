@@ -96,7 +96,15 @@ pub(all) struct OrderByItem {
 
 ///|
 #derive(@debug.Debug)
+pub(all) struct CteDef {
+  name : String
+  query : SelectStmt
+}
+
+///|
+#derive(@debug.Debug)
 pub(all) struct SelectStmt {
+  ctes : Array[CteDef]
   distinct : Bool
   projections : Array[SelectItem]
   from : Array[TableRef]

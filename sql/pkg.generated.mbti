@@ -49,6 +49,12 @@ pub(all) enum BinOp {
 pub fn BinOp::symbol(Self) -> String
 
 #derive(@debug.Debug)
+pub(all) struct CteDef {
+  name : String
+  query : SelectStmt
+}
+
+#derive(@debug.Debug)
 pub(all) enum Expr {
   Lit(@types.Value)
   ColRef(table~ : String?, name~ : String)
@@ -89,6 +95,7 @@ pub(all) enum SelectItem {
 
 #derive(@debug.Debug)
 pub(all) struct SelectStmt {
+  ctes : Array[CteDef]
   distinct : Bool
   projections : Array[SelectItem]
   from : Array[TableRef]

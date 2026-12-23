@@ -319,8 +319,38 @@ fn Parser::parse_select_item(
 }
 
 ///|
+fn Parser::parse_with_clause(
+  self : Parser,
+) -> Array[CteDef] raise @types.SqlOptError {
+  let ctes : Array[CteDef] = []
+  if self.tok is KwWith {
+    self.next_token()
+    while true {
+      let name = self.expect_ident()
+      if name == "recursive" && !(self.tok is KwAs) {
+        raise @types.ParseError("Recursive CTEs are not supported")
+      }
+      if self.tok is KwAs {
+        self.next_token()
+      } else {
+        raise @types.ParseError("Expected keyword AS in WITH clause")
+      }
+      self.expect_lparen()
+      let query = self.parse_select()
+      self.expect_rparen()
+      ctes.push({ name, query, })
+      if !self.eat_comma() {
+        break
+      }
+    }
+  }
+  ctes
+}
+
+///|
 fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
   self.enter_depth()
+  let ctes = self.parse_with_clause()
   if self.tok is KwSelect {
     self.next_token()
   } else {
@@ -463,6 +493,7 @@ fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
   }
   self.leave_depth()
   {
+    ctes,
     distinct,
     projections,
     from,
@@ -481,7 +512,7 @@ fn Parser::parse_table_factor(
 ) -> TableRef raise @types.SqlOptError {
   if self.tok is TokLParen {
     self.next_token()
-    if self.tok is KwSelect {
+    if self.tok is KwSelect || self.tok is KwWith {
       let sub = self.parse_select()
       self.expect_rparen()
       let tbl_alias = match self.parse_opt_alias() {
@@ -617,7 +648,7 @@ fn Parser::parse_special_cmp(
     KwIn => {
       self.next_token()
       self.expect_lparen()
-      if self.tok is KwSelect {
+      if self.tok is KwSelect || self.tok is KwWith {
         let q = self.parse_select()
         self.expect_rparen()
         return InSubquery(expr=left, negated~, query=q)
@@ -977,7 +1008,7 @@ pub fn parse_script(input : String) -> Array[Stmt] raise @types.SqlOptError {
 pub fn parse_select_sql(input : String) -> SelectStmt raise @types.SqlOptError {
   let parser = Parser::new(input)
   match parser.tok {
-    KwSelect => {
+    KwSelect | KwWith => {
       let sel = parser.parse_select()
       if parser.tok is TokSemi {
         parser.next_token()

@@ -3,7 +3,7 @@
 
 Verifies bit/tolerance-exact semantic equivalence across:
   1. All 12 canonical skewed TPC-H / JOB analytical queries (Q01-Q12) at scale=2.
-  2. 36 adversarial SQL edge-case queries (A01-A36) covering ANSI three-valued
+  2. 42 adversarial SQL edge-case queries (A01-A42) covering ANSI three-valued
      logic (3VL), NOT IN with NULLs vs non-nulls vs empty subqueries, correlated
      EXISTS / NOT EXISTS, LEFT JOIN ON vs WHERE predicates, NULL = NULL join
      non-matching, COALESCE, searched CASE WHEN fallthrough, HAVING over NULL
@@ -11,7 +11,9 @@ Verifies bit/tolerance-exact semantic equivalence across:
      FIRST on DESC aligned in SQLite) + LIMIT/OFFSET, lexical string < <= > >=
      and case-sensitive LIKE, MIN/MAX on strings, SELECT DISTINCT and
      COUNT/SUM(DISTINCT) with NULLs, empty-result scalar vs grouped aggregation,
-     negative integer arithmetic/division/modulo, and Kleene 3VL predicates.
+     negative integer arithmetic/division/modulo, Kleene 3VL predicates, and
+     non-recursive CTE (`WITH ... AS (...)`) queries (single, chained, self-join,
+     ORDER BY/LIMIT, NULL/3VL, and nested WITH in subqueries).
 
 CLI protocol expected from `cmd/main/main.exe`:
   - `main.exe --dump-tpch <scale>`
@@ -702,6 +704,83 @@ FROM adv_emp
 WHERE d_id IS NOT NULL
 GROUP BY d_id
 ORDER BY d_id ASC""",
+    ),
+    # --- Non-Recursive CTE (`WITH ... AS (...)`) ---
+    QueryCase(
+        qid="A37",
+        suite="Adversarial",
+        category="CTE Single + Join",
+        title="Single CTE filtered on salary joined to base table",
+        sql="""WITH high_earners AS (
+  SELECT e_id, d_id, salary FROM adv_emp WHERE salary >= 100
+)
+SELECT h.e_id, h.salary, d.d_name
+FROM high_earners h
+JOIN adv_dept d ON h.d_id = d.d_id
+ORDER BY h.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A38",
+        suite="Adversarial",
+        category="CTE Chained + Aggregate",
+        title="Chained CTEs with GROUP BY and outer HAVING-style filter",
+        sql="""WITH dept_totals AS (
+  SELECT d_id, COUNT(*) AS cnt, SUM(salary) AS total
+  FROM adv_emp
+  WHERE d_id IS NOT NULL
+  GROUP BY d_id
+),
+big_depts AS (
+  SELECT d_id, cnt, total FROM dept_totals WHERE cnt >= 2
+)
+SELECT b.d_id, b.cnt, b.total
+FROM big_depts b
+ORDER BY b.d_id ASC""",
+    ),
+    QueryCase(
+        qid="A39",
+        suite="Adversarial",
+        category="CTE Self-Join (Two Refs)",
+        title="Same CTE referenced twice with aliases produces fresh column identities",
+        sql="""WITH emp_pairs AS (
+  SELECT e_id, d_id FROM adv_emp WHERE d_id IS NOT NULL
+)
+SELECT a.e_id AS e1, b.e_id AS e2
+FROM emp_pairs a
+JOIN emp_pairs b ON a.d_id = b.d_id AND a.e_id < b.e_id
+ORDER BY a.e_id ASC, b.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A40",
+        suite="Adversarial",
+        category="CTE ORDER BY + LIMIT",
+        title="CTE with ORDER BY/LIMIT consumed by outer scalar aggregation",
+        sql="""WITH top_sal AS (
+  SELECT e_id, salary FROM adv_emp WHERE salary IS NOT NULL ORDER BY salary DESC LIMIT 3
+)
+SELECT COUNT(*) AS n, SUM(salary) AS s FROM top_sal""",
+    ),
+    QueryCase(
+        qid="A41",
+        suite="Adversarial",
+        category="CTE + NULL/3VL Filter",
+        title="CTE over BOOL predicate with outer IS NULL OR equality filter",
+        sql="""WITH active_emp AS (
+  SELECT e_id, d_id, active, tier FROM adv_emp WHERE active = TRUE
+)
+SELECT a.e_id, a.tier
+FROM active_emp a
+WHERE a.d_id IS NULL OR a.tier = 'SR'
+ORDER BY a.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A42",
+        suite="Adversarial",
+        category="Nested WITH in IN Subquery",
+        title="WITH clause nested inside an IN subquery",
+        sql="""SELECT e_id FROM adv_emp
+WHERE d_id IN (WITH d AS (SELECT d_id FROM adv_dept WHERE budget > 0) SELECT d_id FROM d)
+ORDER BY e_id ASC""",
     ),
 ]
 
