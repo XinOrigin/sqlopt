@@ -2947,6 +2947,7 @@ priv struct HBuildCollector {
   key_valid : FixedArray[UInt64]
   key_nulls : Bool
   live_leaves : FixedArray[Int32]
+  m : Int32
   mut count : Int32
   mut cap : Int32
   mut min_k : Int32
@@ -2964,7 +2965,13 @@ fn HBuildCollector::new(
   live_leaves : FixedArray[Int32],
   init_cap : Int32,
 ) -> HBuildCollector {
-  let cap = if init_cap < 16 { 16 } else { init_cap }
+  let cap = if init_cap < 16 {
+    16
+  } else if init_cap > 64 {
+    64
+  } else {
+    init_cap
+  }
   let m = live_leaves.length()
   {
     key_leaf,
@@ -2972,6 +2979,7 @@ fn HBuildCollector::new(
     key_valid,
     key_nulls,
     live_leaves,
+    m,
     count: 0,
     cap,
     min_k: 0x7fffffff,
@@ -3002,7 +3010,7 @@ fn HBuildCollector::push(
     self.max_k = kv
   }
   let idx = self.count
-  let m = self.live_leaves.length()
+  let m = self.m
   if idx >= self.cap {
     let ncap = self.cap * 2
     let nk = FixedArray::make(ncap, 0)
@@ -3020,8 +3028,13 @@ fn HBuildCollector::push(
     self.cap = ncap
   }
   self.keys[idx] = kv
-  for j in 0..<m {
-    self.rows[idx * m + j] = cur_rows[self.live_leaves[j]]
+  if m == 1 {
+    self.rows[idx] = cur_rows[self.live_leaves[0]]
+  } else if m > 1 {
+    let base = idx * m
+    for j in 0..<m {
+      self.rows[base + j] = cur_rows[self.live_leaves[j]]
+    }
   }
   self.count = idx + 1
 }
@@ -3116,131 +3129,230 @@ fn exec_steps_for_build(
   catalog : @types.Catalog,
   stats : @types.ExecStats,
 ) -> Unit raise @types.SqlOptError {
-  if si >= steps.length() {
-    col.push(cur_rows)
-    return
-  }
-  let step = steps[si]
-  if step.is_strict_1to1() {
-    if eval_1to1_step(step, cur_rows, catalog, stats) {
-      exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
+  let n = steps.length()
+  let mut i = si
+  while i < n {
+    let step = steps[i]
+    if step.is_strict_1to1() {
+      if !eval_1to1_step(step, cur_rows, catalog, stats) {
+        return
+      }
+      i += 1
+      continue
     }
-    return
-  }
-  match step {
-    LProbePK(
-      is_left_join=true,
-      key_leaf~,
-      key_data~,
-      key_valid~,
-      key_nulls~,
-      pk_leaf~,
-      min_key~,
-      max_key~,
-      is_dense_id~,
-      row_of_key~,
-      right_all_leaves~,
-    ) => {
-      let kr = cur_rows[key_leaf]
-      let mut pr = -1
-      if kr >= 0 && (!key_nulls || @types.bitmap_is_valid(key_valid, kr)) {
-        let kv = key_data[kr]
-        if kv >= min_key && kv <= max_key {
-          let off = if min_key >= -1000000000 && max_key <= 1000000000 {
-            @verified.direct_hash_offset_safe(kv, min_key, max_key)
-          } else {
-            kv - min_key
-          }
-          let cand = if is_dense_id { off } else { row_of_key[off] }
-          if cand >= pk_leaf.s0 &&
-            cand < pk_leaf.e0 &&
-            (
-              pk_leaf.preds.is_empty() ||
-              eval_bound_preds_row(pk_leaf, cand, catalog, stats)
-            ) {
-            pr = cand
+    match step {
+      LProbePK(
+        is_left_join=false,
+        key_leaf~,
+        key_data~,
+        key_valid~,
+        key_nulls~,
+        pk_leaf~,
+        min_key~,
+        max_key~,
+        is_dense_id~,
+        row_of_key~,
+        ..
+      ) => {
+        let kr = cur_rows[key_leaf]
+        let mut pr = -1
+        if kr >= 0 && (!key_nulls || @types.bitmap_is_valid(key_valid, kr)) {
+          let kv = key_data[kr]
+          if kv >= min_key && kv <= max_key {
+            let off = if min_key >= -1000000000 && max_key <= 1000000000 {
+              @verified.direct_hash_offset_safe(kv, min_key, max_key)
+            } else {
+              kv - min_key
+            }
+            let cand = if is_dense_id { off } else { row_of_key[off] }
+            if cand >= pk_leaf.s0 &&
+              cand < pk_leaf.e0 &&
+              (
+                pk_leaf.preds.is_empty() ||
+                eval_bound_preds_row(pk_leaf, cand, catalog, stats)
+              ) {
+              pr = cand
+            }
           }
         }
-      }
-      if pr >= 0 {
+        if pr < 0 {
+          return
+        }
         cur_rows[pk_leaf.leaf_id] = pr
-      } else {
-        for rl in right_all_leaves {
-          cur_rows[rl] = -1
+        i += 1
+      }
+      LProbePK(
+        is_left_join=true,
+        key_leaf~,
+        key_data~,
+        key_valid~,
+        key_nulls~,
+        pk_leaf~,
+        min_key~,
+        max_key~,
+        is_dense_id~,
+        row_of_key~,
+        right_all_leaves~,
+      ) => {
+        let kr = cur_rows[key_leaf]
+        let mut pr = -1
+        if kr >= 0 && (!key_nulls || @types.bitmap_is_valid(key_valid, kr)) {
+          let kv = key_data[kr]
+          if kv >= min_key && kv <= max_key {
+            let off = if min_key >= -1000000000 && max_key <= 1000000000 {
+              @verified.direct_hash_offset_safe(kv, min_key, max_key)
+            } else {
+              kv - min_key
+            }
+            let cand = if is_dense_id { off } else { row_of_key[off] }
+            if cand >= pk_leaf.s0 &&
+              cand < pk_leaf.e0 &&
+              (
+                pk_leaf.preds.is_empty() ||
+                eval_bound_preds_row(pk_leaf, cand, catalog, stats)
+              ) {
+              pr = cand
+            }
+          }
         }
-      }
-      exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-    }
-    LProbeCSR(key_leaf~, key_data~, key_valid~, key_nulls~, csr_leaf~, csr~, ..) as cn => {
-      if csr_leaf.always_false || csr_leaf.s0 >= csr_leaf.e0 {
-        return
-      }
-      let kr = cur_rows[key_leaf]
-      if kr < 0 || (key_nulls && !@types.bitmap_is_valid(key_valid, kr)) {
-        return
-      }
-      let kv = key_data[kr]
-      if kv < csr.min_key || kv > csr.max_key {
-        return
-      }
-      let kd = kv - csr.min_key
-      let mut r_lo = csr.offsets[kd]
-      let mut r_hi = csr.offsets[kd + 1]
-      if r_lo < csr_leaf.s0 {
-        r_lo = csr_leaf.s0
-      }
-      if r_hi > csr_leaf.e0 {
-        r_hi = csr_leaf.e0
-      }
-      if r_lo >= r_hi {
-        return
-      }
-      cn.touched_runs += 1
-      let no_p = csr_leaf.preds.is_empty()
-      for r in r_lo..<r_hi {
-        if no_p || eval_bound_preds_row(csr_leaf, r, catalog, stats) {
-          cur_rows[csr_leaf.leaf_id] = r
-          exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
+        if pr >= 0 {
+          cur_rows[pk_leaf.leaf_id] = pr
+        } else {
+          for rl in right_all_leaves {
+            cur_rows[rl] = -1
+          }
         }
+        exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
+        return
       }
-    }
-    LProbeUnclusteredCSR(
-      is_left_join~,
-      key_leaf~,
-      key_data~,
-      key_valid~,
-      key_nulls~,
-      u_leaf~,
-      ucsr~,
-      right_all_leaves~,
-      ..
-    ) as un => {
-      let kr = cur_rows[key_leaf]
-      let mut emitted = false
-      if !u_leaf.always_false &&
-        u_leaf.s0 < u_leaf.e0 &&
-        kr >= 0 &&
-        (!key_nulls || @types.bitmap_is_valid(key_valid, kr)) {
+      LProbeCSR(
+        key_leaf~,
+        key_data~,
+        key_valid~,
+        key_nulls~,
+        csr_leaf~,
+        csr~,
+        ..
+      ) as cn => {
+        if csr_leaf.always_false || csr_leaf.s0 >= csr_leaf.e0 {
+          return
+        }
+        let kr = cur_rows[key_leaf]
+        if kr < 0 || (key_nulls && !@types.bitmap_is_valid(key_valid, kr)) {
+          return
+        }
         let kv = key_data[kr]
-        if kv >= ucsr.min_key && kv <= ucsr.max_key {
-          let kd = kv - ucsr.min_key
-          let p_lo = ucsr.offsets[kd]
-          let p_hi = ucsr.offsets[kd + 1]
-          if p_lo < p_hi {
-            un.touched_runs += 1
-            let rids = ucsr.row_ids
-            let s0 = u_leaf.s0
-            let e0 = u_leaf.e0
-            let no_p = u_leaf.preds.is_empty()
-            for pi in p_lo..<p_hi {
-              let r = rids[pi]
-              if r >= s0 &&
-                r < e0 &&
-                (no_p || eval_bound_preds_row(u_leaf, r, catalog, stats)) {
-                cur_rows[u_leaf.leaf_id] = r
-                emitted = true
+        if kv < csr.min_key || kv > csr.max_key {
+          return
+        }
+        let kd = kv - csr.min_key
+        let mut r_lo = csr.offsets[kd]
+        let mut r_hi = csr.offsets[kd + 1]
+        if r_lo < csr_leaf.s0 {
+          r_lo = csr_leaf.s0
+        }
+        if r_hi > csr_leaf.e0 {
+          r_hi = csr_leaf.e0
+        }
+        if r_lo >= r_hi {
+          return
+        }
+        cn.touched_runs += 1
+        let no_p = csr_leaf.preds.is_empty()
+        for r in r_lo..<r_hi {
+          if no_p || eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+            cur_rows[csr_leaf.leaf_id] = r
+            exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
+          }
+        }
+        return
+      }
+      LProbeUnclusteredCSR(
+        is_left_join~,
+        key_leaf~,
+        key_data~,
+        key_valid~,
+        key_nulls~,
+        u_leaf~,
+        ucsr~,
+        right_all_leaves~,
+        ..
+      ) as un => {
+        let kr = cur_rows[key_leaf]
+        let mut emitted = false
+        if !u_leaf.always_false &&
+          u_leaf.s0 < u_leaf.e0 &&
+          kr >= 0 &&
+          (!key_nulls || @types.bitmap_is_valid(key_valid, kr)) {
+          let kv = key_data[kr]
+          if kv >= ucsr.min_key && kv <= ucsr.max_key {
+            let kd = kv - ucsr.min_key
+            let p_lo = ucsr.offsets[kd]
+            let p_hi = ucsr.offsets[kd + 1]
+            if p_lo < p_hi {
+              un.touched_runs += 1
+              let rids = ucsr.row_ids
+              let s0 = u_leaf.s0
+              let e0 = u_leaf.e0
+              let no_p = u_leaf.preds.is_empty()
+              for pi in p_lo..<p_hi {
+                let r = rids[pi]
+                if r >= s0 &&
+                  r < e0 &&
+                  (no_p || eval_bound_preds_row(u_leaf, r, catalog, stats)) {
+                  cur_rows[u_leaf.leaf_id] = r
+                  emitted = true
+                  exec_steps_for_build(
+                    i + 1,
+                    steps,
+                    cur_rows,
+                    col,
+                    catalog,
+                    stats,
+                  )
+                }
+              }
+            }
+          }
+        }
+        if !emitted && is_left_join {
+          for rl in right_all_leaves {
+            cur_rows[rl] = -1
+          }
+          exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
+        }
+        return
+      }
+      LHashLookup(
+        is_left_join=false,
+        key_leaf~,
+        key_data~,
+        key_valid~,
+        key_nulls~,
+        lookup~,
+        ..
+      ) => {
+        let kr = cur_rows[key_leaf]
+        let ok = kr >= 0 &&
+          (!key_nulls || @types.bitmap_is_valid(key_valid, kr))
+        let kv = if ok { key_data[kr] } else { 0 }
+        match lookup {
+          EmptyLookup => return
+          DirFilter(base_k~, min_k~, max_k~, dir_mult~, ..) => {
+            let mult = if ok && kv >= min_k && kv <= max_k {
+              dir_mult[kv - base_k]
+            } else {
+              0
+            }
+            if mult <= 0 {
+              return
+            }
+            if mult == 1 {
+              i += 1
+            } else {
+              for _ in 0..<mult {
                 exec_steps_for_build(
-                  si + 1,
+                  i + 1,
                   steps,
                   cur_rows,
                   col,
@@ -3248,110 +3360,244 @@ fn exec_steps_for_build(
                   stats,
                 )
               }
+              return
             }
           }
-        }
-      }
-      if !emitted && is_left_join {
-        for rl in right_all_leaves {
-          cur_rows[rl] = -1
-        }
-        exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-      }
-    }
-    LHashLookup(
-      is_left_join~,
-      key_leaf~,
-      key_data~,
-      key_valid~,
-      key_nulls~,
-      lookup~,
-      right_all_leaves~,
-    ) => {
-      let kr = cur_rows[key_leaf]
-      let ok = kr >= 0 && (!key_nulls || @types.bitmap_is_valid(key_valid, kr))
-      let kv = if ok { key_data[kr] } else { 0 }
-      match lookup {
-        EmptyLookup =>
-          if is_left_join {
-            for rl in right_all_leaves {
-              cur_rows[rl] = -1
+          DirMap1(base_k~, min_k~, max_k~, live_leaf~, dir_row~) => {
+            let br = if ok && kv >= min_k && kv <= max_k {
+              dir_row[kv - base_k]
+            } else {
+              -1
             }
-            exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-          }
-        DirFilter(base_k~, min_k~, max_k~, dir_mult~, ..) => {
-          let mult = if ok && kv >= min_k && kv <= max_k {
-            dir_mult[kv - base_k]
-          } else {
-            0
-          }
-          if mult > 0 {
-            if is_left_join {
-              for rl in right_all_leaves {
-                cur_rows[rl] = 0
-              }
+            if br < 0 {
+              return
             }
-            for _ in 0..<mult {
-              exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-            }
-          } else if is_left_join {
-            for rl in right_all_leaves {
-              cur_rows[rl] = -1
-            }
-            exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-          }
-        }
-        DirMap1(base_k~, min_k~, max_k~, live_leaf~, dir_row~) => {
-          let br = if ok && kv >= min_k && kv <= max_k {
-            dir_row[kv - base_k]
-          } else {
-            -1
-          }
-          if br >= 0 {
             cur_rows[live_leaf] = br
-            exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-          } else if is_left_join {
-            for rl in right_all_leaves {
-              cur_rows[rl] = -1
+            i += 1
+          }
+          DirChain(
+            base_k~,
+            min_k~,
+            max_k~,
+            live_leaves~,
+            dir_head~,
+            next_eid~,
+            entry_rows~,
+          ) => {
+            let mut eid = if ok && kv >= min_k && kv <= max_k {
+              dir_head[kv - base_k]
+            } else {
+              -1
             }
-            exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-          }
-        }
-        DirChain(
-          base_k~,
-          min_k~,
-          max_k~,
-          live_leaves~,
-          dir_head~,
-          next_eid~,
-          entry_rows~,
-        ) => {
-          let mut eid = if ok && kv >= min_k && kv <= max_k {
-            dir_head[kv - base_k]
-          } else {
-            -1
-          }
-          if eid >= 0 {
+            if eid < 0 {
+              return
+            }
             let m = live_leaves.length()
             while eid >= 0 {
               let base_off = eid * m
               for j in 0..<m {
                 cur_rows[live_leaves[j]] = entry_rows[base_off + j]
               }
-              exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
+              exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
               eid = next_eid[eid]
             }
-          } else if is_left_join {
-            for rl in right_all_leaves {
-              cur_rows[rl] = -1
-            }
-            exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
+            return
           }
         }
       }
+      LHashLookup(
+        is_left_join=true,
+        key_leaf~,
+        key_data~,
+        key_valid~,
+        key_nulls~,
+        lookup~,
+        right_all_leaves~,
+      ) => {
+        let kr = cur_rows[key_leaf]
+        let ok = kr >= 0 &&
+          (!key_nulls || @types.bitmap_is_valid(key_valid, kr))
+        let kv = if ok { key_data[kr] } else { 0 }
+        match lookup {
+          EmptyLookup => {
+            for rl in right_all_leaves {
+              cur_rows[rl] = -1
+            }
+            exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
+          }
+          DirFilter(base_k~, min_k~, max_k~, dir_mult~, ..) => {
+            let mult = if ok && kv >= min_k && kv <= max_k {
+              dir_mult[kv - base_k]
+            } else {
+              0
+            }
+            if mult > 0 {
+              for rl in right_all_leaves {
+                cur_rows[rl] = 0
+              }
+              for _ in 0..<mult {
+                exec_steps_for_build(
+                  i + 1,
+                  steps,
+                  cur_rows,
+                  col,
+                  catalog,
+                  stats,
+                )
+              }
+            } else {
+              for rl in right_all_leaves {
+                cur_rows[rl] = -1
+              }
+              exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
+            }
+          }
+          DirMap1(base_k~, min_k~, max_k~, live_leaf~, dir_row~) => {
+            let br = if ok && kv >= min_k && kv <= max_k {
+              dir_row[kv - base_k]
+            } else {
+              -1
+            }
+            if br >= 0 {
+              cur_rows[live_leaf] = br
+            } else {
+              for rl in right_all_leaves {
+                cur_rows[rl] = -1
+              }
+            }
+            exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
+          }
+          DirChain(
+            base_k~,
+            min_k~,
+            max_k~,
+            live_leaves~,
+            dir_head~,
+            next_eid~,
+            entry_rows~,
+          ) => {
+            let mut eid = if ok && kv >= min_k && kv <= max_k {
+              dir_head[kv - base_k]
+            } else {
+              -1
+            }
+            if eid >= 0 {
+              let m = live_leaves.length()
+              while eid >= 0 {
+                let base_off = eid * m
+                for j in 0..<m {
+                  cur_rows[live_leaves[j]] = entry_rows[base_off + j]
+                }
+                exec_steps_for_build(
+                  i + 1,
+                  steps,
+                  cur_rows,
+                  col,
+                  catalog,
+                  stats,
+                )
+                eid = next_eid[eid]
+              }
+            } else {
+              for rl in right_all_leaves {
+                cur_rows[rl] = -1
+              }
+              exec_steps_for_build(i + 1, steps, cur_rows, col, catalog, stats)
+            }
+          }
+        }
+        return
+      }
+      _ => return
     }
-    _ => ()
   }
+  col.push(cur_rows)
+}
+
+///|
+/// Single-pass direct-address builder that starts in unique `DirMap1` mode and
+/// transparently upgrades to a `DirChain` on the first duplicate key without
+/// rescanning the build input.
+priv struct HDirBuilder {
+  span : Int32
+  dir : FixedArray[Int32]
+  mut chained : Bool
+  mut count : Int32
+  mut cap : Int32
+  mut next_eid : FixedArray[Int32]
+  mut entry_rows : FixedArray[Int32]
+  mut tail : FixedArray[Int32]
+}
+
+///|
+fn HDirBuilder::new(span : Int32) -> HDirBuilder {
+  {
+    span,
+    dir: FixedArray::make(span + 1, -1),
+    chained: false,
+    count: 0,
+    cap: 0,
+    next_eid: [],
+    entry_rows: [],
+    tail: [],
+  }
+}
+
+///|
+fn HDirBuilder::add(self : HDirBuilder, d : Int32, row : Int32) -> Unit {
+  if !self.chained {
+    if self.dir[d] < 0 {
+      self.dir[d] = row
+      self.count += 1
+      return
+    }
+    let cap0 = if self.count * 2 > 16 { self.count * 2 } else { 16 }
+    let ne = FixedArray::make(cap0, -1)
+    let er = FixedArray::make(cap0, 0)
+    let tl = FixedArray::make(self.span + 1, -1)
+    let mut c = 0
+    for k in 0..<=self.span {
+      let r = self.dir[k]
+      if r >= 0 {
+        er[c] = r
+        ne[c] = -1
+        self.dir[k] = c
+        tl[k] = c
+        c += 1
+      }
+    }
+    self.next_eid = ne
+    self.entry_rows = er
+    self.tail = tl
+    self.cap = cap0
+    self.count = c
+    self.chained = true
+  }
+  let c = self.count
+  if c >= self.cap {
+    let ncap = self.cap * 2
+    let ne = FixedArray::make(ncap, -1)
+    let er = FixedArray::make(ncap, 0)
+    for i in 0..<c {
+      ne[i] = self.next_eid[i]
+      er[i] = self.entry_rows[i]
+    }
+    self.next_eid = ne
+    self.entry_rows = er
+    self.cap = ncap
+  }
+  let eid = c
+  self.entry_rows[eid] = row
+  self.next_eid[eid] = -1
+  let h = self.dir[d]
+  if h < 0 {
+    self.dir[d] = eid
+    self.tail[d] = eid
+  } else {
+    self.next_eid[self.tail[d]] = eid
+    self.tail[d] = eid
+  }
+  self.count = c + 1
 }
 
 ///|
@@ -3784,37 +4030,27 @@ fn build_lookup_from_node(
               ),
             )
           } else {
-            let dir_row = FixedArray::make(zspan + 1, -1)
+            let builder = HDirBuilder::new(zspan)
             let mut act_min = 0x7fffffff
             let mut act_max = -0x7fffffff - 1
-            let mut any = false
-            let mut built_cnt = 0
-            let mut has_dup = false
             let live_is_d = live_lid == dleaf.leaf_id
             if nsteps == 0 && d_no_preds && kh is None && !kn {
               stats.rows_scanned += ((e0 - 1) >> 6) - (s0 >> 6) + 1
               stats.logical_rows_scanned += e0 - s0
               for r in s0..<e0 {
                 let bkv = kd[r]
-                let d = bkv - zmin
-                if dir_row[d] >= 0 {
-                  has_dup = true
-                  break
-                }
-                dir_row[d] = r
+                builder.add(bkv - zmin, r)
                 if bkv < act_min {
                   act_min = bkv
                 }
                 if bkv > act_max {
                   act_max = bkv
                 }
-                any = true
-                built_cnt += 1
               }
             } else if single_pred_tag != 0 {
               let bp0 = dleaf.preds[0]
               let mut base = s0 >> 6 << 6
-              while base < e0 && !has_dup {
+              while base < e0 {
                 let z = check_bound_pred_synopsis(bp0, syns, base >> 6)
                 if z >= 0 {
                   stats.rows_scanned += 1
@@ -3826,60 +4062,39 @@ fn build_lookup_from_node(
                       for r in b_lo..<b_hi {
                         if z > 0 || pdi[r] == pdid {
                           let bkv = kd[r]
-                          let d = bkv - zmin
-                          if dir_row[d] >= 0 {
-                            has_dup = true
-                            break
-                          }
-                          dir_row[d] = r
+                          builder.add(bkv - zmin, r)
                           if bkv < act_min {
                             act_min = bkv
                           }
                           if bkv > act_max {
                             act_max = bkv
                           }
-                          any = true
-                          built_cnt += 1
                         }
                       }
                     BPIntConst(data=pda, op=pop, rhs=prhs, ..) =>
                       for r in b_lo..<b_hi {
                         if z > 0 || eval_int_cmp(pop, pda[r], prhs) {
                           let bkv = kd[r]
-                          let d = bkv - zmin
-                          if dir_row[d] >= 0 {
-                            has_dup = true
-                            break
-                          }
-                          dir_row[d] = r
+                          builder.add(bkv - zmin, r)
                           if bkv < act_min {
                             act_min = bkv
                           }
                           if bkv > act_max {
                             act_max = bkv
                           }
-                          any = true
-                          built_cnt += 1
                         }
                       }
                     BPFloatConst(data=pda, op=pop, rhs=prhs, ..) =>
                       for r in b_lo..<b_hi {
                         if z > 0 || eval_float_cmp(pop, pda[r], prhs) {
                           let bkv = kd[r]
-                          let d = bkv - zmin
-                          if dir_row[d] >= 0 {
-                            has_dup = true
-                            break
-                          }
-                          dir_row[d] = r
+                          builder.add(bkv - zmin, r)
                           if bkv < act_min {
                             act_min = bkv
                           }
                           if bkv > act_max {
                             act_max = bkv
                           }
-                          any = true
-                          built_cnt += 1
                         }
                       }
                     _ => ()
@@ -3889,7 +4104,7 @@ fn build_lookup_from_node(
               }
             } else if fast_st1 && d_no_preds {
               let mut base = s0 >> 6 << 6
-              while base < e0 && !has_dup {
+              while base < e0 {
                 if check_word_kr_bound(kh, syns, base >> 6) {
                   stats.rows_scanned += 1
                   let b_lo = if s0 > base { s0 } else { base }
@@ -3909,20 +4124,128 @@ fn build_lookup_from_node(
                       continue
                     }
                     let bkv = kd[r]
-                    let d = bkv - zmin
-                    if dir_row[d] >= 0 {
-                      has_dup = true
-                      break
-                    }
-                    dir_row[d] = if live_is_d { r } else { a0 }
+                    builder.add(bkv - zmin, if live_is_d { r } else { a0 })
                     if bkv < act_min {
                       act_min = bkv
                     }
                     if bkv > act_max {
                       act_max = bkv
                     }
-                    any = true
-                    built_cnt += 1
+                  }
+                }
+                base += 64
+              }
+            } else if fast_st1 && nsteps == 1 && nfp == 1 && !kn {
+              let bp0 = dleaf.preds[0]
+              let mut base = s0 >> 6 << 6
+              while base < e0 {
+                let w = base >> 6
+                if check_word_kr_bound(kh, syns, w) {
+                  let z = check_bound_pred_synopsis(bp0, syns, w)
+                  if z >= 0 {
+                    stats.rows_scanned += 1
+                    let b_lo = if s0 > base { s0 } else { base }
+                    let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
+                    stats.logical_rows_scanned += b_hi - b_lo
+                    match bp0 {
+                      BPStrEq(dict_ids=pdi, dict_id=pdid, ..) =>
+                        for r in b_lo..<b_hi {
+                          if z > 0 || pdi[r] == pdid {
+                            let v0 = kd0[r]
+                            if v0 < mn0 || v0 > mx0 {
+                              continue
+                            }
+                            let a0 = arr0[v0 - bk0]
+                            if is_map0 {
+                              if a0 < 0 {
+                                continue
+                              }
+                            } else if a0 <= 0 {
+                              continue
+                            }
+                            let bkv = kd[r]
+                            builder.add(
+                              bkv - zmin,
+                              if live_is_d {
+                                r
+                              } else {
+                                a0
+                              },
+                            )
+                            if bkv < act_min {
+                              act_min = bkv
+                            }
+                            if bkv > act_max {
+                              act_max = bkv
+                            }
+                          }
+                        }
+                      BPIntConst(data=pda, op=pop, rhs=prhs, ..) =>
+                        for r in b_lo..<b_hi {
+                          if z > 0 || eval_int_cmp(pop, pda[r], prhs) {
+                            let v0 = kd0[r]
+                            if v0 < mn0 || v0 > mx0 {
+                              continue
+                            }
+                            let a0 = arr0[v0 - bk0]
+                            if is_map0 {
+                              if a0 < 0 {
+                                continue
+                              }
+                            } else if a0 <= 0 {
+                              continue
+                            }
+                            let bkv = kd[r]
+                            builder.add(
+                              bkv - zmin,
+                              if live_is_d {
+                                r
+                              } else {
+                                a0
+                              },
+                            )
+                            if bkv < act_min {
+                              act_min = bkv
+                            }
+                            if bkv > act_max {
+                              act_max = bkv
+                            }
+                          }
+                        }
+                      BPFloatConst(data=pda, op=pop, rhs=prhs, ..) =>
+                        for r in b_lo..<b_hi {
+                          if z > 0 || eval_float_cmp(pop, pda[r], prhs) {
+                            let v0 = kd0[r]
+                            if v0 < mn0 || v0 > mx0 {
+                              continue
+                            }
+                            let a0 = arr0[v0 - bk0]
+                            if is_map0 {
+                              if a0 < 0 {
+                                continue
+                              }
+                            } else if a0 <= 0 {
+                              continue
+                            }
+                            let bkv = kd[r]
+                            builder.add(
+                              bkv - zmin,
+                              if live_is_d {
+                                r
+                              } else {
+                                a0
+                              },
+                            )
+                            if bkv < act_min {
+                              act_min = bkv
+                            }
+                            if bkv > act_max {
+                              act_max = bkv
+                            }
+                          }
+                        }
+                      _ => ()
+                    }
                   }
                 }
                 base += 64
@@ -3935,7 +4258,7 @@ fn build_lookup_from_node(
                 []
               }
               let mut base = s0 >> 6 << 6
-              while base < e0 && !has_dup {
+              while base < e0 {
                 let cnt = fill_blk_sel(
                   dleaf, kh, base, s0, e0, blk_sel, catalog, stats,
                 )
@@ -3955,20 +4278,13 @@ fn build_lookup_from_node(
                       continue
                     }
                     let bkv = kd[r]
-                    let d = bkv - zmin
-                    if dir_row[d] >= 0 {
-                      has_dup = true
-                      break
-                    }
-                    dir_row[d] = if live_is_d { r } else { a0 }
+                    builder.add(bkv - zmin, if live_is_d { r } else { a0 })
                     if bkv < act_min {
                       act_min = bkv
                     }
                     if bkv > act_max {
                       act_max = bkv
                     }
-                    any = true
-                    built_cnt += 1
                   } else if nsteps == 1 {
                     cr[dleaf.leaf_id] = r
                     let r0 = cr[kl0]
@@ -3993,57 +4309,54 @@ fn build_lookup_from_node(
                       continue
                     }
                     let bkv = kd[kr_b]
-                    let d = bkv - zmin
-                    if dir_row[d] >= 0 {
-                      has_dup = true
-                      break
-                    }
-                    dir_row[d] = cr[live_lid]
+                    builder.add(bkv - zmin, cr[live_lid])
                     if bkv < act_min {
                       act_min = bkv
                     }
                     if bkv > act_max {
                       act_max = bkv
                     }
-                    any = true
-                    built_cnt += 1
                   } else if !kn || @types.bitmap_is_valid(kv, r) {
                     let bkv = kd[r]
-                    let d = bkv - zmin
-                    if dir_row[d] >= 0 {
-                      has_dup = true
-                      break
-                    }
-                    dir_row[d] = r
+                    builder.add(bkv - zmin, r)
                     if bkv < act_min {
                       act_min = bkv
                     }
                     if bkv > act_max {
                       act_max = bkv
                     }
-                    any = true
-                    built_cnt += 1
                   }
                 }
                 base += 64
               }
             }
-            if !has_dup {
-              if !any {
-                return Some(EmptyLookup)
-              }
-              stats.hash_builds += 1
-              stats.logical_hash_builds += built_cnt
+            if builder.count == 0 {
+              return Some(EmptyLookup)
+            }
+            stats.hash_builds += 1
+            stats.logical_hash_builds += builder.count
+            if !builder.chained {
               return Some(
                 DirMap1(
                   base_k=zmin,
                   min_k=act_min,
                   max_k=act_max,
                   live_leaf=live_lid,
-                  dir_row~,
+                  dir_row=builder.dir,
                 ),
               )
             }
+            return Some(
+              DirChain(
+                base_k=zmin,
+                min_k=act_min,
+                max_k=act_max,
+                live_leaves=[live_lid],
+                dir_head=builder.dir,
+                next_eid=builder.next_eid,
+                entry_rows=builder.entry_rows,
+              ),
+            )
           }
         }
       }
@@ -4052,20 +4365,43 @@ fn build_lookup_from_node(
 
   let col = HBuildCollector::new(b_key_leaf, kd, kv, kn, live_fa, e0 - s0)
   let build_cr = FixedArray::make(leaves.length(), -1)
-  let blk_sel = FixedArray::make(64, 0)
-  let mut base = s0 >> 6 << 6
-  while base < e0 {
-    let cnt = fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
-    for i in 0..<cnt {
-      build_cr[dleaf.leaf_id] = blk_sel[i]
-      if nsteps == 0 {
-        col.push(build_cr)
-      } else {
-        stats.logical_hash_probes += nsteps
-        exec_steps_for_build(0, steps, build_cr, col, catalog, stats)
+  if dleaf.preds.is_empty() && !kn {
+    let syns = dleaf.ct.synopses
+    let mut base = s0 >> 6 << 6
+    while base < e0 {
+      if check_word_kr_bound(kh, syns, base >> 6) {
+        stats.rows_scanned += 1
+        let b_lo = if s0 > base { s0 } else { base }
+        let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
+        stats.logical_rows_scanned += b_hi - b_lo
+        for r in b_lo..<b_hi {
+          build_cr[dleaf.leaf_id] = r
+          if nsteps == 0 {
+            col.push(build_cr)
+          } else {
+            stats.logical_hash_probes += nsteps
+            exec_steps_for_build(0, steps, build_cr, col, catalog, stats)
+          }
+        }
       }
+      base += 64
     }
-    base += 64
+  } else {
+    let blk_sel = FixedArray::make(64, 0)
+    let mut base = s0 >> 6 << 6
+    while base < e0 {
+      let cnt = fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
+      for i in 0..<cnt {
+        build_cr[dleaf.leaf_id] = blk_sel[i]
+        if nsteps == 0 {
+          col.push(build_cr)
+        } else {
+          stats.logical_hash_probes += nsteps
+          exec_steps_for_build(0, steps, build_cr, col, catalog, stats)
+        }
+      }
+      base += 64
+    }
   }
   flush_linear_csr_stats(steps, stats)
   match col.finalize() {
@@ -4575,6 +4911,98 @@ fn exec_1step_dir_into_sink(
                 sink.update_aggs_at_gid(gdi[cur_rows[gl]], cur_rows)
               None => sink.push_tuple(cur_rows)
             }
+          }
+        }
+      }
+      if sink.stopped {
+        break
+      }
+    }
+    base += 64
+  }
+  if step_probed > 0 {
+    stats.hash_probes += @types.valid_word_count(step_probed)
+    stats.logical_hash_probes += step_probed
+  }
+}
+
+///|
+fn exec_1step_dirchain_into_sink(
+  dleaf : HLeafBound,
+  kh : HKeyRangeFilter?,
+  key_data : FixedArray[Int32],
+  base_k : Int32,
+  min_k : Int32,
+  max_k : Int32,
+  live_leaves : FixedArray[Int32],
+  dir_head : FixedArray[Int32],
+  next_eid : FixedArray[Int32],
+  entry_rows : FixedArray[Int32],
+  cur_rows : FixedArray[Int32],
+  sink : HolisticAggSink,
+  stats : @types.ExecStats,
+) -> Unit {
+  let (s0, e0) = tighten_bounds_by_kr(dleaf, kh)
+  if s0 >= e0 {
+    return
+  }
+  let d_lid = dleaf.leaf_id
+  let syns = dleaf.ct.synopses
+  let m = live_leaves.length()
+  let dd_pair : (Int32, FixedArray[Int32])? = match sink.gmode {
+    GStrDictDirect(leaf_id=gl, dict_ids=gdi, needs_seen=false, ..) =>
+      Some((gl, gdi))
+    _ => None
+  }
+  let mut step_probed = 0
+  let mut base = s0 >> 6 << 6
+  while base < e0 && !sink.stopped {
+    if !check_word_kr_bound(kh, syns, base >> 6) {
+      base += 64
+      continue
+    }
+    let b_lo = if s0 > base { s0 } else { base }
+    let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
+    stats.rows_scanned += 1
+    stats.logical_rows_scanned += b_hi - b_lo
+    for dr in b_lo..<b_hi {
+      step_probed += 1
+      let kv = key_data[dr]
+      if kv < min_k || kv > max_k {
+        continue
+      }
+      let mut eid = dir_head[kv - base_k]
+      if eid >= 0 {
+        cur_rows[d_lid] = dr
+        if m == 1 {
+          let ll0 = live_leaves[0]
+          while eid >= 0 {
+            cur_rows[ll0] = entry_rows[eid]
+            match dd_pair {
+              Some((gl, gdi)) =>
+                sink.update_aggs_at_gid(gdi[cur_rows[gl]], cur_rows)
+              None => sink.push_tuple(cur_rows)
+            }
+            if sink.stopped {
+              break
+            }
+            eid = next_eid[eid]
+          }
+        } else {
+          while eid >= 0 {
+            let base_off = eid * m
+            for j in 0..<m {
+              cur_rows[live_leaves[j]] = entry_rows[base_off + j]
+            }
+            match dd_pair {
+              Some((gl, gdi)) =>
+                sink.update_aggs_at_gid(gdi[cur_rows[gl]], cur_rows)
+              None => sink.push_tuple(cur_rows)
+            }
+            if sink.stopped {
+              break
+            }
+            eid = next_eid[eid]
           }
         }
       }
@@ -6198,6 +6626,29 @@ fn exec_root_linear_into_sink(
         )
         return
       }
+      LHashLookup(
+        is_left_join=false,
+        key_leaf~,
+        key_data~,
+        key_nulls~,
+        lookup=DirChain(
+          base_k~,
+          min_k~,
+          max_k~,
+          live_leaves~,
+          dir_head~,
+          next_eid~,
+          entry_rows~,
+        ),
+        ..
+      ) =>
+        if dleaf.preds.is_empty() && key_leaf == dleaf.leaf_id && !key_nulls {
+          exec_1step_dirchain_into_sink(
+            dleaf, kh, key_data, base_k, min_k, max_k, live_leaves, dir_head, next_eid,
+            entry_rows, cur_rows, sink, stats,
+          )
+          return
+        }
       LHashLookup(
         is_left_join=true,
         key_leaf~,
