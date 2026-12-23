@@ -2156,7 +2156,7 @@ fn HolisticAggSink::cnt_arr(self : HolisticAggSink, a : Int32) -> FixedArray[Int
   } else if a == 1 {
     self.cnt1
   } else if a < self.cnts.length() {
-    self.cnt_arr(a)
+    self.cnts[a]
   } else {
     []
   }
@@ -2169,7 +2169,7 @@ fn HolisticAggSink::sum_arr(self : HolisticAggSink, a : Int32) -> FixedArray[Dou
   } else if a == 1 {
     self.sum1
   } else if a < self.sums.length() {
-    self.sum_arr(a)
+    self.sums[a]
   } else {
     []
   }
