@@ -13,6 +13,7 @@ pub(all) enum OptLevel {
   O5_Vectorized
   O6_LateMat
   O7_HolisticFusion
+  O8_CompiledPipeline
 }
 
 ///|
@@ -26,6 +27,7 @@ pub fn OptLevel::name(self : OptLevel) -> String {
     O5_Vectorized => "O5_Vectorized"
     O6_LateMat => "O6_LateMat"
     O7_HolisticFusion => "O7_HolisticFusion"
+    O8_CompiledPipeline => "O8_CompiledPipeline"
   }
 }
 

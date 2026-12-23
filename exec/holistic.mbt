@@ -1762,7 +1762,6 @@ priv struct HolisticAggSink {
   cnts : Array[FixedArray[Int32]]
   sums : Array[FixedArray[Double]]
   ints : Array[FixedArray[Int32]]
-  strs : Array[Array[String]]
 }
 
 ///|
@@ -1799,7 +1798,6 @@ fn HolisticAggSink::new(
   let cnts : Array[FixedArray[Int32]] = []
   let sums : Array[FixedArray[Double]] = []
   let ints : Array[FixedArray[Int32]] = []
-  let strs : Array[Array[String]] = []
   for a in 0..<m {
     cnts.push(
       if a == 0 {
@@ -1826,7 +1824,6 @@ fn HolisticAggSink::new(
         ints.push(FixedArray::make(cap, 0))
       _ => ints.push([])
     }
-    strs.push([])
   }
   {
     gmode,
@@ -1846,7 +1843,6 @@ fn HolisticAggSink::new(
     cnts,
     sums,
     ints,
-    strs,
   }
 }
 
@@ -1887,12 +1883,6 @@ fn HolisticAggSink::alloc_gid(self : HolisticAggSink) -> Int32 {
           ni[i] = oi[i]
         }
         self.ints[a] = ni
-      }
-      if self.strs[a].length() > 0 {
-        let ost = self.strs[a]
-        while ost.length() < ncap {
-          ost.push("")
-        }
       }
     }
     self.cap = ncap
@@ -6106,6 +6096,7 @@ fn exec_root_linear_into_sink(
   sink : HolisticAggSink,
   catalog : @types.Catalog,
   stats : @types.ExecStats,
+  cpreds : FixedArray[FixedArray[CPred]]?,
 ) -> Unit raise @types.SqlOptError {
   if dleaf.always_false || dleaf.s0 >= dleaf.e0 {
     return
@@ -6117,6 +6108,18 @@ fn exec_root_linear_into_sink(
   if nsteps == 0 {
     exec_0step_scan_into_sink(dleaf, kh, cur_rows, sink, catalog, stats)
     return
+  }
+
+  // O8 Compiled Pipeline: flat `#valtype` steps + flat preds
+  match cpreds {
+    Some(cp) =>
+      if exec_compiled_pipeline_into_sink(
+          dleaf, kh, steps, cp, agg_live_mask, g_base0, g_base1, cur_rows, sink,
+          catalog, stats,
+        ) {
+        return
+      }
+    None => ()
   }
 
   // Fast Path PK: iterative zero-recursion LProbePK chain (optionally ending in LProbeCSR)
@@ -8777,6 +8780,7 @@ fn try_exec_holistic_prog(
   out_names : Array[String],
   catalog : @types.Catalog,
   stats : @types.ExecStats,
+  o8 : Bool,
 ) -> @types.QueryResult? raise @types.SqlOptError {
   let nleaves = prog.leaves.length()
   let leaves : Array[HLeafBound] = []
@@ -8884,6 +8888,25 @@ fn try_exec_holistic_prog(
     None => return None
   }
   hoist_1to1_before_csr(steps)
+  let mut o8_ok = o8
+  if o8_ok {
+    for st in steps {
+      match st {
+        LProbePK(is_left_join=true, ..)
+        | LProbeUnclusteredCSR(is_left_join=true, ..)
+        | LHashLookup(is_left_join=true, ..) => {
+          o8_ok = false
+          break
+        }
+        _ => ()
+      }
+    }
+  }
+  let cpreds : FixedArray[FixedArray[CPred]]? = if o8_ok {
+    build_cpreds(leaves)
+  } else {
+    None
+  }
   let _ = is_stream_agg
 
   // Detect whether pipeline is at-most-1-group-per-driving-row eligible for `GUniqueDirect`:
@@ -9120,6 +9143,7 @@ fn try_exec_holistic_prog(
     sink,
     catalog,
     stats,
+    cpreds,
   )
 
   match sink.gmode {
@@ -9665,7 +9689,26 @@ pub fn execute_holistic_physical(
   match prog_opt {
     Some(prog) => {
       let stats = @types.ExecStats::new()
-      match try_exec_holistic_prog(prog, out_names, catalog, stats) {
+      match try_exec_holistic_prog(prog, out_names, catalog, stats, false) {
+        Some(res) => res
+        None => execute_latemat_physical(plan, out_names, catalog)
+      }
+    }
+    None => execute_latemat_physical(plan, out_names, catalog)
+  }
+}
+
+///|
+pub fn execute_holistic_physical_o8(
+  plan : @plan.PhysicalPlan,
+  prog_opt : @plan.HolisticProgram?,
+  out_names : Array[String],
+  catalog : @types.Catalog,
+) -> @types.QueryResult raise @types.SqlOptError {
+  match prog_opt {
+    Some(prog) => {
+      let stats = @types.ExecStats::new()
+      match try_exec_holistic_prog(prog, out_names, catalog, stats, true) {
         Some(res) => res
         None => execute_latemat_physical(plan, out_names, catalog)
       }

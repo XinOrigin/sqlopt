@@ -66,6 +66,11 @@ test "bench 12-query TPC-H suite O7_HolisticFusion (scale=1)" (b : @bench.T) {
 }
 
 ///|
+test "bench 12-query TPC-H suite O8_CompiledPipeline (scale=1)" (b : @bench.T) {
+  run_suite_bench_level(b, O8_CompiledPipeline)
+}
+
+///|
 fn run_planner_bench_level(
   b : @bench.T,
   level : @plan.OptLevel,
@@ -105,6 +110,11 @@ test "bench 12-query planner O7_HolisticFusion OrderLB-FastRewrite" (
 }
 
 ///|
+test "bench 12-query planner O8_CompiledPipeline" (b : @bench.T) {
+  run_planner_bench_level(b, O8_CompiledPipeline)
+}
+
+///|
 fn run_suite_bench_scale(
   b : @bench.T,
   level : @plan.OptLevel,
@@ -140,6 +150,11 @@ test "bench 12-query TPC-H suite O7_HolisticFusion (scale=20)" (b : @bench.T) {
 }
 
 ///|
+test "bench 12-query TPC-H suite O8_CompiledPipeline (scale=20)" (b : @bench.T) {
+  run_suite_bench_scale(b, O8_CompiledPipeline, 20)
+}
+
+///|
 test "bench 12-query TPC-H suite O6_LateMat (scale=50)" (b : @bench.T) {
   run_suite_bench_scale(b, O6_LateMat, 50)
 }
@@ -147,6 +162,11 @@ test "bench 12-query TPC-H suite O6_LateMat (scale=50)" (b : @bench.T) {
 ///|
 test "bench 12-query TPC-H suite O7_HolisticFusion (scale=50)" (b : @bench.T) {
   run_suite_bench_scale(b, O7_HolisticFusion, 50)
+}
+
+///|
+test "bench 12-query TPC-H suite O8_CompiledPipeline (scale=50)" (b : @bench.T) {
+  run_suite_bench_scale(b, O8_CompiledPipeline, 50)
 }
 
 ///|
@@ -181,4 +201,11 @@ test "bench 12-query end-to-end parse+bind+plan+exec O7_HolisticFusion (scale=1)
   b : @bench.T,
 ) {
   run_e2e_bench_level(b, O7_HolisticFusion)
+}
+
+///|
+test "bench 12-query end-to-end parse+bind+plan+exec O8_CompiledPipeline (scale=1)" (
+  b : @bench.T,
+) {
+  run_e2e_bench_level(b, O8_CompiledPipeline)
 }
