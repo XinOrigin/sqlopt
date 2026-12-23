@@ -57,6 +57,10 @@ priv enum TokKind {
   TokDot
   TokSemi
   KwSelect
+  KwUnion
+  KwAll
+  KwIntersect
+  KwExcept
   KwFrom
   KwWhere
   KwAnd
@@ -196,7 +200,7 @@ fn pack4_lo(input : String, idx : Int32) -> Int32 {
 
 ///|
 /// Zero-allocation ASCII case-insensitive keyword classifier over `input[start..start+len]`.
-/// Precondition: `2 <= len <= 8` and every code unit in `[start, start + len)` is ASCII `[A-Za-z]`.
+/// Precondition: `2 <= len <= 9` and every code unit in `[start, start + len)` is ASCII `[A-Za-z]`.
 fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
   let b0 = input.code_unit_at(start).to_int() | 32
   match len {
@@ -235,6 +239,7 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             0x6e64 => KwAnd
             0x7363 => KwAsc
             0x7667 => KwAvg
+            0x6c6c => KwAll
             _ => TokIdent
           }
         101 =>
@@ -402,6 +407,12 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
           } else {
             TokIdent
           }
+        117 =>
+          if pack4_lo(input, start + 1) == 0x6e696f6e {
+            KwUnion
+          } else {
+            TokIdent
+          }
         119 =>
           if pack4_lo(input, start + 1) == 0x68657265 {
             KwWhere
@@ -434,9 +445,14 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             TokIdent
           }
         101 =>
-          if (input.code_unit_at(start + 1).to_int() | 32) == 120 &&
-            pack4_lo(input, start + 2) == 0x69737473 {
-            KwExists
+          if (input.code_unit_at(start + 1).to_int() | 32) == 120 {
+            if pack4_lo(input, start + 2) == 0x69737473 {
+              KwExists
+            } else if pack4_lo(input, start + 2) == 0x63657074 {
+              KwExcept
+            } else {
+              TokIdent
+            }
           } else {
             TokIdent
           }
@@ -565,6 +581,15 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             TokIdent
           }
         _ => TokIdent
+      }
+    9 =>
+      if b0 == 105 &&
+        (input.code_unit_at(start + 1).to_int() | 32) == 110 &&
+        pack4_lo(input, start + 2) == 0x74657273 &&
+        pack3_lo(input, start + 6) == 0x656374 {
+        KwIntersect
+      } else {
+        TokIdent
       }
     _ => TokIdent
   }
@@ -728,7 +753,7 @@ fn Parser::next_token(self : Parser) -> Unit raise @types.SqlOptError {
       self.tok_start = start
       self.tok_end = i
       self.tok_flags = flags
-      self.tok = if (flags & 2) == 0 && tok_len >= 2 && tok_len <= 8 {
+      self.tok = if (flags & 2) == 0 && tok_len >= 2 && tok_len <= 9 {
         match_keyword(input, start, tok_len)
       } else {
         TokIdent
@@ -1165,6 +1190,10 @@ fn Parser::to_public_token(self : Parser) -> Token {
     TokDot => Dot
     TokSemi => Semi
     KwSelect => Kw("SELECT")
+    KwUnion => Kw("UNION")
+    KwAll => Kw("ALL")
+    KwIntersect => Kw("INTERSECT")
+    KwExcept => Kw("EXCEPT")
     KwFrom => Kw("FROM")
     KwWhere => Kw("WHERE")
     KwAnd => Kw("AND")

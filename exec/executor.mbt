@@ -1244,6 +1244,175 @@ pub fn exec_plan_rows(
 }
 
 ///|
+fn set_op_seen_contains(
+  seen : Map[UInt32, Array[Array[@types.Value]]],
+  row : Array[@types.Value],
+  stats : @types.ExecStats,
+) -> Bool {
+  let h = hash_tuple_keys(row)
+  stats.hash_probes += 1
+  stats.logical_hash_probes += 1
+  match seen.get(h) {
+    Some(bucket) => {
+      for prev in bucket {
+        if group_keys_equiv(prev, row) {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+///|
+fn set_op_insert_if_new(
+  seen : Map[UInt32, Array[Array[@types.Value]]],
+  row : Array[@types.Value],
+  stats : @types.ExecStats,
+) -> Bool {
+  let h = hash_tuple_keys(row)
+  stats.hash_probes += 1
+  stats.logical_hash_probes += 1
+  match seen.get(h) {
+    Some(bucket) => {
+      for prev in bucket {
+        if group_keys_equiv(prev, row) {
+          return false
+        }
+      }
+      stats.hash_builds += 1
+      stats.logical_hash_builds += 1
+      bucket.push(row)
+      true
+    }
+    None => {
+      stats.hash_builds += 1
+      stats.logical_hash_builds += 1
+      seen[h] = [row]
+      true
+    }
+  }
+}
+
+///|
+/// Combine two materialized branch results under SQL set-operation semantics.
+/// `NULL` equals `NULL` and cross-type numeric keys compare equal (matching SQLite).
+pub fn combine_set_op_rows(
+  left : Array[Array[@types.Value]],
+  right : Array[Array[@types.Value]],
+  op : @sql.SetOpKind,
+  stats : @types.ExecStats,
+) -> Array[Array[@types.Value]] {
+  match op {
+    UnionAll => {
+      let out : Array[Array[@types.Value]] = []
+      for r in left {
+        out.push(r)
+      }
+      for r in right {
+        out.push(r)
+      }
+      out
+    }
+    Union => {
+      let out : Array[Array[@types.Value]] = []
+      let seen : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+      for r in left {
+        if set_op_insert_if_new(seen, r, stats) {
+          out.push(r)
+        }
+      }
+      for r in right {
+        if set_op_insert_if_new(seen, r, stats) {
+          out.push(r)
+        }
+      }
+      out
+    }
+    Intersect => {
+      let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+      for r in right {
+        let _ = set_op_insert_if_new(right_set, r, stats)
+      }
+      let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+      let out : Array[Array[@types.Value]] = []
+      for r in left {
+        if set_op_seen_contains(right_set, r, stats) &&
+          set_op_insert_if_new(emitted, r, stats) {
+          out.push(r)
+        }
+      }
+      out
+    }
+    Except => {
+      let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+      for r in right {
+        let _ = set_op_insert_if_new(right_set, r, stats)
+      }
+      let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+      let out : Array[Array[@types.Value]] = []
+      for r in left {
+        if !set_op_seen_contains(right_set, r, stats) &&
+          set_op_insert_if_new(emitted, r, stats) {
+          out.push(r)
+        }
+      }
+      out
+    }
+  }
+}
+
+///|
+/// Apply compound-query `ORDER BY` / `LIMIT` / `OFFSET` over materialized rows.
+pub fn sort_limit_set_op_rows(
+  rows : Array[Array[@types.Value]],
+  order_by : Array[@plan.SetOpOrderItem],
+  limit : Int32?,
+  offset : Int32,
+  stats : @types.ExecStats,
+) -> Array[Array[@types.Value]] {
+  let sorted = rows.copy()
+  if order_by.length() > 0 {
+    sorted.sort_by((a, b) => {
+      stats.sort_comparisons += 1
+      stats.logical_sort_cmps += 1
+      for item in order_by {
+        let av = a[item.col_idx]
+        let bv = b[item.col_idx]
+        if !@types.exact_key_equiv(av, bv) {
+          let c = @types.value_order_cmp(av, bv, item.asc)
+          if c != 0 {
+            return c
+          }
+        }
+      }
+      0
+    })
+  }
+  let out : Array[Array[@types.Value]] = []
+  let start = if offset < sorted.length() { offset } else { sorted.length() }
+  let end = match limit {
+    Some(lim) =>
+      if lim <= 0 {
+        start
+      } else {
+        let remaining = sorted.length() - start
+        if lim >= remaining {
+          sorted.length()
+        } else {
+          start + lim
+        }
+      }
+    None => sorted.length()
+  }
+  for i in start..<end {
+    out.push(sorted[i])
+  }
+  out
+}
+
+///|
 /// Execute a top-level `PhysicalPlan` and wrap into `QueryResult`.
 pub fn execute_physical(
   plan : @plan.PhysicalPlan,
