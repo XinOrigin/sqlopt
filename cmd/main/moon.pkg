@@ -1,0 +1,9 @@
+import {
+  "moonbitlang/core/env",
+  "XinOrigin/sqlopt",
+  "XinOrigin/sqlopt/types",
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/bench_suite",
+}
+
+pkgtype(kind: "executable")

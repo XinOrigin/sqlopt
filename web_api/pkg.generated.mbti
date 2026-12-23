@@ -1,0 +1,21 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/web_api"
+
+// Values
+pub fn exec_script_json(String) -> String
+
+pub fn get_catalog_stats_json() -> String
+
+pub fn get_presets_json() -> String
+
+pub fn inspect_query_json(String) -> String
+
+pub fn reset_tpch_json(Int32) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

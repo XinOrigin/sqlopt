@@ -1,0 +1,7 @@
+import {
+  "moonbitlang/core/debug",
+  "XinOrigin/sqlopt/types",
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/verified",
+}

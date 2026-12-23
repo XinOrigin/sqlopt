@@ -1,0 +1,25 @@
+name = "XinOrigin/sqlopt"
+
+version = "1.3.0"
+
+readme = "README.mbt.md"
+
+repository = "https://github.com/XinOrigin/sqlopt"
+
+license = "Apache-2.0"
+
+keywords = [
+  "sql",
+  "query-optimizer",
+  "cbo",
+  "cascades",
+  "dphyp",
+  "columnar",
+  "formal-verification",
+  "database",
+  "olap",
+]
+
+preferred_target = "wasm-gc"
+
+description = "Pure-MoonBit cost-based SQL query optimizer (O0..O7: 6-state NullAbs, Cascades Memo, DPhyp hypergraph bushy joins, ColIndex PK/UnclusteredCSR, sorted StrCol dictionaries, 64-row ZoneMaps, Whole-Stage Push Fusion, 70/70 moon prove Z3 goals across 22 theorems, and SQLite 3.45.1 48/48 differential conformance)."

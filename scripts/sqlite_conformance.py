@@ -1,0 +1,1400 @@
+#!/usr/bin/env python3
+"""Differential SQL Conformance Harness: SQLite 3.45+ Oracle vs sqlopt (O0..O7).
+
+Verifies bit/tolerance-exact semantic equivalence across:
+  1. All 12 canonical skewed TPC-H / JOB analytical queries (Q01-Q12) at scale=2.
+  2. 36 adversarial SQL edge-case queries (A01-A36) covering ANSI three-valued
+     logic (3VL), NOT IN with NULLs vs non-nulls vs empty subqueries, correlated
+     EXISTS / NOT EXISTS, LEFT JOIN ON vs WHERE predicates, NULL = NULL join
+     non-matching, COALESCE, searched CASE WHEN fallthrough, HAVING over NULL
+     SUM/AVG groups, nullable ORDER BY (PostgreSQL NULLS LAST on ASC / NULLS
+     FIRST on DESC aligned in SQLite) + LIMIT/OFFSET, lexical string < <= > >=
+     and case-sensitive LIKE, MIN/MAX on strings, SELECT DISTINCT and
+     COUNT/SUM(DISTINCT) with NULLs, empty-result scalar vs grouped aggregation,
+     negative integer arithmetic/division/modulo, and Kleene 3VL predicates.
+
+CLI protocol expected from `cmd/main/main.exe`:
+  - `main.exe --dump-tpch <scale>`
+      Prints JSON: `{"tables":[{"name":...,"columns":[{"name":...,"type":"INT|FLOAT|TEXT|BOOL","nullable":bool}],"rows":[...]}]}`
+  - `main.exe --conformance <scale> <level> [--setup <ddl_and_dml_sql>] <sql1> <sql2> ...`
+      Prints one JSON line per query: `{"ok":true,"columns":[...],"rows":[...]}`
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import platform
+import sqlite3
+import subprocess
+import sys
+import time
+from typing import Any
+
+FLOAT_TOL: float = 1e-6
+
+
+@dataclass(frozen=True)
+class QueryCase:
+    """Single differential conformance test query."""
+
+    qid: str
+    suite: str  # "TPC-H" or "Adversarial"
+    category: str
+    title: str
+    sql: str
+    sqlite_sql: str | None = None  # Optional SQLite NULLS FIRST/LAST alignment
+
+
+@dataclass
+class QueryExecResult:
+    """Materialized result from SQLite or a sqlopt optimization tier."""
+
+    columns: list[str]
+    rows: list[list[Any]]
+
+
+@dataclass
+class CaseVerdict:
+    """Verification outcome for a single QueryCase across all tested tiers."""
+
+    case: QueryCase
+    ordered: bool
+    sqlite_rows: int
+    level_rows: dict[str, int]
+    level_ok: dict[str, bool]
+    cross_o0_ok: bool
+    max_scaled_diff: float
+    detail: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return all(self.level_ok.values()) and self.cross_o0_ok
+
+
+# ---------------------------------------------------------------------------
+# 1. Canonical 12-Query Skewed TPC-H Workload (exact match to tpch_workload.mbt)
+# ---------------------------------------------------------------------------
+
+TPCH_QUERIES: list[QueryCase] = [
+    QueryCase(
+        qid="Q01",
+        suite="TPC-H",
+        category="3-Way Star Join + Filter Pushdown",
+        title="Shipping Priority Revenue (TPC-H Q3)",
+        sql="""SELECT l.l_orderkey, SUM(l.l_extendedprice * (1.0 - l.l_discount)) AS revenue, o.o_orderdate
+FROM lineitem l
+JOIN orders o ON l.l_orderkey = o.o_orderkey
+JOIN customer c ON o.o_custkey = c.c_custkey
+WHERE c.c_mktsegment = 'BUILDING'
+  AND o.o_orderdate < 140
+  AND l.l_shipdate > 150
+GROUP BY l.l_orderkey, o.o_orderdate
+ORDER BY revenue DESC
+LIMIT 10""",
+    ),
+    QueryCase(
+        qid="Q02",
+        suite="TPC-H",
+        category="5-Way Fact-First Snowflake Reorder",
+        title="Local Regional Supplier Volume (TPC-H Q5)",
+        sql="""SELECT n.n_name, SUM(l.l_extendedprice * (1.0 - l.l_discount)) AS revenue
+FROM lineitem l
+JOIN orders o ON l.l_orderkey = o.o_orderkey
+JOIN customer c ON o.o_custkey = c.c_custkey
+JOIN nation n ON c.c_nationkey = n.n_nationkey
+JOIN region r ON n.n_regionkey = r.r_regionkey
+WHERE r.r_name = 'ASIA'
+  AND o.o_orderdate BETWEEN 50 AND 220
+GROUP BY n.n_name
+ORDER BY revenue DESC""",
+    ),
+    QueryCase(
+        qid="Q03",
+        suite="TPC-H",
+        category="Correlated EXISTS Subquery Unnesting",
+        title="Late-Delivery Order Priority Audit (TPC-H Q4)",
+        sql="""SELECT o.o_orderpriority, COUNT(*) AS order_count
+FROM orders o
+WHERE o.o_orderdate BETWEEN 40 AND 200
+  AND EXISTS (
+    SELECT 1 FROM lineitem l
+    WHERE l.l_orderkey = o.o_orderkey AND l.l_receiptdate > l.l_commitdate
+  )
+GROUP BY o.o_orderpriority
+ORDER BY o.o_orderpriority ASC""",
+    ),
+    QueryCase(
+        qid="Q04",
+        suite="TPC-H",
+        category="Correlated NOT EXISTS Anti-Join",
+        title="Dormant High-Balance Customers (TPC-H Q22)",
+        sql="""SELECT c.c_mktsegment, COUNT(*) AS dormant_cnt, SUM(c.c_acctbal) AS total_bal
+FROM customer c
+WHERE c.c_acctbal > 5000.0
+  AND NOT EXISTS (
+    SELECT 1 FROM orders o WHERE o.o_custkey = c.c_custkey
+  )
+GROUP BY c.c_mktsegment
+ORDER BY total_bal DESC""",
+    ),
+    QueryCase(
+        qid="Q05",
+        suite="TPC-H",
+        category="IN-Subquery Semi-Join Decorrelation",
+        title="Bulk-Ordered Small Parts Promotion",
+        sql="""SELECT p.p_brand, COUNT(*) AS part_cnt, AVG(p.p_retailprice) AS avg_price
+FROM part p
+WHERE p.p_size <= 20
+  AND p.p_partkey IN (
+    SELECT l.l_partkey FROM lineitem l WHERE l.l_quantity >= 44
+  )
+GROUP BY p.p_brand
+ORDER BY part_cnt DESC, p.p_brand ASC""",
+    ),
+    QueryCase(
+        qid="Q06",
+        suite="TPC-H",
+        category="Outer Join Preservation + Null-Aware Agg",
+        title="Customer Order Distribution incl. Zero-Order (TPC-H Q13)",
+        sql="""SELECT c.c_mktsegment, COUNT(*) AS cust_rows, COUNT(o.o_orderkey) AS matched_orders
+FROM customer c
+LEFT JOIN orders o ON c.c_custkey = o.o_custkey AND o.o_orderstatus = 'F'
+WHERE c.c_nationkey < 15
+GROUP BY c.c_mktsegment
+ORDER BY c.c_mktsegment ASC""",
+    ),
+    QueryCase(
+        qid="Q07",
+        suite="TPC-H",
+        category="Transitive Equality & Constant Folding",
+        title="Single-Customer Transitive Key Propagation",
+        sql="""SELECT o.o_orderkey, COUNT(*) AS items, SUM(l.l_extendedprice) AS gross
+FROM lineitem l
+JOIN orders o ON l.l_orderkey = o.o_orderkey
+JOIN customer c ON o.o_custkey = c.c_custkey
+WHERE c.c_custkey = 3
+  AND l.l_quantity >= 1 + 2
+GROUP BY o.o_orderkey
+ORDER BY o.o_orderkey ASC""",
+    ),
+    QueryCase(
+        qid="Q08",
+        suite="TPC-H",
+        category="6-Way Bushy Join Tree",
+        title="European Brand#12 Supply Chain Margin (TPC-H Q8/Q9)",
+        sql="""SELECT n.n_name, SUM(l.l_extendedprice * (1.0 - l.l_discount)) AS volume
+FROM lineitem l
+JOIN orders o ON l.l_orderkey = o.o_orderkey
+JOIN part p ON l.l_partkey = p.p_partkey
+JOIN supplier s ON l.l_suppkey = s.s_suppkey
+JOIN nation n ON s.s_nationkey = n.n_nationkey
+JOIN region r ON n.n_regionkey = r.r_regionkey
+WHERE p.p_brand = 'Brand#12'
+  AND r.r_name = 'EUROPE'
+GROUP BY n.n_name
+ORDER BY volume DESC""",
+    ),
+    QueryCase(
+        qid="Q09",
+        suite="TPC-H",
+        category="MCV + Equi-Depth Histogram Skewed Join",
+        title="Skewed Rare-Container Supplier Audit",
+        sql="""SELECT s.s_tier, COUNT(*) AS shipments, SUM(l.l_quantity) AS total_qty
+FROM lineitem l
+JOIN supplier s ON l.l_suppkey = s.s_suppkey
+JOIN part p ON l.l_partkey = p.p_partkey
+WHERE p.p_container = 'RARE_BOX'
+  AND s.s_acctbal > -100.0
+GROUP BY s.s_tier
+ORDER BY total_qty DESC""",
+    ),
+    QueryCase(
+        qid="Q10",
+        suite="TPC-H",
+        category="Cascades Interesting-Order MergeJoin + StreamAgg",
+        title="Clustered Order-Key Merge & Top-K Stream Aggregation",
+        sql="""SELECT o.o_orderkey, COUNT(*) AS line_cnt, SUM(l.l_extendedprice) AS total_price
+FROM orders o
+JOIN lineitem l ON o.o_orderkey = l.l_orderkey
+WHERE o.o_orderkey <= 120
+GROUP BY o.o_orderkey
+ORDER BY o.o_orderkey ASC
+LIMIT 15""",
+    ),
+    QueryCase(
+        qid="Q11",
+        suite="TPC-H",
+        category="Comma Cross-Join to Inner-Join Rewrite + CASE",
+        title="American Supplier Tier Breakdown",
+        sql="""SELECT n.n_name, SUM(CASE WHEN s.s_tier = 'GOLD' THEN 1 ELSE 0 END) AS gold_cnt, COUNT(*) AS supp_cnt
+FROM supplier s, nation n, region r
+WHERE s.s_nationkey = n.n_nationkey
+  AND n.n_regionkey = r.r_regionkey
+  AND r.r_name = 'AMERICA'
+GROUP BY n.n_name
+HAVING COUNT(*) >= 1
+ORDER BY gold_cnt DESC, n.n_name ASC""",
+    ),
+    QueryCase(
+        qid="Q12",
+        suite="TPC-H",
+        category="4-Way Join + COALESCE + Three-Valued Logic",
+        title="Returned-Item Tax Exposure with NULL Coalescing",
+        sql="""SELECT p.p_type, COUNT(*) AS ret_lines, SUM(COALESCE(l.l_tax, 0.0) * l.l_extendedprice) AS est_tax
+FROM lineitem l
+JOIN part p ON l.l_partkey = p.p_partkey
+JOIN supplier s ON l.l_suppkey = s.s_suppkey
+JOIN nation n ON s.s_nationkey = n.n_nationkey
+WHERE l.l_returnflag = 'R'
+  AND n.n_regionkey = 2
+GROUP BY p.p_type
+ORDER BY est_tax DESC""",
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# 2. Adversarial SQL Setup & 32 Edge-Case Conformance Queries (A01-A32)
+# ---------------------------------------------------------------------------
+
+ADVERSARIAL_SETUP_SQL: str = """
+CREATE TABLE adv_dept (
+  d_id INT NOT NULL,
+  d_name TEXT NOT NULL,
+  budget FLOAT
+);
+INSERT INTO adv_dept VALUES
+  (1, 'ENG', 500.5),
+  (2, 'SALES', 0.0),
+  (3, 'GHOST', NULL),
+  (4, 'INACTIVE_ONLY', -25.0);
+
+CREATE TABLE adv_emp (
+  e_id INT NOT NULL,
+  d_id INT,
+  name TEXT NOT NULL,
+  salary INT,
+  bonus FLOAT,
+  active BOOL,
+  tier TEXT
+);
+INSERT INTO adv_emp VALUES
+  (101, 1, 'Alice', 120, 15.5, TRUE, 'SR'),
+  (102, 1, 'Bob', 80, NULL, TRUE, 'JR'),
+  (103, 1, 'Cara', NULL, -5.25, FALSE, NULL),
+  (104, 2, 'Dan', 200, 0.0, TRUE, 'SR'),
+  (105, 4, 'Eve', 90, 10.0, FALSE, 'MID'),
+  (106, NULL, 'Orphan', 150, NULL, NULL, NULL);
+
+CREATE TABLE adv_null_list (
+  k INT
+);
+INSERT INTO adv_null_list VALUES (1), (2), (NULL);
+
+CREATE TABLE adv_nonnull_list (
+  k INT NOT NULL
+);
+INSERT INTO adv_nonnull_list VALUES (1), (2);
+
+CREATE TABLE adv_empty (
+  id INT NOT NULL,
+  v INT,
+  label TEXT
+);
+
+CREATE TABLE adv_strings (
+  s_id INT NOT NULL,
+  grp INT NOT NULL,
+  code TEXT,
+  pat_target TEXT
+);
+INSERT INTO adv_strings VALUES
+  (1, 1, '', 'foo_bar'),
+  (2, 1, 'A', 'fooXbar'),
+  (3, 1, 'AA', 'fooXXbar'),
+  (4, 1, 'B', 'FOO_bar'),
+  (5, 2, 'a', 'A123Z'),
+  (6, 2, '10', 'AZ'),
+  (7, 2, '2', NULL),
+  (8, 2, NULL, 'plain'),
+  (9, 99, NULL, NULL),
+  (10, 99, NULL, 'only_pat');
+
+CREATE TABLE adv_nums (
+  n_id INT NOT NULL,
+  grp INT,
+  a INT,
+  b INT,
+  f FLOAT
+);
+INSERT INTO adv_nums VALUES
+  (1, -10, -7, 2, -3.5),
+  (2, -10, -7, 2, -1.5),
+  (3, -10, 15, -4, 4.0),
+  (4, -1, 0, 3, 0.0),
+  (5, -1, NULL, 5, 12.5),
+  (6, 3, NULL, 1, NULL),
+  (7, 3, NULL, 2, NULL),
+  (8, NULL, -1, 2, 10.0),
+  (9, NULL, -1, 2, 20.0),
+  (10, NULL, 5, NULL, NULL);
+
+ANALYZE;
+""".strip()
+
+ADVERSARIAL_QUERIES: list[QueryCase] = [
+    # --- 3VL IN / NOT IN with NULLs vs non-null vs empty subquery ---
+    QueryCase(
+        qid="A01",
+        suite="Adversarial",
+        category="3VL NOT IN (List w/ NULL)",
+        title="WHERE x NOT IN (1, 2, NULL) yields empty result under 3VL",
+        sql="SELECT e_id FROM adv_emp WHERE d_id NOT IN (1, 2, NULL)",
+    ),
+    QueryCase(
+        qid="A02",
+        suite="Adversarial",
+        category="3VL NOT IN (FALSE vs UNKNOWN)",
+        title="CASE distinguishes FALSE vs UNKNOWN in d_id NOT IN (1, NULL)",
+        sql="""SELECT e_id,
+  CASE
+    WHEN d_id NOT IN (1, NULL) THEN 'T'
+    WHEN NOT (d_id NOT IN (1, NULL)) THEN 'F'
+    ELSE 'U'
+  END AS tri
+FROM adv_emp
+ORDER BY e_id ASC""",
+    ),
+    QueryCase(
+        qid="A03",
+        suite="Adversarial",
+        category="3VL NOT IN (Subquery w/ NULL)",
+        title="WHERE x NOT IN (SELECT nullable w/ NULL) yields empty result",
+        sql="SELECT e_id FROM adv_emp WHERE d_id NOT IN (SELECT k FROM adv_null_list)",
+    ),
+    QueryCase(
+        qid="A04",
+        suite="Adversarial",
+        category="3VL NOT IN (Non-Null Subquery)",
+        title="WHERE x NOT IN (non-null subquery) keeps unmatched non-nulls, drops NULL lhs",
+        sql="SELECT e_id, d_id FROM adv_emp WHERE d_id NOT IN (SELECT k FROM adv_nonnull_list) ORDER BY e_id ASC",
+    ),
+    QueryCase(
+        qid="A05",
+        suite="Adversarial",
+        category="3VL NOT IN (Empty Subquery)",
+        title="ANSI SQL: NULL NOT IN (empty subquery) evaluates TRUE for all rows",
+        sql="SELECT e_id, d_id FROM adv_emp WHERE d_id NOT IN (SELECT v FROM adv_empty) ORDER BY e_id ASC",
+    ),
+    # --- Correlated EXISTS / NOT EXISTS ---
+    QueryCase(
+        qid="A06",
+        suite="Adversarial",
+        category="Correlated EXISTS (SELECT NULL)",
+        title="EXISTS ignores SELECT NULL projection and checks row existence",
+        sql="""SELECT d.d_id, d.d_name
+FROM adv_dept d
+WHERE EXISTS (
+  SELECT NULL FROM adv_emp e WHERE e.d_id = d.d_id AND e.salary >= 100
+)
+ORDER BY d.d_id ASC""",
+    ),
+    QueryCase(
+        qid="A07",
+        suite="Adversarial",
+        category="Correlated NOT EXISTS (NULL FK)",
+        title="NOT EXISTS preserves NULL foreign key rows unlike NOT IN",
+        sql="""SELECT e.e_id, e.d_id
+FROM adv_emp e
+WHERE NOT EXISTS (
+  SELECT 1 FROM adv_dept d WHERE d.d_id = e.d_id
+)
+ORDER BY e.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A08",
+        suite="Adversarial",
+        category="EXISTS + NOT EXISTS Conjunction",
+        title="Departments with >=1 employee and zero employees earning >=150",
+        sql="""SELECT d.d_id, d.d_name
+FROM adv_dept d
+WHERE EXISTS (SELECT 1 FROM adv_emp e WHERE e.d_id = d.d_id)
+  AND NOT EXISTS (SELECT 1 FROM adv_emp e2 WHERE e2.d_id = d.d_id AND e2.salary >= 150)
+ORDER BY d.d_id ASC""",
+    ),
+    # --- LEFT JOIN ON vs WHERE & Null-Rejection / NULL=NULL Non-Match ---
+    QueryCase(
+        qid="A09",
+        suite="Adversarial",
+        category="LEFT JOIN Filter in ON",
+        title="Filter in LEFT JOIN ON preserves unmatched outer rows with 0 count",
+        sql="""SELECT d.d_id, COUNT(*) AS row_cnt, COUNT(e.e_id) AS emp_cnt, COALESCE(SUM(e.salary), 0) AS sal_sum
+FROM adv_dept d
+LEFT JOIN adv_emp e ON d.d_id = e.d_id AND e.active = TRUE
+GROUP BY d.d_id
+ORDER BY d.d_id ASC""",
+    ),
+    QueryCase(
+        qid="A10",
+        suite="Adversarial",
+        category="LEFT JOIN Filter in WHERE",
+        title="Null-rejecting WHERE predicate promotes LEFT JOIN and drops unmatched rows",
+        sql="""SELECT d.d_id, COUNT(e.e_id) AS emp_cnt, SUM(e.salary) AS sal_sum
+FROM adv_dept d
+LEFT JOIN adv_emp e ON d.d_id = e.d_id
+WHERE e.active = TRUE
+GROUP BY d.d_id
+ORDER BY d.d_id ASC""",
+    ),
+    QueryCase(
+        qid="A11",
+        suite="Adversarial",
+        category="LEFT JOIN Anti-Join Idiom",
+        title="LEFT JOIN ... WHERE rhs IS NULL isolates zero-match outer rows",
+        sql="""SELECT d.d_id, d.d_name
+FROM adv_dept d
+LEFT JOIN adv_emp e ON d.d_id = e.d_id
+WHERE e.e_id IS NULL
+ORDER BY d.d_id ASC""",
+    ),
+    QueryCase(
+        qid="A12",
+        suite="Adversarial",
+        category="LEFT JOIN Negated BETWEEN 3VL",
+        title="WHERE NOT (rhs BETWEEN ...) rejects NULL-extended rows under 3VL",
+        sql="""SELECT d.d_id, e.e_id, e.salary
+FROM adv_dept d
+LEFT JOIN adv_emp e ON d.d_id = e.d_id
+WHERE NOT (e.salary BETWEEN 50 AND 150)
+ORDER BY d.d_id ASC, e.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A13",
+        suite="Adversarial",
+        category="JOIN NULL = NULL Non-Match",
+        title="INNER JOIN on nullable keys never matches NULL = NULL",
+        sql="""SELECT e.e_id, nl.k
+FROM adv_emp e
+INNER JOIN adv_null_list nl ON e.d_id = nl.k
+ORDER BY e.e_id ASC""",
+    ),
+    # --- COALESCE & CASE WHEN ---
+    QueryCase(
+        qid="A14",
+        suite="Adversarial",
+        category="Multi-Arg COALESCE",
+        title="Cascading 3-arg COALESCE across LEFT JOIN plus all-NULL COALESCE",
+        sql="""SELECT e.e_id, COALESCE(e.bonus, d.budget, -99.5) AS eff_amt, COALESCE(e.tier, NULL) AS maybe_tier
+FROM adv_emp e
+LEFT JOIN adv_dept d ON e.d_id = d.d_id
+ORDER BY e.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A15",
+        suite="Adversarial",
+        category="Searched CASE WHEN + Omitted ELSE",
+        title="CASE WHEN falls through UNKNOWN to ELSE or NULL when ELSE omitted",
+        sql="""SELECT e_id,
+  CASE WHEN salary > 100 THEN 'HIGH' WHEN salary <= 100 THEN 'LOW' ELSE 'NULL_SAL' END AS band,
+  CASE WHEN bonus > 0.0 THEN 1 END AS pos_bonus
+FROM adv_emp
+ORDER BY e_id ASC""",
+    ),
+    QueryCase(
+        qid="A16",
+        suite="Adversarial",
+        category="BOOL 3VL Truth Table",
+        title="Three-valued BOOL column evaluation under NOT and OR IS NULL",
+        sql="""SELECT e_id,
+  CASE WHEN active THEN 'Y' WHEN NOT active THEN 'N' ELSE 'U' END AS act_state
+FROM adv_emp
+WHERE active OR active IS NULL
+ORDER BY e_id ASC""",
+    ),
+    # --- HAVING with NULL SUM / AVG ---
+    QueryCase(
+        qid="A17",
+        suite="Adversarial",
+        category="HAVING SUM(col) IS NULL",
+        title="HAVING SUM(a) IS NULL isolates groups whose non-key inputs are all NULL",
+        sql="""SELECT grp, COUNT(*) AS cnt_all, COUNT(a) AS cnt_a, SUM(a) AS sum_a, AVG(f) AS avg_f
+FROM adv_nums
+GROUP BY grp
+HAVING SUM(a) IS NULL
+ORDER BY grp ASC""",
+    ),
+    QueryCase(
+        qid="A18",
+        suite="Adversarial",
+        category="HAVING Non-Null SUM & Float AVG",
+        title="HAVING filters out NULL SUM groups and computes repeating-decimal AVG",
+        sql="""SELECT grp, SUM(a) AS sum_a, AVG(f) AS avg_f
+FROM adv_nums
+WHERE grp IS NOT NULL
+GROUP BY grp
+HAVING SUM(a) > 0 OR SUM(a) <= 0
+ORDER BY grp ASC""",
+    ),
+    # --- ORDER BY + LIMIT / OFFSET & Nullable ORDER BY Alignment ---
+    QueryCase(
+        qid="A19",
+        suite="Adversarial",
+        category="ORDER BY + LIMIT + OFFSET",
+        title="Multi-key ORDER BY expression with LIMIT and OFFSET slice",
+        sql="""SELECT e_id, name, COALESCE(salary, -1) AS eff_sal
+FROM adv_emp
+ORDER BY eff_sal DESC, e_id ASC
+LIMIT 3 OFFSET 2""",
+    ),
+    QueryCase(
+        qid="A20",
+        suite="Adversarial",
+        category="Nullable ORDER BY ASC (NULLS LAST)",
+        title="Nullable ORDER BY ASC places NULLs last (aligned w/ SQLite NULLS LAST)",
+        sql="SELECT e_id, bonus FROM adv_emp ORDER BY bonus ASC, e_id ASC LIMIT 5 OFFSET 1",
+        sqlite_sql="SELECT e_id, bonus FROM adv_emp ORDER BY bonus ASC NULLS LAST, e_id ASC LIMIT 5 OFFSET 1",
+    ),
+    QueryCase(
+        qid="A21",
+        suite="Adversarial",
+        category="Nullable ORDER BY DESC (NULLS FIRST)",
+        title="Nullable ORDER BY DESC places NULLs first (aligned w/ SQLite NULLS FIRST)",
+        sql="SELECT e_id, bonus FROM adv_emp ORDER BY bonus DESC, e_id ASC LIMIT 5",
+        sqlite_sql="SELECT e_id, bonus FROM adv_emp ORDER BY bonus DESC NULLS FIRST, e_id ASC LIMIT 5",
+    ),
+    # --- String < <= > >=, LIKE, and MIN / MAX on Strings ---
+    QueryCase(
+        qid="A22",
+        suite="Adversarial",
+        category="String < <= > >= != (Unordered)",
+        title="Unordered lexical range & inequality predicates over ASCII strings",
+        sql="SELECT s_id, code FROM adv_strings WHERE code >= 'A' AND code <= 'a' AND code != 'AA'",
+    ),
+    QueryCase(
+        qid="A23",
+        suite="Adversarial",
+        category="Case-Sensitive LIKE & NOT LIKE",
+        title="Case-sensitive LIKE and NOT LIKE with % and _ wildcards",
+        sql="""SELECT s_id, pat_target
+FROM adv_strings
+WHERE pat_target LIKE 'foo_bar'
+   OR (pat_target LIKE 'A%Z' AND pat_target NOT LIKE 'A_Z')
+ORDER BY s_id ASC""",
+    ),
+    QueryCase(
+        qid="A24",
+        suite="Adversarial",
+        category="MIN / MAX on Strings + NULL Group",
+        title="Grouped lexical MIN and MAX on strings including all-NULL group",
+        sql="""SELECT grp, COUNT(*) AS n_rows, COUNT(code) AS n_nonnull, MIN(code) AS min_s, MAX(code) AS max_s
+FROM adv_strings
+GROUP BY grp
+ORDER BY grp ASC""",
+    ),
+    # --- DISTINCT (SELECT DISTINCT & Aggregate DISTINCT) ---
+    QueryCase(
+        qid="A25",
+        suite="Adversarial",
+        category="SELECT DISTINCT w/ NULLs (Unordered)",
+        title="Unordered SELECT DISTINCT collapses duplicate (key, NULL) & (NULL, key) rows",
+        sql="SELECT DISTINCT grp, a FROM adv_nums",
+    ),
+    QueryCase(
+        qid="A26",
+        suite="Adversarial",
+        category="COUNT(DISTINCT) & SUM(DISTINCT)",
+        title="Grouped COUNT(DISTINCT) and SUM(DISTINCT) deduplicate values & ignore NULLs",
+        sql="""SELECT grp, COUNT(*) AS c_all, COUNT(DISTINCT a) AS cd_a, SUM(DISTINCT a) AS sd_a
+FROM adv_nums
+WHERE grp IS NOT NULL
+GROUP BY grp
+ORDER BY grp ASC""",
+    ),
+    # --- Empty-Result Scalar vs Grouped Aggregation ---
+    QueryCase(
+        qid="A27",
+        suite="Adversarial",
+        category="Empty-Input Scalar Aggregation",
+        title="Scalar COUNT/SUM/AVG/MIN/MAX over 0 matching rows emits 1 summary row",
+        sql="""SELECT COUNT(*) AS c_star, COUNT(a) AS c_a, SUM(a) AS s_a, AVG(a) AS avg_a, MIN(a) AS min_a, MAX(a) AS max_a
+FROM adv_nums
+WHERE a > 999999""",
+    ),
+    QueryCase(
+        qid="A28",
+        suite="Adversarial",
+        category="Empty-Input Grouped Aggregation",
+        title="GROUP BY aggregation over 0 matching rows emits 0 rows",
+        sql="SELECT grp, COUNT(*) AS c_star, SUM(a) AS s_a FROM adv_nums WHERE a > 999999 GROUP BY grp",
+    ),
+    # --- Negative Numbers, NULL Group Key, IS NULL / IS NOT NULL & Kleene 3VL ---
+    QueryCase(
+        qid="A29",
+        suite="Adversarial",
+        category="Negative Arithmetic, Div & Mod",
+        title="Unary negation, truncating negative integer division, and modulo",
+        sql="""SELECT n_id, -a AS neg_a, a / b AS quot, a % b AS rem
+FROM adv_nums
+WHERE b IS NOT NULL AND a IS NOT NULL
+ORDER BY n_id ASC""",
+    ),
+    QueryCase(
+        qid="A30",
+        suite="Adversarial",
+        category="GROUP BY w/ Negative & NULL Keys",
+        title="Unordered GROUP BY coalesces NULL group keys alongside negative Int32 keys",
+        sql="SELECT grp, COUNT(*) AS cnt, SUM(b) AS sum_b, MIN(a) AS min_a, MAX(a) AS max_a FROM adv_nums GROUP BY grp",
+    ),
+    QueryCase(
+        qid="A31",
+        suite="Adversarial",
+        category="IS NULL + Kleene 3VL (Unordered)",
+        title="Compound (a + b) IS NULL with NOT (UNKNOWN AND FALSE) = TRUE",
+        sql="SELECT n_id, grp, a, b FROM adv_nums WHERE (a + b) IS NULL AND NOT (a = 999 AND 1 = 0)",
+    ),
+    QueryCase(
+        qid="A32",
+        suite="Adversarial",
+        category="Derived Subquery + Large OFFSET",
+        title="Derived table in FROM with OFFSET past total row count returns 0 rows",
+        sql="""SELECT sub.d_id, sub.c
+FROM (SELECT d_id, COUNT(*) AS c FROM adv_emp WHERE d_id IS NOT NULL GROUP BY d_id) AS sub
+ORDER BY sub.d_id ASC
+LIMIT 5 OFFSET 10""",
+    ),
+    QueryCase(
+        qid="A33",
+        suite="Adversarial",
+        category="Scalar Agg + HAVING on Empty Input",
+        title="Scalar aggregation with HAVING COUNT(*) > 0 over 0 rows emits 0 rows",
+        sql="SELECT COUNT(*) AS c, SUM(salary) AS s FROM adv_emp WHERE salary > 999999 HAVING COUNT(*) > 0",
+    ),
+    QueryCase(
+        qid="A34",
+        suite="Adversarial",
+        category="ORDER BY + LIMIT 0",
+        title="LIMIT 0 returns empty result while preserving projected column arity",
+        sql="SELECT e_id, name, salary FROM adv_emp ORDER BY e_id ASC LIMIT 0",
+    ),
+    QueryCase(
+        qid="A35",
+        suite="Adversarial",
+        category="LEFT JOIN Always-False PK ON Filter",
+        title="LEFT JOIN to dense PK table with contradicting ON filter keeps all outer rows",
+        sql="""SELECT e.e_id, COUNT(d.d_id) AS matched_dept
+FROM adv_emp e
+LEFT JOIN adv_dept d ON e.d_id = d.d_id AND d.d_id > 999
+GROUP BY e.e_id
+ORDER BY e.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A36",
+        suite="Adversarial",
+        category="Mixed NULL/Non-Null String MIN/MAX",
+        title="MIN and MAX on nullable string column ignore NULLs within mixed groups",
+        sql="""SELECT d_id, COUNT(*) AS n_all, COUNT(tier) AS n_tier, MIN(tier) AS min_t, MAX(tier) AS max_t
+FROM adv_emp
+WHERE d_id IS NOT NULL
+GROUP BY d_id
+ORDER BY d_id ASC""",
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# 3. Top-Level ORDER BY Detection & Tolerance-Aware Equivalence Engine
+# ---------------------------------------------------------------------------
+
+
+def has_top_level_order_by(sql: str) -> bool:
+    """Return True iff `sql` has a top-level `ORDER BY` clause (outside parens)."""
+    n = len(sql)
+    i = 0
+    depth = 0
+    top_words: list[str] = []
+    while i < n:
+        ch = sql[i]
+        # Line comment `-- ...`
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            continue
+        # Block comment `/* ... */`
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        # Single-quoted string literal
+        if ch == "'":
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                    else:
+                        i += 1
+                        break
+                else:
+                    i += 1
+            continue
+        # Double-quoted identifier
+        if ch == '"':
+            i += 1
+            while i < n:
+                if sql[i] == '"':
+                    if i + 1 < n and sql[i + 1] == '"':
+                        i += 2
+                    else:
+                        i += 1
+                        break
+                else:
+                    i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            start = i
+            while i < n and (sql[i].isalnum() or sql[i] == "_"):
+                i += 1
+            if depth == 0:
+                top_words.append(sql[start:i].upper())
+            continue
+        i += 1
+
+    for idx in range(len(top_words) - 1):
+        if top_words[idx] == "ORDER" and top_words[idx + 1] == "BY":
+            return True
+    return False
+
+
+def is_numeric_non_bool(v: Any) -> bool:
+    """Return True for `int` or `float`, excluding `bool`."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def cells_equal(a: Any, b: Any) -> tuple[bool, float]:
+    """Compare two SQL cells, returning `(matched, scaled_float_diff)`.
+
+    - `None`, `bool`, `int` (when both are `int`), and `str` require exact equality.
+    - Floating-point values use `abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b))`.
+      Also permits `(int, float)` comparison via the same formula in case an
+      integer-valued float (`100.0`) was serialized in JSON without `.0`.
+    """
+    if a is None or b is None:
+        return (a is None and b is None, 0.0)
+    if isinstance(a, bool) or isinstance(b, bool):
+        return (isinstance(a, bool) and isinstance(b, bool) and a == b, 0.0)
+    if isinstance(a, str) or isinstance(b, str):
+        return (isinstance(a, str) and isinstance(b, str) and a == b, 0.0)
+    if isinstance(a, int) and isinstance(b, int):
+        return (a == b, 0.0)
+    if is_numeric_non_bool(a) and is_numeric_non_bool(b):
+        fa = float(a)
+        fb = float(b)
+        if math.isnan(fa) or math.isnan(fb):
+            return (math.isnan(fa) and math.isnan(fb), 0.0)
+        if math.isinf(fa) or math.isinf(fb):
+            return (fa == fb, 0.0)
+        diff = abs(fa - fb)
+        scale = max(1.0, abs(fa), abs(fb))
+        return (diff <= FLOAT_TOL * scale, diff / scale)
+    return (False, 0.0)
+
+
+def rows_equal(ra: list[Any], rb: list[Any]) -> tuple[bool, float]:
+    """Compare two SQL rows of identical arity."""
+    if len(ra) != len(rb):
+        return (False, 0.0)
+    max_diff = 0.0
+    for ca, cb in zip(ra, rb):
+        ok, d = cells_equal(ca, cb)
+        if not ok:
+            return (False, max_diff)
+        if d > max_diff:
+            max_diff = d
+    return (True, max_diff)
+
+
+def _non_numeric_bucket_key(row: list[Any]) -> tuple[Any, ...]:
+    """Exact partition key over non-numeric cells (`None`, `bool`, `str`)."""
+    parts: list[Any] = [len(row)]
+    for idx, v in enumerate(row):
+        if v is None:
+            parts.append((idx, "N"))
+        elif isinstance(v, bool):
+            parts.append((idx, "B", v))
+        elif isinstance(v, str):
+            parts.append((idx, "S", v))
+        elif is_numeric_non_bool(v):
+            parts.append((idx, "NUM"))
+        else:
+            parts.append((idx, "OTHER", repr(v)))
+    return tuple(parts)
+
+
+def _canonical_row_sort_key(row: list[Any]) -> tuple[Any, ...]:
+    """Total sort key placing NULLs last, mirroring value_order_cmp(asc=True)."""
+    key: list[Any] = []
+    for v in row:
+        if v is None:
+            key.append((4, 0))
+        elif isinstance(v, bool):
+            key.append((1, int(v)))
+        elif is_numeric_non_bool(v):
+            fv = float(v)
+            key.append((2, 1 if math.isnan(fv) else 0, 0.0 if math.isnan(fv) else fv))
+        elif isinstance(v, str):
+            key.append((3, v))
+        else:
+            key.append((5, repr(v)))
+    return tuple(key)
+
+
+def _match_bucket_bipartite(
+    la: list[list[Any]], lb: list[list[Any]]
+) -> tuple[bool, float]:
+    """Exact bipartite matching fallback for buckets with near-tied floats."""
+    m = len(la)
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(m)]
+    for i in range(m):
+        for j in range(m):
+            ok, d = rows_equal(la[i], lb[j])
+            if ok:
+                adj[i].append((j, d))
+        if not adj[i]:
+            return (False, 0.0)
+
+    match_r: list[int] = [-1] * m
+    match_d: list[float] = [0.0] * m
+
+    def dfs(u: int, seen: list[bool]) -> bool:
+        for v, d in adj[u]:
+            if seen[v]:
+                continue
+            seen[v] = True
+            if match_r[v] == -1 or dfs(match_r[v], seen):
+                match_r[v] = u
+                match_d[v] = d
+                return True
+        return False
+
+    for u in range(m):
+        seen = [False] * m
+        if not dfs(u, seen):
+            return (False, 0.0)
+    return (True, max(match_d, default=0.0))
+
+
+def results_equal(
+    expected: QueryExecResult,
+    actual: QueryExecResult,
+    *,
+    ordered: bool,
+) -> tuple[bool, float, str]:
+    """Compare two QueryExecResults under ordered or multiset semantics."""
+    if len(expected.rows) != len(actual.rows):
+        return (
+            False,
+            0.0,
+            f"row count mismatch: expected {len(expected.rows)}, got {len(actual.rows)}",
+        )
+    if len(expected.rows) == 0:
+        if len(expected.columns) != len(actual.columns):
+            return (
+                False,
+                0.0,
+                f"empty-result column arity mismatch: expected {len(expected.columns)}, got {len(actual.columns)}",
+            )
+        return (True, 0.0, "")
+
+    if len(expected.rows[0]) != len(actual.rows[0]):
+        return (
+            False,
+            0.0,
+            f"column arity mismatch: expected {len(expected.rows[0])}, got {len(actual.rows[0])}",
+        )
+
+    if ordered:
+        max_diff = 0.0
+        for idx, (ra, rb) in enumerate(zip(expected.rows, actual.rows)):
+            ok, d = rows_equal(ra, rb)
+            if not ok:
+                return (
+                    False,
+                    max_diff,
+                    f"ordered row[{idx}] mismatch: expected {ra!r}, got {rb!r}",
+                )
+            if d > max_diff:
+                max_diff = d
+        return (True, max_diff, "")
+
+    # Unordered multiset comparison
+    buckets_a: dict[tuple[Any, ...], list[list[Any]]] = defaultdict(list)
+    buckets_b: dict[tuple[Any, ...], list[list[Any]]] = defaultdict(list)
+    for r in expected.rows:
+        buckets_a[_non_numeric_bucket_key(r)].append(r)
+    for r in actual.rows:
+        buckets_b[_non_numeric_bucket_key(r)].append(r)
+
+    if set(buckets_a.keys()) != set(buckets_b.keys()):
+        only_a = next(iter(set(buckets_a.keys()) - set(buckets_b.keys())), None)
+        sample = buckets_a[only_a][0] if only_a is not None else actual.rows[0]
+        return (
+            False,
+            0.0,
+            f"multiset partition mismatch on row signature (sample row: {sample!r})",
+        )
+
+    max_diff = 0.0
+    for bkey, la in buckets_a.items():
+        lb = buckets_b[bkey]
+        if len(la) != len(lb):
+            return (
+                False,
+                max_diff,
+                f"multiset multiplicity mismatch: expected {len(la)} vs got {len(lb)} for {la[0]!r}",
+            )
+        sa = sorted(la, key=_canonical_row_sort_key)
+        sb = sorted(lb, key=_canonical_row_sort_key)
+        fast_ok = True
+        bucket_diff = 0.0
+        for ra, rb in zip(sa, sb):
+            ok, d = rows_equal(ra, rb)
+            if not ok:
+                fast_ok = False
+                break
+            if d > bucket_diff:
+                bucket_diff = d
+        if fast_ok:
+            if bucket_diff > max_diff:
+                max_diff = bucket_diff
+            continue
+
+        # Fallback for near-tied floats within 1e-6
+        bip_ok, bip_diff = _match_bucket_bipartite(sa, sb)
+        if not bip_ok:
+            return (
+                False,
+                max_diff,
+                f"multiset value mismatch in bucket: expected {sa[0]!r}, got {sb[0]!r}",
+            )
+        if bip_diff > max_diff:
+            max_diff = bip_diff
+
+    return (True, max_diff, "")
+
+
+# ---------------------------------------------------------------------------
+# 4. Subprocess Invocation & SQLite 3.45+ In-Memory Oracle Setup
+# ---------------------------------------------------------------------------
+
+
+def resolve_default_binary(repo_root: Path) -> Path:
+    """Locate the native release `main.exe` binary under `_build/`."""
+    candidates = [
+        repo_root / "_build" / "native" / "release" / "build" / "cmd" / "main" / "main.exe",
+        repo_root / "_build" / "native" / "release" / "build" / "cmd" / "main" / "main",
+        repo_root / "_build" / "native" / "debug" / "build" / "cmd" / "main" / "main.exe",
+        repo_root / "_build" / "native" / "debug" / "build" / "cmd" / "main" / "main",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return candidates[0]
+
+
+def build_command_prefix(bin_path: Path) -> list[str]:
+    """Support native executables as well as `.py` / `.js` test shims."""
+    suffix = bin_path.suffix.lower()
+    if suffix == ".py":
+        return [sys.executable, str(bin_path)]
+    if suffix in (".js", ".mjs"):
+        return ["node", str(bin_path)]
+    return [str(bin_path)]
+
+
+def run_sqlopt_dump_tpch(bin_path: Path, scale: int) -> dict[str, Any]:
+    """Invoke `main.exe --dump-tpch <scale>` and parse the catalog JSON."""
+    cmd = [*build_command_prefix(bin_path), "--dump-tpch", str(scale)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"`--dump-tpch {scale}` failed (exit {proc.returncode}):\n"
+            f"stdout: {proc.stdout[:500]}\nstderr: {proc.stderr[:500]}"
+        )
+    out = proc.stdout.strip()
+    if not out:
+        raise RuntimeError("`--dump-tpch` produced empty stdout")
+    # Parse last non-empty JSON line in case banner output precedes JSON
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    try:
+        data = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"`--dump-tpch` output is not valid JSON ({exc}): {lines[-1][:300]!r}"
+        ) from exc
+    if not isinstance(data, dict) or "tables" not in data:
+        raise RuntimeError(
+            f"`--dump-tpch` JSON missing 'tables' key: {list(data.keys()) if isinstance(data, dict) else type(data)}"
+        )
+    return data
+
+
+def run_sqlopt_conformance_batch(
+    bin_path: Path,
+    scale: int,
+    level: str,
+    setup_sql: str,
+    queries: list[str],
+    batch_size: int,
+) -> list[QueryExecResult]:
+    """Run queries in chunks via `main.exe --conformance <scale> <level> ...`."""
+    all_results: list[QueryExecResult] = []
+    step = max(1, batch_size)
+    for start in range(0, len(queries), step):
+        chunk = queries[start : start + step]
+        cmd = [*build_command_prefix(bin_path), "--conformance", str(scale), level]
+        if setup_sql.strip():
+            cmd.extend(["--setup", setup_sql])
+        cmd.extend(chunk)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"`--conformance {scale} {level}` failed (exit {proc.returncode}):\n"
+                f"stdout: {proc.stdout[:500]}\nstderr: {proc.stderr[:500]}"
+            )
+        json_lines = [
+            ln.strip()
+            for ln in proc.stdout.splitlines()
+            if ln.strip().startswith("{")
+        ]
+        if len(json_lines) != len(chunk):
+            raise RuntimeError(
+                f"`--conformance {scale} {level}` expected {len(chunk)} JSON lines, "
+                f"got {len(json_lines)}.\nRaw stdout:\n{proc.stdout[:800]}"
+            )
+        for q_offset, raw_line in enumerate(json_lines):
+            payload = json.loads(raw_line)
+            if not payload.get("ok", False):
+                err_msg = payload.get("error", "unknown error")
+                raise RuntimeError(
+                    f"sqlopt {level} error on query #{start + q_offset + 1}: {err_msg}"
+                )
+            all_results.append(
+                QueryExecResult(
+                    columns=list(payload.get("columns", [])),
+                    rows=[list(r) for r in payload.get("rows", [])],
+                )
+            )
+    return all_results
+
+
+def build_sqlite_oracle(tpch_dump: dict[str, Any], setup_sql: str) -> sqlite3.Connection:
+    """Populate an in-memory SQLite 3.45+ connection with TPC-H + adversarial data."""
+    conn = sqlite3.connect(":memory:")
+    # Match sqlopt's standard ANSI case-sensitive LIKE semantics
+    conn.execute("PRAGMA case_sensitive_like = ON;")
+
+    sqlite_type_map = {
+        "INT": "INTEGER",
+        "INTEGER": "INTEGER",
+        "FLOAT": "REAL",
+        "REAL": "REAL",
+        "DOUBLE": "REAL",
+        "TEXT": "TEXT",
+        "STR": "TEXT",
+        "BOOL": "INTEGER",
+        "BOOLEAN": "INTEGER",
+    }
+
+    for tbl in tpch_dump["tables"]:
+        tname = tbl["name"]
+        col_defs: list[str] = []
+        for col in tbl["columns"]:
+            cname = col["name"]
+            ctype = sqlite_type_map.get(str(col["type"]).upper(), "TEXT")
+            not_null = " NOT NULL" if col.get("nullable") is False else ""
+            col_defs.append(f'"{cname}" {ctype}{not_null}')
+        ddl = f'CREATE TABLE "{tname}" ({", ".join(col_defs)});'
+        conn.execute(ddl)
+        rows = tbl.get("rows", [])
+        if rows:
+            placeholders = ", ".join(["?"] * len(tbl["columns"]))
+            conn.executemany(
+                f'INSERT INTO "{tname}" VALUES ({placeholders});',
+                rows,
+            )
+
+    if setup_sql.strip():
+        conn.executescript(setup_sql)
+    conn.commit()
+    return conn
+
+
+def run_sqlite_query(conn: sqlite3.Connection, sql: str) -> QueryExecResult:
+    """Execute a SELECT statement on the SQLite oracle."""
+    cur = conn.execute(sql)
+    cols = [desc[0] for desc in (cur.description or [])]
+    rows = [list(r) for r in cur.fetchall()]
+    return QueryExecResult(columns=cols, rows=rows)
+
+
+# ---------------------------------------------------------------------------
+# 5. Markdown Report Generator (`--markdown-report CONFORMANCE.md`)
+# ---------------------------------------------------------------------------
+
+
+def format_markdown_report(
+    verdicts: list[CaseVerdict],
+    levels: list[str],
+    scale: int,
+    tpch_table_counts: list[tuple[str, int]],
+    elapsed_s: float,
+) -> str:
+    """Render a clean Markdown differential conformance table (`CONFORMANCE.md`)."""
+    total = len(verdicts)
+    passed = sum(1 for v in verdicts if v.passed)
+    tpch_v = [v for v in verdicts if v.case.suite == "TPC-H"]
+    adv_v = [v for v in verdicts if v.case.suite == "Adversarial"]
+    tpch_pass = sum(1 for v in tpch_v if v.passed)
+    adv_pass = sum(1 for v in adv_v if v.passed)
+    max_drift = max((v.max_scaled_diff for v in verdicts), default=0.0)
+    total_tpch_rows = sum(cnt for _, cnt in tpch_table_counts)
+    status_badge = "PASS (100%)" if passed == total else f"FAIL ({passed}/{total})"
+
+    lines: list[str] = [
+        "# SQLite Differential Conformance Report",
+        "",
+        f"- **Overall Verdict**: **{status_badge}** ({passed}/{total} queries verified)",
+        f"- **Reference Oracle**: SQLite `{sqlite3.sqlite_version}` (Python `{platform.python_version()}` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)",
+        f"- **Verified Engine Tiers**: {', '.join(f'`{lv}`' for lv in levels)}",
+        f"- **TPC-H Analytical Suite (`scale={scale}`)**: **{tpch_pass}/{len(tpch_v)}** passed ({total_tpch_rows:,} catalog rows across {len(tpch_table_counts)} tables)",
+        f"- **Adversarial Edge-Case Suite**: **{adv_pass}/{len(adv_v)}** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL)",
+        f"- **Equivalence Rules**: Float tolerance `abs(a - b) <= {FLOAT_TOL:.0e} * max(1.0, abs(a), abs(b))` (max observed scaled drift: `{max_drift:.2e}`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.",
+        f"- **Total Verification Wall Time**: `{elapsed_s * 1000.0:.1f} ms`",
+        "",
+        "## Query-by-Query Differential Results",
+        "",
+    ]
+
+    lvl_headers = " | ".join(f"`sqlopt {lv}`" for lv in levels)
+    lvl_align = " | ".join(":---:" for _ in levels)
+    lines.append(
+        f"| ID | Suite | Category | Rows | Order | SQLite `{sqlite3.sqlite_version}` | {lvl_headers} | Max Float Drift | Status |"
+    )
+    lines.append(
+        f"| :--- | :--- | :--- | ---: | :---: | :---: | {lvl_align} | ---: | :---: |"
+    )
+
+    for v in verdicts:
+        order_tag = "Ordered" if v.ordered else "Multiset"
+        lvl_cells = " | ".join(
+            f"{'OK' if v.level_ok[lv] else 'FAIL'} ({v.level_rows[lv]})"
+            for lv in levels
+        )
+        drift_str = "0" if v.max_scaled_diff == 0.0 else f"{v.max_scaled_diff:.2e}"
+        verdict_str = "PASS" if v.passed else "FAIL"
+        lines.append(
+            f"| `{v.case.qid}` | {v.case.suite} | {v.case.category} | {v.sqlite_rows} | "
+            f"{order_tag} | OK ({v.sqlite_rows}) | {lvl_cells} | `{drift_str}` | **{verdict_str}** |"
+        )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 6. Main Entrypoint
+# ---------------------------------------------------------------------------
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    repo_root = Path(__file__).resolve().parent.parent
+    parser = argparse.ArgumentParser(
+        description="Verify sqlopt (O0..O7) conformance against Python stdlib SQLite 3.45+."
+    )
+    parser.add_argument(
+        "--bin",
+        type=Path,
+        default=resolve_default_binary(repo_root),
+        help="Path to sqlopt CLI executable (_build/native/release/build/cmd/main/main.exe).",
+    )
+    parser.add_argument(
+        "--scale",
+        type=int,
+        default=2,
+        help="TPC-H catalog scale factor (default: 2).",
+    )
+    parser.add_argument(
+        "--levels",
+        type=str,
+        default="O0,O7",
+        help="Comma-separated sqlopt optimization tiers to verify (default: O0,O7).",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=64,
+        help="Number of SQL queries per CLI invocation batch (default: 64).",
+    )
+    parser.add_argument(
+        "--markdown-report",
+        type=Path,
+        default=None,
+        help="Optional path to emit a Markdown conformance report (e.g. CONFORMANCE.md).",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress per-query progress lines on stdout.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    t0 = time.perf_counter()
+
+    bin_path: Path = args.bin.resolve()
+    if not bin_path.is_file():
+        print(
+            f"[ERROR] sqlopt binary not found at: {bin_path}\n"
+            "Build it first with `moon build --target native --release` or pass `--bin <path>`.",
+            file=sys.stderr,
+        )
+        return 2
+
+    levels = [lv.strip() for lv in args.levels.split(",") if lv.strip()]
+    if not levels:
+        print("[ERROR] At least one optimization level must be specified via --levels.", file=sys.stderr)
+        return 2
+
+    cases: list[QueryCase] = [*TPCH_QUERIES, *ADVERSARIAL_QUERIES]
+    sqlopt_queries = [c.sql for c in cases]
+
+    # 1. Export deterministic TPC-H catalog from sqlopt and populate SQLite oracle
+    tpch_dump = run_sqlopt_dump_tpch(bin_path, args.scale)
+    tpch_table_counts = [
+        (str(t["name"]), len(t.get("rows", []))) for t in tpch_dump["tables"]
+    ]
+    conn = build_sqlite_oracle(tpch_dump, ADVERSARIAL_SETUP_SQL)
+
+    try:
+        sqlite_results = [
+            run_sqlite_query(conn, c.sqlite_sql if c.sqlite_sql is not None else c.sql)
+            for c in cases
+        ]
+    finally:
+        conn.close()
+
+    # 2. Execute identical workload across each requested sqlopt optimization level
+    level_results: dict[str, list[QueryExecResult]] = {}
+    for lv in levels:
+        level_results[lv] = run_sqlopt_conformance_batch(
+            bin_path=bin_path,
+            scale=args.scale,
+            level=lv,
+            setup_sql=ADVERSARIAL_SETUP_SQL,
+            queries=sqlopt_queries,
+            batch_size=args.batch_size,
+        )
+
+    # 3. Perform 3-way differential verification (SQLite === O0 === O7)
+    verdicts: list[CaseVerdict] = []
+    ref_level = levels[0]
+    for idx, case in enumerate(cases):
+        ordered = has_top_level_order_by(case.sql)
+        sq_res = sqlite_results[idx]
+        lv_rows: dict[str, int] = {}
+        lv_ok: dict[str, bool] = {}
+        max_diff = 0.0
+        details: list[str] = []
+
+        for lv in levels:
+            so_res = level_results[lv][idx]
+            lv_rows[lv] = len(so_res.rows)
+            ok, diff, msg = results_equal(sq_res, so_res, ordered=ordered)
+            lv_ok[lv] = ok
+            if diff > max_diff:
+                max_diff = diff
+            if not ok:
+                details.append(f"[SQLite vs {lv}] {msg}")
+
+        # Direct cross-tier check (e.g. O0_Baseline === O7_HolisticFusion)
+        cross_ok = True
+        ref_res = level_results[ref_level][idx]
+        for lv in levels[1:]:
+            ok_x, diff_x, msg_x = results_equal(
+                ref_res, level_results[lv][idx], ordered=ordered
+            )
+            if diff_x > max_diff:
+                max_diff = diff_x
+            if not ok_x:
+                cross_ok = False
+                details.append(f"[{ref_level} vs {lv}] {msg_x}")
+
+        verdict = CaseVerdict(
+            case=case,
+            ordered=ordered,
+            sqlite_rows=len(sq_res.rows),
+            level_rows=lv_rows,
+            level_ok=lv_ok,
+            cross_o0_ok=cross_ok,
+            max_scaled_diff=max_diff,
+            detail="; ".join(details),
+        )
+        verdicts.append(verdict)
+
+        if not args.quiet:
+            tag = "PASS" if verdict.passed else "FAIL"
+            mode = "ordered" if ordered else "multiset"
+            drift = "0" if max_diff == 0.0 else f"{max_diff:.2e}"
+            print(
+                f"[{tag}] {case.qid} ({case.suite:<11} | {mode:<8} | rows={verdict.sqlite_rows:<4} | drift={drift}): {case.title}"
+            )
+            if not verdict.passed:
+                print(f"       -> {verdict.detail}", file=sys.stderr)
+
+    elapsed_s = time.perf_counter() - t0
+    passed_cnt = sum(1 for v in verdicts if v.passed)
+    tpch_cnt = sum(1 for v in verdicts if v.case.suite == "TPC-H" and v.passed)
+    adv_cnt = sum(1 for v in verdicts if v.case.suite == "Adversarial" and v.passed)
+
+    if args.markdown_report is not None:
+        report_md = format_markdown_report(
+            verdicts=verdicts,
+            levels=levels,
+            scale=args.scale,
+            tpch_table_counts=tpch_table_counts,
+            elapsed_s=elapsed_s,
+        )
+        args.markdown_report.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown_report.write_text(report_md, encoding="utf-8")
+        if not args.quiet:
+            print(f"\nWrote Markdown conformance report to: {args.markdown_report}")
+
+    print(
+        f"\nConformance Summary (SQLite {sqlite3.sqlite_version} vs sqlopt {','.join(levels)} at scale={args.scale}): "
+        f"{passed_cnt}/{len(verdicts)} passed "
+        f"(TPC-H: {tpch_cnt}/{len(TPCH_QUERIES)}, Adversarial: {adv_cnt}/{len(ADVERSARIAL_QUERIES)}) "
+        f"in {elapsed_s * 1000.0:.1f} ms."
+    )
+    return 0 if passed_cnt == len(verdicts) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

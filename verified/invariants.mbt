@@ -1,0 +1,616 @@
+///|
+/// Formally Verified Optimizer & Columnar Engine Invariants (`moon prove` + Why3 + Z3).
+/// Logic-side predicates live in `verified/specs.mbtp`.
+/// Mechanically proved with 0 timeouts under BOTH `prelude_proof` (unbounded Int) AND
+/// `prelude_proof_machine_int` (strict signed 32-bit overflow-checked machine Int).
+
+///|
+/// 1. Basis-Point Selectivity Clamping (`0 .. 10_000` <=> `[0.00% .. 100.00%]`).
+pub fn clamp_selectivity_bp(
+  sel_bp : Int32,
+) -> Int32 where {
+  proof_ensure: res => {
+    res >= 0 &&
+    res <= 10000 &&
+    (!(sel_bp >= 0 && sel_bp <= 10000) || res == sel_bp)
+  },
+} {
+  if sel_bp < 0 {
+    0
+  } else if sel_bp > 10000 {
+    10000
+  } else {
+    sel_bp
+  }
+}
+
+///|
+/// 2. Conjunctive (`AND`) Selectivity Monotonicity & Closure (machine-int safe: `s1 * s2 <= 10^8`).
+pub fn and_selectivity_bp(
+  s1 : Int32,
+  s2 : Int32,
+) -> Int32 where {
+  proof_require: s1 >= 0 && s1 <= 10000 && s2 >= 0 && s2 <= 10000,
+  proof_ensure: res => res >= 0 && res <= s1 && res <= s2 && res <= 10000,
+} {
+  proof_assert 0 <= s1 * 10000
+  s1 * s2 / 10000
+}
+
+///|
+/// 3. Disjunctive (`OR`) Inclusion-Exclusion Soundness via De Morgan Duality.
+pub fn or_selectivity_bp(
+  s1 : Int32,
+  s2 : Int32,
+) -> Int32 where {
+  proof_require: s1 >= 0 && s1 <= 10000 && s2 >= 0 && s2 <= 10000,
+  proof_ensure: res => res >= s1 && res >= s2 && res <= 10000,
+} {
+  10000 - and_selectivity_bp(10000 - s1, 10000 - s2)
+}
+
+///|
+/// 4. Selinger/System-R Containment Join Cardinality Bound (machine-int safe for arbitrary `max_ndv >= 1`).
+pub fn containment_join_card(
+  n_left : Int32,
+  n_right : Int32,
+  max_ndv : Int32,
+) -> Int32 where {
+  proof_require: n_left >= 0 &&
+  n_left <= 46340 &&
+  n_right >= 0 &&
+  n_right <= 46340 &&
+  max_ndv >= 1,
+  proof_ensure: res => {
+    res >= 0 &&
+    res <= n_left * n_right &&
+    (!(n_right <= max_ndv) || res <= n_left)
+  },
+} {
+  proof_assert 0 <= n_left * 46340
+  proof_assert n_left * 46340 <= 2147395600
+  let prod = n_left * n_right
+  proof_assert 0 <= prod
+  proof_assert prod == n_left * n_right
+  let raw = prod / max_ndv
+  if n_right <= max_ndv && raw > n_left {
+    n_left
+  } else {
+    raw
+  }
+}
+
+///|
+/// 5. Correlated `EXISTS` / `IN` `SemiJoin` Cardinality Non-Amplification (machine-int safe).
+pub fn semi_join_card_bound(
+  n_left : Int32,
+  match_ndv : Int32,
+  left_ndv : Int32,
+) -> Int32 where {
+  proof_require: n_left >= 0 &&
+  n_left <= 46340 &&
+  match_ndv >= 0 &&
+  match_ndv <= 46340 &&
+  left_ndv >= 1,
+  proof_ensure: res => res >= 0 && res <= n_left,
+} {
+  proof_assert 0 <= n_left * 46340
+  proof_assert n_left * 46340 <= 2147395600
+  let prod = n_left * match_ndv
+  proof_assert 0 <= prod
+  let raw = prod / left_ndv
+  if raw > n_left {
+    n_left
+  } else {
+    raw
+  }
+}
+
+///|
+/// 6. Cascades Branch-and-Bound Admissible Lower-Bound Pruning Theorem (universally quantified).
+pub fn cascades_prune_is_sound(
+  lb_left : Int32,
+  lb_right : Int32,
+  min_local : Int32,
+  best_ub : Int32,
+) -> Bool where {
+  proof_require: 0 <= lb_left &&
+  lb_left <= 500000000 &&
+  0 <= lb_right &&
+  lb_right <= 500000000 &&
+  0 <= min_local &&
+  min_local <= 500000000,
+  proof_ensure: pruned => {
+    !pruned ||
+    (∀ actual_left : Int32,
+      ∀ actual_right : Int32,
+        ∀ actual_local : Int32,
+          lb_left <= actual_left &&
+          actual_left <= 500000000 &&
+          lb_right <= actual_right &&
+          actual_right <= 500000000 &&
+          min_local <= actual_local &&
+          actual_local <= 500000000 →
+          actual_left + actual_right + actual_local >= best_ub)
+  },
+} {
+  lb_left + lb_right + min_local >= best_ub
+}
+
+///|
+/// 7. 64-bit SWAR Columnar Validity Bitmap Word Allocation (`(nrows + 63) / 64`).
+pub fn swar_valid_word_count(
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: nrows >= 0 && nrows <= 2147483584,
+  proof_ensure: words => {
+    words >= 0 && words * 64 >= nrows && words * 64 <= nrows + 63
+  },
+} {
+  if nrows == 0 {
+    0
+  } else {
+    (nrows + 63) / 64
+  }
+}
+
+///|
+/// 8. Full Sorted-Partition Verified `lower_bound` (first index `>= bound`) using loop invariants.
+pub fn lower_bound_verified(
+  data : FixedArray[Int32],
+  lo : Int32,
+  hi : Int32,
+  bound : Int32,
+) -> Int32 where {
+  proof_require: 0 <= lo &&
+  lo <= hi &&
+  hi <= data.length() &&
+  sorted_slice(data, lo, hi),
+  proof_ensure: idx => lower_bound_post(data, lo, hi, bound, idx),
+} {
+  for i = lo, j = hi; i < j; {
+    let mid = i + (j - i) / 2
+    let v = data[mid]
+    proof_assert lo <= mid && mid < hi
+    if v < bound {
+      let next_i = mid + 1
+      proof_assert ∀ k : Int32, lo <= k && k < next_i → k <= mid
+      proof_assert ∀ k : Int32, lo <= k && k < next_i → data[k] <= v
+      continue next_i, j
+    } else {
+      proof_assert ∀ k : Int32, mid <= k && k < hi → v <= data[k]
+      continue i, mid
+    }
+  } nobreak {
+    i
+  } where {
+    proof_invariant: lo <= i,
+    proof_invariant: i <= j,
+    proof_invariant: j <= hi,
+    proof_invariant: ∀ k : Int32, lo <= k && k < i → data[k] < bound,
+    proof_invariant: ∀ k : Int32, j <= k && k < hi → data[k] >= bound,
+    proof_yield: res => lower_bound_post(data, lo, hi, bound, res),
+    proof_reasoning: (
+      #| Maintains `[i, j) ⊆ [lo, hi)` with all elements in `[lo, i)` strictly `< bound`
+      #| and all elements in `[j, hi)` `>= bound`. Sortedness propagates midpoint decisions
+      #| across each half until `i == j`, establishing the exact partition point.
+    ),
+  }
+}
+
+///|
+/// 9. Full Sorted-Partition Verified `upper_bound` (first index `> bound`) using loop invariants.
+pub fn upper_bound_verified(
+  data : FixedArray[Int32],
+  lo : Int32,
+  hi : Int32,
+  bound : Int32,
+) -> Int32 where {
+  proof_require: 0 <= lo &&
+  lo <= hi &&
+  hi <= data.length() &&
+  sorted_slice(data, lo, hi),
+  proof_ensure: idx => upper_bound_post(data, lo, hi, bound, idx),
+} {
+  for i = lo, j = hi; i < j; {
+    let mid = i + (j - i) / 2
+    let v = data[mid]
+    proof_assert lo <= mid && mid < hi
+    if v <= bound {
+      let next_i = mid + 1
+      proof_assert ∀ k : Int32, lo <= k && k < next_i → k <= mid
+      proof_assert ∀ k : Int32, lo <= k && k < next_i → data[k] <= v
+      continue next_i, j
+    } else {
+      proof_assert ∀ k : Int32, mid <= k && k < hi → v <= data[k]
+      continue i, mid
+    }
+  } nobreak {
+    i
+  } where {
+    proof_invariant: lo <= i,
+    proof_invariant: i <= j,
+    proof_invariant: j <= hi,
+    proof_invariant: ∀ k : Int32, lo <= k && k < i → data[k] <= bound,
+    proof_invariant: ∀ k : Int32, j <= k && k < hi → data[k] > bound,
+    proof_yield: res => upper_bound_post(data, lo, hi, bound, res),
+    proof_reasoning: (
+      #| Maintains `[i, j) ⊆ [lo, hi)` with all elements in `[lo, i)` `<= bound`
+      #| and all elements in `[j, hi)` strictly `> bound`.
+    ),
+  }
+}
+
+///|
+/// 10. 6-Op 3-Way 64-Row Block `IntZoneMap` Classifier (`-1` prune, `0` mixed, `1` accept-all).
+/// Opcode encoding: `0=Eq, 1=Ne, 2=Lt, 3=Le, 4=Gt, 5=Ge`.
+pub fn zonemap_int_classify(
+  op_code : Int32,
+  blk_min : Int32,
+  blk_max : Int32,
+  rhs : Int32,
+) -> Int32 where {
+  proof_require: blk_min <= blk_max,
+  proof_ensure: cls => zonemap_classify_ok(op_code, blk_min, blk_max, rhs, cls),
+} {
+  if op_code == 0 {
+    if rhs < blk_min || rhs > blk_max {
+      -1
+    } else if blk_min == blk_max && blk_min == rhs {
+      1
+    } else {
+      0
+    }
+  } else if op_code == 1 {
+    if blk_min == blk_max && blk_min == rhs {
+      -1
+    } else if rhs < blk_min || rhs > blk_max {
+      1
+    } else {
+      0
+    }
+  } else if op_code == 2 {
+    if blk_min >= rhs {
+      -1
+    } else if blk_max < rhs {
+      1
+    } else {
+      0
+    }
+  } else if op_code == 3 {
+    if blk_min > rhs {
+      -1
+    } else if blk_max <= rhs {
+      1
+    } else {
+      0
+    }
+  } else if op_code == 4 {
+    if blk_max <= rhs {
+      -1
+    } else if blk_min > rhs {
+      1
+    } else {
+      0
+    }
+  } else if op_code == 5 {
+    if blk_max < rhs {
+      -1
+    } else if blk_min >= rhs {
+      1
+    } else {
+      0
+    }
+  } else {
+    0
+  }
+}
+
+///|
+/// 11. Direct-Address Perfect-Hash Key Offset Bounds (`key - min_key`, safe across full `Int32` incl. `INT32_MIN`).
+pub fn direct_hash_offset_safe(
+  key : Int32,
+  min_key : Int32,
+  max_key : Int32,
+) -> Int32 where {
+  proof_require: min_key <= key &&
+  key <= max_key &&
+  (min_key >= 0 || max_key < 0 || max_key <= 2147483647 + min_key),
+  proof_ensure: idx => 0 <= idx && idx <= max_key - min_key,
+} {
+  key - min_key
+}
+
+///|
+/// 12. Clustered CSR Run-Offset Slice Bounds & Conservation (`off_hi - off_lo`).
+pub fn csr_run_slice_len(
+  off_lo : Int32,
+  off_hi : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: 0 <= off_lo && off_lo <= off_hi && off_hi <= nrows,
+  proof_ensure: len => 0 <= len && len <= nrows && off_lo + len == off_hi,
+} {
+  off_hi - off_lo
+}
+
+///|
+/// 13. Order-Aware Cascades Sort-Enforced Pruning Soundness (universally quantified).
+pub fn order_sort_prune_is_sound(
+  lb_group : Int32,
+  min_sort : Int32,
+  best_ub : Int32,
+) -> Bool where {
+  proof_require: 0 <= lb_group &&
+  lb_group <= 1000000000 &&
+  0 <= min_sort &&
+  min_sort <= 1000000000,
+  proof_ensure: pruned => {
+    !pruned ||
+    (∀ actual_plan : Int32,
+      ∀ actual_sort : Int32,
+        lb_group <= actual_plan &&
+        actual_plan <= 1000000000 &&
+        min_sort <= actual_sort &&
+        actual_sort <= 1000000000 →
+        actual_plan + actual_sort >= best_ub)
+  },
+} {
+  lb_group + min_sort >= best_ub
+}
+
+///|
+/// 14. 6-State `NullAbs` `NOT` Soundness (`0=AlwaysNull, 1=True, 2=False, 3=Unknown, 4=NeverTrue, 5=MayVary`).
+pub fn null_abs_not(
+  a : Int32,
+) -> Int32 where {
+  proof_require: 0 <= a && a <= 5,
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 5 &&
+    (∀ t : Int32,
+      0 <= t && t <= 2 && null_abs_matches(a, t) →
+      null_abs_matches(res, if t == 1 { 0 } else if t == 0 { 1 } else { 2 }))
+  },
+} {
+  if a == 1 {
+    2
+  } else if a == 2 {
+    1
+  } else if a == 0 || a == 3 {
+    3
+  } else {
+    5
+  }
+}
+
+///|
+/// 15. 6-State `NullAbs` `AND` Soundness against concrete ANSI 3VL.
+pub fn null_abs_and(
+  a : Int32,
+  b : Int32,
+) -> Int32 where {
+  proof_require: 0 <= a && a <= 5 && 0 <= b && b <= 5,
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 5 &&
+    (∀ t1 : Int32,
+      ∀ t2 : Int32,
+        0 <= t1 &&
+        t1 <= 2 &&
+        0 <= t2 &&
+        t2 <= 2 &&
+        null_abs_matches(a, t1) &&
+        null_abs_matches(b, t2) →
+        null_abs_matches(
+          res,
+          if t1 == 0 || t2 == 0 {
+            0
+          } else if t1 == 1 && t2 == 1 {
+            1
+          } else {
+            2
+          },
+        ))
+  },
+} {
+  if a == 2 || b == 2 {
+    2
+  } else if a == 1 && b == 1 {
+    1
+  } else if (a == 1 && (b == 0 || b == 3)) ||
+    (b == 1 && (a == 0 || a == 3)) ||
+    ((a == 0 || a == 3) && (b == 0 || b == 3)) {
+    3
+  } else if a == 1 {
+    b
+  } else if b == 1 {
+    a
+  } else if a != 5 || b != 5 {
+    4
+  } else {
+    5
+  }
+}
+
+///|
+/// 16. 6-State `NullAbs` `OR` Soundness against concrete ANSI 3VL.
+pub fn null_abs_or(
+  a : Int32,
+  b : Int32,
+) -> Int32 where {
+  proof_require: 0 <= a && a <= 5 && 0 <= b && b <= 5,
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 5 &&
+    (∀ t1 : Int32,
+      ∀ t2 : Int32,
+        0 <= t1 &&
+        t1 <= 2 &&
+        0 <= t2 &&
+        t2 <= 2 &&
+        null_abs_matches(a, t1) &&
+        null_abs_matches(b, t2) →
+        null_abs_matches(
+          res,
+          if t1 == 1 || t2 == 1 {
+            1
+          } else if t1 == 0 && t2 == 0 {
+            0
+          } else {
+            2
+          },
+        ))
+  },
+} {
+  if a == 1 || b == 1 {
+    1
+  } else if a == 2 && b == 2 {
+    2
+  } else if ((a == 0 || a == 3) && (b == 0 || b == 3)) ||
+    (a == 2 && (b == 0 || b == 3)) ||
+    (b == 2 && (a == 0 || a == 3)) {
+    3
+  } else if a != 5 && b != 5 {
+    4
+  } else {
+    5
+  }
+}
+
+///|
+/// 17. 6-State `NullAbs` `is_falsy` Soundness (true implies concrete value is NEVER `TriBool::True`).
+pub fn null_abs_is_falsy(
+  a : Int32,
+) -> Bool where {
+  proof_require: 0 <= a && a <= 5,
+  proof_ensure: falsy => {
+    !falsy ||
+    (∀ t : Int32, 0 <= t && t <= 2 && null_abs_matches(a, t) → t != 1)
+  },
+} {
+  a == 0 || a == 2 || a == 3 || a == 4
+}
+
+///|
+/// 18. `DenseIdentityPK` Direct Row-Index Bijection (`row = key - min_key`, safe across full `Int32` incl. `INT32_MIN`).
+pub fn dense_pk_row_index_safe(
+  key : Int32,
+  min_key : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: nrows >= 1 &&
+  min_key <= 2147483647 - (nrows - 1) &&
+  min_key <= key &&
+  key <= min_key + (nrows - 1),
+  proof_ensure: row => 0 <= row && row < nrows && min_key + row == key,
+} {
+  key - min_key
+}
+
+///|
+/// 19. Clustered PK/CSR Scan-Window Containment (`0 <= s0 <= row < e0 <= nrows` => `0 <= row < nrows`).
+pub fn pk_scan_window_contains(
+  row : Int32,
+  s0 : Int32,
+  e0 : Int32,
+  nrows : Int32,
+) -> Bool where {
+  proof_require: 0 <= s0 && s0 <= e0 && e0 <= nrows,
+  proof_ensure: inside => {
+    ((inside && s0 <= row && row < e0) || (!inside && (row < s0 || row >= e0))) &&
+    (!inside || (0 <= row && row < nrows && s0 < e0))
+  },
+} {
+  s0 <= row && row < e0
+}
+
+///|
+/// 20. Sorted `StrCol` Dictionary `<` / `>=` Threshold Equivalence (`did < lo` <=> `dict_vals[did] < lit`).
+pub fn sorted_dict_cmp_lt_threshold(
+  did : Int32,
+  lo : Int32,
+  dlen : Int32,
+) -> Bool where {
+  proof_require: 0 <= did && did < dlen && 0 <= lo && lo <= dlen,
+  proof_ensure: res => {
+    ((res && did < lo) || (!res && did >= lo)) &&
+    (lo != 0 || !res) &&
+    (lo != dlen || res) &&
+    (∀ v_did : Int32,
+      ∀ v_prev : Int32,
+        ∀ v_lo : Int32,
+          ∀ lit : Int32,
+            dict_rank_order_ok(did, lo, dlen, v_did, v_prev, v_lo, lit) →
+            (res && v_did < lit) || (!res && v_did >= lit))
+  },
+} {
+  did < lo
+}
+
+///|
+/// 21. Sorted `StrCol` Dictionary `<=` / `>` Threshold Equivalence (`did < (if exact { lo + 1 } else { lo })`).
+pub fn sorted_dict_cmp_le_threshold(
+  did : Int32,
+  lo : Int32,
+  exact : Bool,
+  dlen : Int32,
+) -> Bool where {
+  proof_require: 0 <= did &&
+  did < dlen &&
+  0 <= lo &&
+  lo <= dlen &&
+  (!exact || lo < dlen),
+  proof_ensure: res => {
+    (
+      (res && did < (if exact { lo + 1 } else { lo })) ||
+      (!res && did >= (if exact { lo + 1 } else { lo }))
+    ) &&
+    (!(lo == 0 && !exact) || !res) &&
+    (lo != dlen || res) &&
+    (∀ v_did : Int32,
+      ∀ v_prev : Int32,
+        ∀ v_lo : Int32,
+          ∀ lit : Int32,
+            dict_rank_order_ok(did, lo, dlen, v_did, v_prev, v_lo, lit) &&
+            (
+              (exact && lo < dlen && v_lo == lit) ||
+              (!exact && (lo == dlen || v_lo != lit))
+            ) →
+            (res && v_did <= lit) || (!res && v_did > lit))
+  },
+} {
+  let thr = if exact { lo + 1 } else { lo }
+  did < thr
+}
+
+///|
+/// 22. Overflow-Safe Bounded Top-K + `LIMIT`/`OFFSET` Slice Bounds (`0 <= s_lo <= s_hi <= ng`).
+pub fn topk_slice_bounds_safe(
+  ng : Int32,
+  offset : Int32,
+  limit : Int32,
+) -> Int32 where {
+  proof_require: 0 <= ng,
+  proof_ensure: out_len => {
+    0 <= out_len &&
+    out_len <= ng &&
+    (!(limit >= 0) || out_len <= limit) &&
+    (∀ s_lo : Int32,
+      ∀ s_hi : Int32,
+        topk_lo_is(ng, offset, s_lo) && topk_hi_is(ng, s_lo, limit, s_hi) →
+        topk_slice_valid(ng, s_lo, s_hi, out_len))
+  },
+} {
+  let s_lo = if offset < 0 { 0 } else if offset > ng { ng } else { offset }
+  let eff = if limit < 0 { 0 } else { limit }
+  let rem = ng - s_lo
+  let s_hi = if eff < rem { s_lo + eff } else { ng }
+  let out_len = s_hi - s_lo
+  proof_assert topk_lo_is(ng, offset, s_lo)
+  proof_assert topk_hi_is(ng, s_lo, limit, s_hi)
+  proof_assert topk_slice_valid(ng, s_lo, s_hi, out_len)
+  proof_assert ∀ i : Int32,
+    0 <= i && i < out_len → 0 <= s_lo + i && s_lo + i < ng
+  out_len
+}

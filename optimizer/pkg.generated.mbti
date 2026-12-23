@@ -1,0 +1,85 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/optimizer"
+
+import {
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/stats",
+  "XinOrigin/sqlopt/types",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn build_hash_or_nl_join(@plan.PhysicalPlan, @plan.PhysicalPlan, Array[@plan.ColMeta], Array[@plan.ColMeta], @sql.JoinKind, @plan.BExpr?, Double?, (@plan.LogicalPlan) -> @plan.PhysicalPlan raise @types.SqlOptError, allow_cbo? : Bool) -> @plan.PhysicalPlan raise @types.SqlOptError
+
+pub fn extract_equi_join_keys(@plan.BExpr?, Array[@plan.ColMeta], Array[@plan.ColMeta]) -> (Array[@plan.BExpr], Array[@plan.BExpr], @plan.BExpr?)
+
+pub fn fold_expr(@plan.BExpr) -> @plan.BExpr
+
+pub fn infer_transitive_predicates(Array[@plan.BExpr]) -> Array[@plan.BExpr]
+
+pub fn is_null_rejecting(@plan.BExpr, Array[@plan.ColMeta]) -> Bool
+
+pub fn lower_baseline_physical(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog) -> @plan.PhysicalPlan raise @types.SqlOptError
+
+pub fn lower_dphyp_cbo(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog) -> (@plan.PhysicalPlan, Array[@plan.ColMeta], Int32) raise @types.SqlOptError
+
+pub fn lower_physical_o2(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog) -> @plan.PhysicalPlan raise @types.SqlOptError
+
+pub fn mark_plan_columnar(@plan.PhysicalPlan) -> @plan.PhysicalPlan
+
+pub fn optimize_bound(@plan.BoundQuery, @types.Catalog, @stats.StatsCatalog, @plan.OptLevel) -> OptimizedQuery raise @types.SqlOptError
+
+pub fn optimize_cascades(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog, req_order? : Array[@plan.SortKey], limit_hint? : Int32?, enable_pruning? : Bool) -> CascadesPlanResult raise @types.SqlOptError
+
+pub fn optimize_holistic(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog, req_order? : Array[@plan.SortKey], limit_hint? : Int32?, enable_pruning? : Bool) -> CascadesPlanResult raise @types.SqlOptError
+
+pub fn optimize_vectorized(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog, req_order? : Array[@plan.SortKey], limit_hint? : Int32?, enable_pruning? : Bool) -> CascadesPlanResult raise @types.SqlOptError
+
+pub fn order_satisfies(Array[@plan.SortKey], Array[@plan.SortKey], Array[(@plan.ColId, @plan.ColId)]) -> Bool
+
+pub fn prune_columns(@plan.LogicalPlan, Map[@plan.ColId, Bool]) -> @plan.LogicalPlan
+
+pub fn pushdown_predicates(@plan.LogicalPlan, Array[@plan.BExpr]) -> @plan.LogicalPlan
+
+pub fn pushdown_semi_anti_joins(@plan.LogicalPlan) -> @plan.LogicalPlan
+
+pub fn rewrite_and_pushdown_fast(@plan.LogicalPlan, Int32) -> @plan.LogicalPlan
+
+pub fn rewrite_logical(@plan.LogicalPlan) -> @plan.LogicalPlan
+
+pub fn solve_cascades_join_cluster(Array[(@plan.PhysicalPlan, Array[@plan.ColMeta], Array[@plan.SortKey])], Array[@plan.BExpr], Array[@plan.SortKey], @stats.StatsCatalog, (@plan.LogicalPlan) -> @plan.PhysicalPlan raise @types.SqlOptError, enable_pruning? : Bool) -> CascadesPlanResult raise @types.SqlOptError
+
+pub fn solve_dphyp_join_cluster(Array[(@plan.PhysicalPlan, Array[@plan.ColMeta])], Array[@plan.BExpr], @stats.StatsCatalog, (@plan.LogicalPlan) -> @plan.PhysicalPlan raise @types.SqlOptError) -> (@plan.PhysicalPlan, Array[@plan.ColMeta], Int32) raise @types.SqlOptError
+
+pub fn unnest_and_fold_plan(@plan.LogicalPlan) -> @plan.LogicalPlan
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct CascadesPlanResult {
+  physical : @plan.PhysicalPlan
+  schema : Array[@plan.ColMeta]
+  delivered_order : Array[@plan.SortKey]
+  memo_groups : Int32
+  memo_exprs : Int32
+  tasks_explored : Int32
+  branches_pruned : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) struct OptimizedQuery {
+  level : @plan.OptLevel
+  logical : @plan.LogicalPlan
+  physical : @plan.PhysicalPlan
+  out_names : Array[String]
+  has_order_by : Bool
+  col_names : Map[@plan.ColId, String]
+  memo_groups : Int32
+  memo_exprs : Int32
+}
+
+// Type aliases
+
+// Traits

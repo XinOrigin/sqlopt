@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/debug",
+  "XinOrigin/sqlopt/types",
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/stats",
+  "XinOrigin/sqlopt/optimizer",
+  "XinOrigin/sqlopt/exec",
+  "XinOrigin/sqlopt/bench_suite",
+}
+
+import {
+  "moonbitlang/core/bench",
+  "moonbitlang/core/quickcheck",
+  "XinOrigin/sqlopt/verified",
+} for "test"

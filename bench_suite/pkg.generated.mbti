@@ -1,0 +1,70 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/bench_suite"
+
+import {
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/stats",
+  "XinOrigin/sqlopt/types",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn build_adversarial_fuzz_catalog() -> (@types.Catalog, @stats.StatsCatalog) raise @types.SqlOptError
+
+pub fn build_tpch_catalog(scale? : Int32) -> (@types.Catalog, @stats.StatsCatalog) raise @types.SqlOptError
+
+pub fn canonical_queries() -> Array[BenchmarkQuery]
+
+pub fn check_fuzz_query_equiv(@types.Catalog, @stats.StatsCatalog, String, @plan.OptLevel) -> Bool raise @types.SqlOptError
+
+pub fn compiles_to_holistic_program(@types.Catalog, @stats.StatsCatalog, String) -> Bool raise @types.SqlOptError
+
+pub fn evaluate_suite(@types.Catalog, @stats.StatsCatalog, @plan.OptLevel, repeats? : Int32, reference? : Array[@types.QueryResult]?) -> (SuiteSummary, Array[@types.QueryResult]) raise @types.SqlOptError
+
+pub fn format_suite_summary(SuiteSummary) -> String
+
+pub fn gen_fuzz_sql(UInt64) -> String
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct BenchmarkQuery {
+  id : String
+  title : String
+  category : String
+  sql : String
+}
+
+#derive(@debug.Debug)
+pub(all) struct QueryEvalReport {
+  query_id : String
+  level : @plan.OptLevel
+  est_cost : Double
+  est_rows : Double
+  output_rows : Int32
+  total_work : Int32
+  logical_work : Int32
+  rows_scanned : Int32
+  join_comparisons : Int32
+  hash_probes : Int32
+  subquery_evals : Int32
+  sort_comparisons : Int32
+  plan_time_us : Double
+  exec_time_us : Double
+}
+
+#derive(@debug.Debug)
+pub(all) struct SuiteSummary {
+  level : @plan.OptLevel
+  queries : Array[QueryEvalReport]
+  total_est_cost : Double
+  total_work : Int32
+  total_logical_work : Int32
+  total_plan_time_us : Double
+  total_exec_time_us : Double
+}
+
+// Type aliases
+
+// Traits

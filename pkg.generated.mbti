@@ -1,0 +1,32 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt"
+
+import {
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/stats",
+  "XinOrigin/sqlopt/types",
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct Database {
+  catalog : @types.Catalog
+  stats : @stats.StatsCatalog
+  mut default_level : @plan.OptLevel
+}
+pub fn Database::analyze_all(Self) -> Unit
+pub fn Database::exec_script(Self, String) -> @types.QueryResult? raise @types.SqlOptError
+pub fn Database::explain(Self, String, level? : @plan.OptLevel, analyze? : Bool) -> String raise @types.SqlOptError
+pub fn Database::new(level? : @plan.OptLevel) -> Self
+pub fn Database::query(Self, String) -> @types.QueryResult raise @types.SqlOptError
+pub fn Database::query_with_level(Self, String, @plan.OptLevel) -> @types.QueryResult raise @types.SqlOptError
+pub fn Database::tpch(scale? : Int32, level? : @plan.OptLevel) -> Self raise @types.SqlOptError
+
+// Type aliases
+
+// Traits

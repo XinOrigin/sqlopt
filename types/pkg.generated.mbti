@@ -1,0 +1,208 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/types"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bitmap_is_valid(FixedArray[UInt64], Int32) -> Bool
+
+pub fn canonical_row_cmp(Array[Value], Array[Value]) -> Int32
+
+pub fn exact_key_equiv(Value, Value) -> Bool
+
+pub fn hash_combine_u32(UInt32, UInt32) -> UInt32
+
+pub fn results_equiv(QueryResult, QueryResult, ordered~ : Bool) -> Bool
+
+pub fn row_equiv(Array[Value], Array[Value]) -> Bool
+
+pub fn sql_compare(Value, Value) -> Int32?
+
+pub fn sql_eq(Value, Value) -> TriBool
+
+pub fn valid_word_count(Int32) -> Int32
+
+pub fn value_equiv(Value, Value) -> Bool
+
+pub fn value_hash(Value) -> UInt32
+
+pub fn value_order_cmp(Value, Value, Bool) -> Int32
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror SqlOptError {
+  ParseError(String)
+  BindError(String)
+  PlanError(String)
+  ExecError(String)
+}
+pub fn SqlOptError::message(Self) -> String
+pub impl Show for SqlOptError
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct Catalog {
+  catalog_id : UInt64
+  mut schema_epoch : UInt64
+  tables : Map[String, Table]
+}
+pub fn Catalog::create_table(Self, String, Array[ColumnDef]) -> Table raise SqlOptError
+pub fn Catalog::get_table(Self, String) -> Table?
+pub fn Catalog::new() -> Self
+pub fn Catalog::register_table(Self, Table) -> Unit
+pub fn Catalog::table_names(Self) -> Array[String]
+
+#derive(@debug.Debug)
+pub(all) struct ClusteredCSR {
+  col_idx : Int32
+  min_key : Int32
+  max_key : Int32
+  offsets : FixedArray[Int32]
+}
+
+#derive(@debug.Debug)
+pub(all) enum ColIndex {
+  NoIndex
+  DenseIdentityPK(min_key~ : Int32, max_key~ : Int32)
+  UniqueDirect(min_key~ : Int32, max_key~ : Int32, row_of_key~ : FixedArray[Int32])
+  MultiCSR(min_key~ : Int32, max_key~ : Int32, offsets~ : FixedArray[Int32])
+}
+
+#derive(@debug.Debug)
+pub(all) enum ColSynopsis {
+  IntZoneMap(min_w~ : FixedArray[Int32], max_w~ : FixedArray[Int32], non_empty_w~ : FixedArray[Bool])
+  FloatZoneMap(min_w~ : FixedArray[Double], max_w~ : FixedArray[Double], non_empty_w~ : FixedArray[Bool], has_nan_w~ : FixedArray[Bool])
+  StrDictBloom(bloom_w~ : FixedArray[UInt64], single_did_w~ : FixedArray[Int32])
+  NoSynopsis
+}
+
+#derive(@debug.Debug)
+pub(all) struct ColTable {
+  nrows : Int32
+  cols : Array[ColVec]
+  synopses : Array[ColSynopsis]
+  csr : ClusteredCSR?
+  indexes : Array[ColIndex]
+  fk_csr : Array[LazyFKIndex]
+  sorted_asc : FixedArray[Bool]
+}
+pub fn ColTable::ensure_fk_csr(Self, Int32) -> UnclusteredCSR?
+pub fn ColTable::peek_fk_csr_domain(Self, Int32) -> (Bool, Int32, Int32)
+
+#derive(@debug.Debug)
+pub(all) enum ColVec {
+  IntCol(data~ : FixedArray[Int32], valid~ : FixedArray[UInt64], has_nulls~ : Bool)
+  FloatCol(data~ : FixedArray[Double], valid~ : FixedArray[UInt64], has_nulls~ : Bool)
+  BoolCol(data~ : FixedArray[Bool], valid~ : FixedArray[UInt64], has_nulls~ : Bool)
+  StrCol(data~ : FixedArray[String], dict_ids~ : FixedArray[Int32], dict_vals~ : Array[String], dict_lookup~ : Map[String, Int32], valid~ : FixedArray[UInt64], has_nulls~ : Bool)
+}
+pub fn ColVec::get_str_at(Self, Int32) -> String
+pub fn ColVec::get_value(Self, Int32) -> Value
+pub fn ColVec::is_valid(Self, Int32) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ColumnDef {
+  name : String
+  col_type : DataType
+  nullable : Bool
+}
+
+#derive(Compare, Eq, Hash, @debug.Debug)
+pub(all) enum DataType {
+  TNull
+  TBool
+  TInt
+  TFloat
+  TStr
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExecStats {
+  mut rows_scanned : Int32
+  mut tuples_evaluated : Int32
+  mut predicate_evals : Int32
+  mut join_comparisons : Int32
+  mut hash_builds : Int32
+  mut hash_probes : Int32
+  mut sort_comparisons : Int32
+  mut subquery_evals : Int32
+  mut output_rows : Int32
+  mut logical_rows_scanned : Int32
+  mut logical_join_cmps : Int32
+  mut logical_hash_builds : Int32
+  mut logical_hash_probes : Int32
+  mut logical_sort_cmps : Int32
+}
+pub fn ExecStats::logical_work(Self) -> Int32
+pub fn ExecStats::new() -> Self
+pub fn ExecStats::total_work(Self) -> Int32
+
+#derive(@debug.Debug)
+pub(all) enum LazyFKIndex {
+  FKUnbuilt
+  FKIneligible
+  FKBuilt(UnclusteredCSR)
+}
+
+#derive(@debug.Debug)
+pub(all) struct QueryResult {
+  columns : Array[String]
+  rows : Array[Array[Value]]
+  stats : ExecStats
+}
+pub fn QueryResult::format_table(Self) -> String
+
+#derive(@debug.Debug)
+pub(all) struct Table {
+  name : String
+  columns : Array[ColumnDef]
+  rows : Array[Array[Value]]
+  mut col_store : ColTable?
+  mut col_epoch : UInt64
+}
+pub fn Table::col_count(Self) -> Int32
+pub fn Table::ensure_col_store(Self) -> ColTable
+pub fn Table::find_column(Self, String) -> Int32?
+pub fn Table::insert_row(Self, Array[Value]) -> Unit raise SqlOptError
+pub fn Table::new(String, Array[ColumnDef]) -> Self
+pub fn Table::row_count(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TriBool {
+  True
+  False
+  Unknown
+}
+pub fn TriBool::and_(Self, Self) -> Self
+pub fn TriBool::from_bool(Bool) -> Self
+pub fn TriBool::is_true(Self) -> Bool
+pub fn TriBool::not(Self) -> Self
+pub fn TriBool::or_(Self, Self) -> Self
+
+#derive(@debug.Debug)
+pub(all) struct UnclusteredCSR {
+  col_idx : Int32
+  min_key : Int32
+  max_key : Int32
+  offsets : FixedArray[Int32]
+  row_ids : FixedArray[Int32]
+}
+
+#derive(@debug.Debug)
+pub(all) enum Value {
+  Null
+  Bool(Bool)
+  Int(Int32)
+  Float(Double)
+  Str(String)
+}
+pub fn Value::as_float(Self) -> Double?
+pub fn Value::data_type(Self) -> DataType
+pub fn Value::format(Self) -> String
+pub fn Value::is_null(Self) -> Bool
+
+// Type aliases
+
+// Traits

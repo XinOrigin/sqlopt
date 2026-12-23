@@ -1,0 +1,55 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/verified"
+
+// Values
+pub fn and_selectivity_bp(Int32, Int32) -> Int32
+
+pub fn cascades_prune_is_sound(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn clamp_selectivity_bp(Int32) -> Int32
+
+pub fn containment_join_card(Int32, Int32, Int32) -> Int32
+
+pub fn csr_run_slice_len(Int32, Int32, Int32) -> Int32
+
+pub fn dense_pk_row_index_safe(Int32, Int32, Int32) -> Int32
+
+pub fn direct_hash_offset_safe(Int32, Int32, Int32) -> Int32
+
+pub fn lower_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
+
+pub fn null_abs_and(Int32, Int32) -> Int32
+
+pub fn null_abs_is_falsy(Int32) -> Bool
+
+pub fn null_abs_not(Int32) -> Int32
+
+pub fn null_abs_or(Int32, Int32) -> Int32
+
+pub fn or_selectivity_bp(Int32, Int32) -> Int32
+
+pub fn order_sort_prune_is_sound(Int32, Int32, Int32) -> Bool
+
+pub fn pk_scan_window_contains(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn semi_join_card_bound(Int32, Int32, Int32) -> Int32
+
+pub fn sorted_dict_cmp_le_threshold(Int32, Int32, Bool, Int32) -> Bool
+
+pub fn sorted_dict_cmp_lt_threshold(Int32, Int32, Int32) -> Bool
+
+pub fn swar_valid_word_count(Int32) -> Int32
+
+pub fn topk_slice_bounds_safe(Int32, Int32, Int32) -> Int32
+
+pub fn upper_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
+
+pub fn zonemap_int_classify(Int32, Int32, Int32, Int32) -> Int32
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

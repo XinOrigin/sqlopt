@@ -1,0 +1,21 @@
+import {
+  "XinOrigin/sqlopt",
+  "XinOrigin/sqlopt/types",
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/optimizer",
+  "XinOrigin/sqlopt/exec",
+  "XinOrigin/sqlopt/bench_suite",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "js": { "format": "esm" },
+    "wasm-gc": {
+      "use-js-builtin-string": true,
+      "imported-string-constants": "_",
+    },
+  },
+)

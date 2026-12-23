@@ -1,0 +1,253 @@
+///|
+/// SQL Abstract Syntax Tree and canonical SQL pretty-printer.
+
+///|
+#derive(@debug.Debug, Eq, Hash)
+pub(all) enum JoinKind {
+  Inner
+  Cross
+  Left
+  Semi
+  Anti
+}
+
+///|
+#derive(@debug.Debug, Eq, Hash)
+pub(all) enum UnaryOp {
+  Neg
+  Not
+  IsNull
+  IsNotNull
+}
+
+///|
+#derive(@debug.Debug, Eq, Hash)
+pub(all) enum BinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Mod
+  Eq
+  Ne
+  Lt
+  Le
+  Gt
+  Ge
+  Like
+  And
+  Or
+}
+
+///|
+#derive(@debug.Debug, Eq, Hash)
+pub(all) enum AggFunc {
+  CountStar
+  Count
+  Sum
+  Avg
+  Min
+  Max
+}
+
+///|
+#derive(@debug.Debug)
+pub(all) enum Expr {
+  Lit(@types.Value)
+  ColRef(table~ : String?, name~ : String)
+  Unary(op~ : UnaryOp, Expr)
+  Binary(op~ : BinOp, Expr, Expr)
+  Between(expr~ : Expr, negated~ : Bool, low~ : Expr, high~ : Expr)
+  InList(expr~ : Expr, negated~ : Bool, list~ : Array[Expr])
+  InSubquery(expr~ : Expr, negated~ : Bool, query~ : SelectStmt)
+  Exists(negated~ : Bool, query~ : SelectStmt)
+  Agg(func~ : AggFunc, distinct~ : Bool, arg~ : Expr?)
+  CaseWhen(branches~ : Array[(Expr, Expr)], else_expr~ : Expr?)
+  Coalesce(Array[Expr])
+}
+
+///|
+#derive(@debug.Debug)
+pub(all) enum SelectItem {
+  Wildcard
+  TableWildcard(String)
+  ExprItem(expr~ : Expr, item_alias~ : String?)
+}
+
+///|
+#derive(@debug.Debug)
+pub(all) enum TableRef {
+  BaseTable(name~ : String, tbl_alias~ : String?)
+  SubqueryTable(query~ : SelectStmt, tbl_alias~ : String)
+  JoinTable(
+    left~ : TableRef,
+    kind~ : JoinKind,
+    right~ : TableRef,
+    on_cond~ : Expr?,
+  )
+}
+
+///|
+#derive(@debug.Debug)
+pub(all) struct OrderByItem {
+  expr : Expr
+  asc : Bool
+}
+
+///|
+#derive(@debug.Debug)
+pub(all) struct SelectStmt {
+  distinct : Bool
+  projections : Array[SelectItem]
+  from : Array[TableRef]
+  where_clause : Expr?
+  group_by : Array[Expr]
+  having : Expr?
+  order_by : Array[OrderByItem]
+  limit : Int32?
+  offset : Int32?
+}
+
+///|
+#derive(@debug.Debug)
+pub(all) enum Stmt {
+  Select(SelectStmt)
+  Explain(analyze~ : Bool, SelectStmt)
+  CreateTable(name~ : String, columns~ : Array[@types.ColumnDef])
+  InsertValues(table~ : String, rows~ : Array[Array[Expr]])
+  Analyze(table~ : String?)
+}
+
+///|
+pub fn BinOp::symbol(self : BinOp) -> String {
+  match self {
+    Add => "+"
+    Sub => "-"
+    Mul => "*"
+    Div => "/"
+    Mod => "%"
+    Eq => "="
+    Ne => "!="
+    Lt => "<"
+    Le => "<="
+    Gt => ">"
+    Ge => ">="
+    Like => "LIKE"
+    And => "AND"
+    Or => "OR"
+  }
+}
+
+///|
+pub fn JoinKind::label(self : JoinKind) -> String {
+  match self {
+    Inner => "INNER JOIN"
+    Cross => "CROSS JOIN"
+    Left => "LEFT JOIN"
+    Semi => "SEMI JOIN"
+    Anti => "ANTI JOIN"
+  }
+}
+
+///|
+pub fn AggFunc::label(self : AggFunc) -> String {
+  match self {
+    CountStar => "COUNT(*)"
+    Count => "COUNT"
+    Sum => "SUM"
+    Avg => "AVG"
+    Min => "MIN"
+    Max => "MAX"
+  }
+}
+
+///|
+pub fn Expr::format(self : Expr) -> String {
+  match self {
+    Lit(Null) => "NULL"
+    Lit(Bool(b)) => if b { "TRUE" } else { "FALSE" }
+    Lit(Int(v)) => v.to_string()
+    Lit(Float(v)) => v.to_string()
+    Lit(Str(s)) => "'" + s + "'"
+    ColRef(table=Some(t), name~) => t + "." + name
+    ColRef(table=None, name~) => name
+    Unary(op=Neg, e) => "-(" + e.format() + ")"
+    Unary(op=Not, e) => "NOT (" + e.format() + ")"
+    Unary(op=IsNull, e) => "(" + e.format() + " IS NULL)"
+    Unary(op=IsNotNull, e) => "(" + e.format() + " IS NOT NULL)"
+    Binary(op~, l, r) =>
+      "(" + l.format() + " " + op.symbol() + " " + r.format() + ")"
+    Between(expr~, negated~, low~, high~) =>
+      "(" +
+      expr.format() +
+      (if negated { " NOT BETWEEN " } else { " BETWEEN " }) +
+      low.format() +
+      " AND " +
+      high.format() +
+      ")"
+    InList(expr~, negated~, list~) => {
+      let buf = StringBuilder()
+      buf.write_string("(")
+      buf.write_string(expr.format())
+      buf.write_string(if negated { " NOT IN (" } else { " IN (" })
+      for i in 0..<list.length() {
+        if i > 0 {
+          buf.write_string(", ")
+        }
+        buf.write_string(list[i].format())
+      }
+      buf.write_string("))")
+      buf.to_string()
+    }
+    InSubquery(expr~, negated~, query=_) =>
+      "(" +
+      expr.format() +
+      (if negated { " NOT IN (SELECT ...)" } else { " IN (SELECT ...)" }) +
+      ")"
+    Exists(negated~, query=_) =>
+      if negated {
+        "NOT EXISTS (SELECT ...)"
+      } else {
+        "EXISTS (SELECT ...)"
+      }
+    Agg(func=CountStar, distinct=_, arg=_) => "COUNT(*)"
+    Agg(func~, distinct~, arg=Some(a)) =>
+      func.label() +
+      "(" +
+      (if distinct { "DISTINCT " } else { "" }) +
+      a.format() +
+      ")"
+    Agg(func~, distinct=_, arg=None) => func.label() + "()"
+    CaseWhen(branches~, else_expr~) => {
+      let buf = StringBuilder()
+      buf.write_string("CASE")
+      for pair in branches {
+        buf.write_string(" WHEN ")
+        buf.write_string(pair.0.format())
+        buf.write_string(" THEN ")
+        buf.write_string(pair.1.format())
+      }
+      match else_expr {
+        Some(el) => {
+          buf.write_string(" ELSE ")
+          buf.write_string(el.format())
+        }
+        None => ()
+      }
+      buf.write_string(" END")
+      buf.to_string()
+    }
+    Coalesce(args) => {
+      let buf = StringBuilder()
+      buf.write_string("COALESCE(")
+      for i in 0..<args.length() {
+        if i > 0 {
+          buf.write_string(", ")
+        }
+        buf.write_string(args[i].format())
+      }
+      buf.write_string(")")
+      buf.to_string()
+    }
+  }
+}

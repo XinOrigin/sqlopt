@@ -1,0 +1,1465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="sqlopt v1.3.0 interactive browser SQL query optimizer workbench — pure-MoonBit Cascades + DPhyp CBO, ClusteredCSR, 64-bit SWAR columnar execution, and Whole-Stage Holistic Push Fusion compiled directly to WasmGC." />
+  <title>sqlopt v1.3.0 — Pure-MoonBit Cascades + DPhyp &amp; Holistic Push Optimizer Workbench</title>
+  <style>
+    :root {
+      --bg-canvas: #070b11;
+      --bg-panel: #0d131d;
+      --bg-elevated: #111927;
+      --bg-inset: #06090f;
+      --bg-hover: #172234;
+      --border-subtle: #1c283a;
+      --border-strong: #2a3b54;
+      --text-primary: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #8b9bb4;
+      --text-dim: #5c6d87;
+      --emerald-fg: #6ee7b7;
+      --emerald-bright: #10b981;
+      --emerald-hover: #34d399;
+      --emerald-bg: rgba(16, 185, 129, 0.14);
+      --emerald-border: rgba(16, 185, 129, 0.36);
+      --amber-fg: #fcd34d;
+      --amber-bg: rgba(245, 158, 11, 0.15);
+      --amber-border: rgba(245, 158, 11, 0.36);
+      --sky-fg: #7dd3fc;
+      --sky-bg: rgba(14, 165, 233, 0.14);
+      --sky-border: rgba(14, 165, 233, 0.34);
+      --slate-badge-fg: #cbd5e1;
+      --slate-badge-bg: rgba(51, 65, 85, 0.52);
+      --slate-badge-border: rgba(100, 116, 139, 0.4);
+      --rose-fg: #fecdd3;
+      --rose-bg: rgba(244, 63, 94, 0.14);
+      --rose-border: rgba(244, 63, 94, 0.42);
+      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+
+    pre, code, textarea, .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    button, select, textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    /* Top Sticky Workbench Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(11, 17, 27, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .header-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 0.75rem 1.25rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .brand-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--text-primary);
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--radius-sm);
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .badge-emerald {
+      background: var(--emerald-bg);
+      color: var(--emerald-fg);
+      border: 1px solid var(--emerald-border);
+    }
+
+    .badge-sky {
+      background: var(--sky-bg);
+      color: var(--sky-fg);
+      border: 1px solid var(--sky-border);
+    }
+
+    .badge-amber {
+      background: var(--amber-bg);
+      color: var(--amber-fg);
+      border: 1px solid var(--amber-border);
+    }
+
+    .badge-slate {
+      background: var(--slate-badge-bg);
+      color: var(--slate-badge-fg);
+      border: 1px solid var(--slate-badge-border);
+    }
+
+    .badge-rose {
+      background: var(--rose-bg);
+      color: var(--rose-fg);
+      border: 1px solid var(--rose-border);
+    }
+
+    /* Main Container & Panels */
+    .workbench-main {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.125rem;
+    }
+
+    .panel {
+      background: linear-gradient(180deg, rgba(22, 32, 48, 0.42) 0%, rgba(13, 19, 29, 0.96) 100%);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 1rem 1.125rem;
+      box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+    }
+
+    .section-eyebrow {
+      margin: 0;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--text-muted);
+    }
+
+    .top-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1rem;
+    }
+
+    @media (min-width: 1024px) {
+      .top-grid {
+        grid-template-columns: minmax(300px, 4fr) minmax(0, 8fr);
+      }
+    }
+
+    .split-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1rem;
+    }
+
+    @media (min-width: 1024px) {
+      .split-grid {
+        grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      }
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.625rem;
+      margin-bottom: 0.75rem;
+    }
+
+    /* Scale Select & Controls */
+    .scale-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    .select-input {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 0.25rem 0.5rem;
+      font-size: 0.75rem;
+      font-family: var(--font-mono);
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+
+    .select-input:hover,
+    .select-input:focus {
+      outline: none;
+      border-color: var(--emerald-bright);
+    }
+
+    /* Preset Query List */
+    .preset-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      max-height: 292px;
+      overflow-y: auto;
+      padding-right: 0.25rem;
+    }
+
+    .preset-btn {
+      width: 100%;
+      text-align: left;
+      padding: 0.525rem 0.75rem;
+      border-radius: var(--radius-md);
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+      display: block;
+    }
+
+    .preset-btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    .preset-btn.is-active {
+      background: rgba(16, 185, 129, 0.1);
+      border-color: var(--emerald-border);
+    }
+
+    .preset-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.74rem;
+    }
+
+    .preset-id {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--emerald-fg);
+      flex-shrink: 0;
+    }
+
+    .preset-cat {
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .preset-title {
+      font-size: 0.76rem;
+      color: var(--text-secondary);
+      margin-top: 0.15rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* SQL Editor */
+    .editor-meta-title {
+      margin: 0;
+      font-size: 0.92rem;
+      font-weight: 650;
+      color: var(--text-primary);
+    }
+
+    .editor-meta-sub {
+      margin: 0.12rem 0 0 0;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+
+    .editor-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .kbd-hint {
+      font-size: 0.7rem;
+      font-family: var(--font-mono);
+      color: var(--text-dim);
+      padding: 0.2rem 0.45rem;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      background: var(--bg-inset);
+    }
+
+    .btn-primary {
+      padding: 0.45rem 0.95rem;
+      border-radius: var(--radius-md);
+      background: var(--emerald-bright);
+      color: #03150e;
+      font-weight: 700;
+      font-size: 0.78rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--emerald-hover);
+    }
+
+    .btn-primary:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      padding: 0.35rem 0.7rem;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      font-weight: 600;
+      font-size: 0.74rem;
+      border: 1px solid var(--border-strong);
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-secondary:hover {
+      background: var(--bg-hover);
+      border-color: var(--text-muted);
+    }
+
+    .sql-textarea {
+      width: 100%;
+      min-height: 178px;
+      resize: vertical;
+      border-radius: var(--radius-md);
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      padding: 0.75rem 0.875rem;
+      font-size: 0.8rem;
+      line-height: 1.55;
+      color: #a7f3d0;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .sql-textarea:focus {
+      outline: none;
+      border-color: var(--emerald-bright);
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
+    }
+
+    .error-banner {
+      margin-top: 0.625rem;
+      border-radius: var(--radius-md);
+      background: var(--rose-bg);
+      border: 1px solid var(--rose-border);
+      color: var(--rose-fg);
+      padding: 0.55rem 0.8rem;
+      font-size: 0.78rem;
+      font-family: var(--font-mono);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* DDL Scratchpad Drawer */
+    .ddl-drawer {
+      margin-top: 0.6rem;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 0.55rem;
+    }
+
+    .ddl-drawer summary {
+      cursor: pointer;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      user-select: none;
+      font-weight: 500;
+    }
+
+    .ddl-drawer summary:hover {
+      color: var(--text-secondary);
+    }
+
+    .ddl-body {
+      margin-top: 0.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .ddl-textarea {
+      width: 100%;
+      min-height: 74px;
+      resize: vertical;
+      border-radius: var(--radius-sm);
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      padding: 0.55rem 0.75rem;
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+    }
+
+    .ddl-textarea:focus {
+      outline: none;
+      border-color: var(--sky-fg);
+    }
+
+    /* Dynamic 8-or-9 Tier Progression Grid */
+    .equiv-status {
+      font-size: 0.76rem;
+      font-weight: 600;
+      font-family: var(--font-mono);
+    }
+
+    .equiv-ok {
+      color: var(--emerald-fg);
+    }
+
+    .equiv-warn {
+      color: var(--amber-fg);
+    }
+
+    .levels-grid {
+      --tier-count: 8;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.625rem;
+    }
+
+    @media (min-width: 640px) {
+      .levels-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+
+    @media (min-width: 1240px) {
+      .levels-grid {
+        grid-template-columns: repeat(var(--tier-count, 8), minmax(0, 1fr));
+      }
+    }
+
+    .level-card {
+      text-align: left;
+      border-radius: var(--radius-md);
+      padding: 0.7rem 0.75rem;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.1s ease;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.45rem;
+      min-width: 0;
+    }
+
+    .level-card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-elevated);
+    }
+
+    .level-card.is-active {
+      background: rgba(16, 185, 129, 0.11);
+      border-color: var(--emerald-bright);
+      box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.25);
+    }
+
+    .level-card.is-skipped {
+      opacity: 0.78;
+    }
+
+    .level-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.35rem;
+    }
+
+    .tier-code {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .delta-pill {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+      padding: 0.1rem 0.38rem;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+
+    .delta-emerald {
+      background: var(--emerald-bg);
+      color: var(--emerald-fg);
+      border: 1px solid var(--emerald-border);
+    }
+
+    .delta-slate {
+      background: var(--slate-badge-bg);
+      color: var(--slate-badge-fg);
+      border: 1px solid var(--slate-badge-border);
+    }
+
+    .delta-amber {
+      background: var(--amber-bg);
+      color: var(--amber-fg);
+      border: 1px solid var(--amber-border);
+    }
+
+    .tier-label {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tier-metrics {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      margin-top: 0.15rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+    }
+
+    .metric-line {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.35rem;
+      font-size: 0.7rem;
+    }
+
+    .metric-key {
+      color: var(--text-dim);
+      white-space: nowrap;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .metric-val-sub {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .work-bar-track {
+      height: 5px;
+      width: 100%;
+      background: #182334;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .work-bar-fill {
+      height: 100%;
+      background: var(--emerald-bright);
+      border-radius: 999px;
+      transition: width 0.22s ease;
+    }
+
+    /* Plan Tabs & Inspector */
+    .tab-group {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    .tab-btn {
+      padding: 0.28rem 0.65rem;
+      border-radius: var(--radius-sm);
+      font-size: 0.74rem;
+      font-weight: 600;
+      background: var(--bg-elevated);
+      color: var(--text-muted);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+
+    .tab-btn.is-active {
+      background: var(--emerald-bg);
+      color: var(--emerald-fg);
+      border-color: var(--emerald-border);
+    }
+
+    .plan-telemetry {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem 0.85rem;
+      padding: 0.45rem 0.7rem;
+      margin-bottom: 0.6rem;
+      border-radius: var(--radius-sm);
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      font-size: 0.72rem;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+    }
+
+    .plan-telemetry strong {
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .plan-pre {
+      margin: 0;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 0.8rem 0.9rem;
+      font-size: 0.76rem;
+      line-height: 1.55;
+      color: var(--text-secondary);
+      overflow-x: auto;
+      min-height: 250px;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    /* Verified Result Table */
+    .table-wrap {
+      overflow: auto;
+      max-height: 330px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-inset);
+    }
+
+    .result-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.75rem;
+      text-align: left;
+    }
+
+    .result-table thead {
+      position: sticky;
+      top: 0;
+      background: var(--bg-elevated);
+      z-index: 2;
+    }
+
+    .result-table th {
+      padding: 0.5rem 0.75rem;
+      border-bottom: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .result-table td {
+      padding: 0.4rem 0.75rem;
+      border-bottom: 1px solid rgba(28, 40, 58, 0.75);
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .result-table tbody tr:hover {
+      background: rgba(23, 34, 52, 0.55);
+    }
+
+    .cell-null {
+      color: var(--text-dim) !important;
+      font-style: italic;
+    }
+
+    .empty-state {
+      padding: 1rem;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    /* ANALYZE Catalog Grid */
+    .catalog-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 0.75rem;
+    }
+
+    @media (min-width: 720px) {
+      .catalog-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (min-width: 1100px) {
+      .catalog-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    .cat-card {
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 0.75rem 0.875rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .cat-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding-bottom: 0.35rem;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+    }
+
+    .cat-table-name {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--emerald-fg);
+    }
+
+    .cat-table-rows {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      color: var(--text-muted);
+    }
+
+    .cat-col-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+      font-size: 0.73rem;
+    }
+
+    .cat-col-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .cat-col-left {
+      font-family: var(--font-mono);
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cat-col-type {
+      color: var(--text-dim);
+      font-size: 0.68rem;
+    }
+
+    .cat-col-right {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .clustered-tag {
+      color: var(--amber-fg);
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <span class="badge badge-emerald">sqlopt v1.3.0 · MoonBit 1.0</span>
+        <h1 class="brand-title">Cascades + DPhyp CBO, ClusteredCSR &amp; Holistic Push Workbench</h1>
+      </div>
+      <div class="badge-row">
+        <span id="engine-badge" class="badge badge-slate">Loading WasmGC Engine...</span>
+        <span id="prove-badge" class="badge badge-sky">moon prove: Z3 Proved</span>
+        <span id="wasm-size-badge" class="badge badge-amber">wasm-gc: direct binary</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workbench-main">
+    <!-- Top Query Controls -->
+    <section class="top-grid" aria-label="SQL Workload &amp; Interactive Query Editor">
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="section-eyebrow">12 Canonical TPC-H Queries</h2>
+          <div class="scale-control">
+            <label for="scale-select">Scale:</label>
+            <select id="scale-select" class="select-input">
+              <option value="1">SF=1 (1,040 rows)</option>
+              <option value="2" selected>SF=2 (2,050 rows)</option>
+              <option value="3">SF=3 (3,060 rows)</option>
+              <option value="5">SF=5 (5,080 rows)</option>
+            </select>
+          </div>
+        </div>
+        <div id="preset-list" class="preset-list"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 id="active-title" class="editor-meta-title">Interactive SQL Editor</h2>
+            <p id="active-category" class="editor-meta-sub">Edit any SELECT query and run live across all optimizer tiers (O0 → O7)</p>
+          </div>
+          <div class="editor-actions">
+            <span class="kbd-hint" title="Press Ctrl+Enter or Cmd+Enter in the SQL editor to run">Ctrl/⌘+Enter</span>
+            <button id="run-btn" type="button" class="btn-primary" disabled>Run &amp; Compare O0 → O7</button>
+          </div>
+        </div>
+        <textarea id="sql-input" class="sql-textarea" rows="8" spellcheck="false" aria-label="SQL SELECT query input"></textarea>
+        <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+        <details id="ddl-drawer" class="ddl-drawer">
+          <summary>Custom Schema / DDL &amp; ANALYZE Scratchpad (CREATE TABLE · INSERT · ANALYZE)</summary>
+          <div class="ddl-body">
+            <textarea id="ddl-input" class="ddl-textarea" rows="3" spellcheck="false" aria-label="DDL and DML script input">CREATE TABLE demo_items (id INT NOT NULL, tag TEXT, price FLOAT);
+INSERT INTO demo_items VALUES (1, 'alpha', 42.5), (2, 'beta', 19.0), (3, 'alpha', 88.0);
+ANALYZE;</textarea>
+            <div class="editor-actions">
+              <button id="ddl-run-btn" type="button" class="btn-secondary">Execute DDL/DML Script</button>
+              <span id="ddl-status" class="mono" style="font-size: 0.73rem; color: var(--text-muted);"></span>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- Multi-Round Optimizer Progression Cards -->
+    <section class="panel" aria-label="Multi-Round Optimizer Progression">
+      <div class="panel-header">
+        <h2 id="progression-heading" class="section-eyebrow">Multi-Round Optimizer Progression (Click Any Tier O0..O7 to Inspect Plan)</h2>
+        <span id="equiv-status" class="equiv-status equiv-ok"></span>
+      </div>
+      <div id="levels-grid" class="levels-grid"></div>
+    </section>
+
+    <!-- Side-by-Side Plan Diff + Verified Query Output -->
+    <section class="split-grid" aria-label="Execution Plan and Query Output">
+      <div class="panel">
+        <div class="panel-header">
+          <h2 id="plan-heading" class="section-eyebrow">Physical &amp; Logical Execution Plan</h2>
+          <div class="tab-group" role="tablist" aria-label="Plan view mode">
+            <button id="tab-phys" type="button" role="tab" aria-selected="true" class="tab-btn is-active">Physical Plan</button>
+            <button id="tab-log" type="button" role="tab" aria-selected="false" class="tab-btn">Logical Plan</button>
+            <button id="tab-diff" type="button" role="tab" aria-selected="false" class="tab-btn">O0 vs O7 Diff</button>
+          </div>
+        </div>
+        <div id="plan-telemetry" class="plan-telemetry">Select a query to inspect Memo search space and operator counters.</div>
+        <pre id="plan-view" class="plan-pre"></pre>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="section-eyebrow">Verified Query Output</h2>
+          <span id="row-count-badge" class="mono" style="font-size: 0.74rem; color: var(--text-muted);"></span>
+        </div>
+        <div id="result-table-wrap" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <!-- ANALYZE Catalog Statistics -->
+    <section class="panel" aria-label="ANALYZE Catalog Statistics">
+      <div class="panel-header">
+        <h2 class="section-eyebrow">ANALYZE Catalog Statistics (NDV, Clustered Keys, Top-K MCV &amp; 16-Bucket Histograms)</h2>
+        <span id="catalog-summary" class="mono" style="font-size: 0.74rem; color: var(--text-muted);"></span>
+      </div>
+      <div id="catalog-grid" class="catalog-grid"></div>
+    </section>
+  </main>
+
+  <script type="module">
+    const WASM_SIZE_BADGE = 'wasm-gc: 477 KB (175 KB gz)';
+    const PROVE_BADGE = 'moon prove: 70/70 Z3 Goals (22 Theorems)';
+
+    document.getElementById('wasm-size-badge').textContent = WASM_SIZE_BADGE;
+    document.getElementById('prove-badge').textContent = PROVE_BADGE;
+
+    /**
+     * Strict HTML entity escaping to prevent XSS across all dynamic strings
+     * (SQL result cells, column aliases, table names, MCV literals, presets, etc.).
+     */
+    function escHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    /**
+     * Format step-over-step work delta without double negatives ("--10.0%") or "-0.0%".
+     * - Reduced work -> "-X.X%" in emerald
+     * - Equal work   -> "0.0%"  in slate
+     * - Increased    -> "+X.X%" in amber
+     */
+    function formatSignedDelta(prevWork, currWork) {
+      if (currWork === prevWork) {
+        return { text: '0.0%', cls: 'delta-slate' };
+      }
+      if (prevWork == null || prevWork <= 0) {
+        return currWork > 0
+          ? { text: '+100.0%', cls: 'delta-amber' }
+          : { text: '0.0%', cls: 'delta-slate' };
+      }
+      const rawPct = ((currWork - prevWork) / prevWork) * 100;
+      const absStr = Math.abs(rawPct).toFixed(1);
+      if (absStr === '0.0') {
+        return { text: '0.0%', cls: 'delta-slate' };
+      }
+      if (rawPct < 0) {
+        return { text: `-${absStr}%`, cls: 'delta-emerald' };
+      }
+      return { text: `+${absStr}%`, cls: 'delta-amber' };
+    }
+
+    function splitTierName(fullName) {
+      const str = String(fullName ?? '');
+      const idx = str.indexOf('_');
+      if (idx === -1) return { code: str, label: '' };
+      return { code: str.slice(0, idx), label: str.slice(idx + 1) };
+    }
+
+    /**
+     * Instantiate `./sqlopt_engine.wasm` directly via WasmGC JS-String Builtins
+     * with streaming compilation and automatic ArrayBuffer fallback.
+     */
+    async function loadWasmEngine() {
+      const wasmOpts = {
+        builtins: ['js-string'],
+        importedStringConstants: '_',
+      };
+      const imports = {
+        _: new Proxy({}, {
+          get: (_target, key) => (typeof key === 'string' ? key : ''),
+        }),
+        spectest: {
+          print_char: () => {},
+        },
+      };
+      const wasmPath = './sqlopt_engine.wasm';
+
+      let result;
+      if (typeof WebAssembly.instantiateStreaming === 'function') {
+        try {
+          result = await WebAssembly.instantiateStreaming(
+            fetch(wasmPath),
+            imports,
+            wasmOpts
+          );
+        } catch (_streamingErr) {
+          const buf = await fetch(wasmPath).then((r) => {
+            if (!r.ok) {
+              throw new Error(`HTTP ${r.status} fetching ${wasmPath}`);
+            }
+            return r.arrayBuffer();
+          });
+          const mod = await WebAssembly.compile(buf, wasmOpts);
+          result = { instance: await WebAssembly.instantiate(mod, imports) };
+        }
+      } else {
+        const buf = await fetch(wasmPath).then((r) => {
+          if (!r.ok) {
+            throw new Error(`HTTP ${r.status} fetching ${wasmPath}`);
+          }
+          return r.arrayBuffer();
+        });
+        const mod = await WebAssembly.compile(buf, wasmOpts);
+        result = { instance: await WebAssembly.instantiate(mod, imports) };
+      }
+
+      const exportsObj = result.instance.exports;
+      if (typeof exportsObj._start === 'function') {
+        exportsObj._start();
+      }
+      return exportsObj;
+    }
+
+    const badge = document.getElementById('engine-badge');
+    const presetList = document.getElementById('preset-list');
+    const sqlInput = document.getElementById('sql-input');
+    const runBtn = document.getElementById('run-btn');
+    const scaleSelect = document.getElementById('scale-select');
+    const errorBanner = document.getElementById('error-banner');
+    const levelsGrid = document.getElementById('levels-grid');
+    const progressionHeading = document.getElementById('progression-heading');
+    const planHeading = document.getElementById('plan-heading');
+    const planTelemetry = document.getElementById('plan-telemetry');
+    const planView = document.getElementById('plan-view');
+    const resultWrap = document.getElementById('result-table-wrap');
+    const rowBadge = document.getElementById('row-count-badge');
+    const equivStatus = document.getElementById('equiv-status');
+    const catalogGrid = document.getElementById('catalog-grid');
+    const catalogSummary = document.getElementById('catalog-summary');
+    const activeTitle = document.getElementById('active-title');
+    const activeCategory = document.getElementById('active-category');
+    const tabPhys = document.getElementById('tab-phys');
+    const tabLog = document.getElementById('tab-log');
+    const tabDiff = document.getElementById('tab-diff');
+    const ddlInput = document.getElementById('ddl-input');
+    const ddlRunBtn = document.getElementById('ddl-run-btn');
+    const ddlStatus = document.getElementById('ddl-status');
+
+    let api = null;
+    let currentReport = null;
+    let selectedLevelIdx = null;
+    let userPinnedLevel = false;
+    let planMode = 'phys';
+    let activePresetIdx = 1;
+    let lastExecMs = null;
+
+    function syncPlanTabs() {
+      const mapping = [
+        ['phys', tabPhys],
+        ['log', tabLog],
+        ['diff', tabDiff],
+      ];
+      for (const [mode, btn] of mapping) {
+        const active = planMode === mode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      }
+    }
+
+    function renderCatalog() {
+      if (!api) return;
+      const cat = JSON.parse(api.get_catalog_stats_json());
+      if (!cat.ok) return;
+
+      const totalRows = cat.tables.reduce((acc, t) => acc + Number(t.rows || 0), 0);
+      catalogSummary.textContent = `${cat.tables.length} table(s) · ${totalRows.toLocaleString()} total rows`;
+
+      catalogGrid.innerHTML = cat.tables.map((t) => {
+        const colsHtml = t.columns.slice(0, 7).map((c) => {
+          const ndvText = c.ndv ?? '-';
+          const histText = c.buckets ? ` · H${escHtml(c.buckets)}` : '';
+          const mcvHint = Array.isArray(c.mcv) && c.mcv.length > 0
+            ? `Top MCV: ${c.mcv.slice(0, 3).map((m) => `${m.v === null ? 'NULL' : String(m.v)}(${m.c})`).join(', ')}`
+            : '';
+          const clusteredHtml = c.clustered
+            ? ' · <span class="clustered-tag">CLUSTERED</span>'
+            : '';
+          return `
+            <div class="cat-col-row" title="${escHtml(mcvHint)}">
+              <span class="cat-col-left">${escHtml(c.name)} <span class="cat-col-type">${escHtml(c.type)}</span></span>
+              <span class="cat-col-right">NDV=${escHtml(ndvText)}${histText}${clusteredHtml}</span>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="cat-card">
+            <div class="cat-card-head">
+              <span class="cat-table-name">${escHtml(t.name)}</span>
+              <span class="cat-table-rows">${escHtml(Number(t.rows).toLocaleString())} rows</span>
+            </div>
+            <div class="cat-col-list">${colsHtml}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderPlan() {
+      syncPlanTabs();
+      if (!currentReport || !Array.isArray(currentReport.levels) || currentReport.levels.length === 0) {
+        return;
+      }
+      const levels = currentReport.levels;
+      const clampedIdx = Math.min(Math.max(selectedLevelIdx ?? (levels.length - 1), 0), levels.length - 1);
+      const lv = levels[clampedIdx];
+      const firstLv = levels[0];
+      const lastLv = levels[levels.length - 1];
+      const firstCode = splitTierName(firstLv.name).code;
+      const lastCode = splitTierName(lastLv.name).code;
+
+      tabDiff.textContent = `${firstCode} vs ${lastCode} Diff`;
+      planHeading.textContent = `${lv.name} — Memo: ${lv.memo_groups} groups / ${lv.memo_exprs} exprs · Est Cost=${lv.est_cost}`;
+
+      if (lv.skipped) {
+        planTelemetry.innerHTML =
+          `<span>Status: <strong>Cost-Guard Skipped (est_cost ${escHtml(lv.est_cost)} &gt; 5e8)</strong></span>` +
+          `<span>Est Rows: <strong>${escHtml(lv.est_rows)}</strong></span>`;
+      } else {
+        const logicalOps = Number(lv.logical_work ?? lv.total_work).toLocaleString();
+        const batchOps = Number(lv.total_work).toLocaleString();
+        planTelemetry.innerHTML =
+          `<span>Batch Ops: <strong>${escHtml(batchOps)}</strong></span>` +
+          `<span>Logical Work: <strong>${escHtml(logicalOps)}</strong></span>` +
+          `<span>Scanned: <strong>${escHtml(Number(lv.rows_scanned).toLocaleString())}</strong></span>` +
+          `<span>Join Cmps: <strong>${escHtml(Number(lv.join_cmps).toLocaleString())}</strong></span>` +
+          `<span>Hash Probes: <strong>${escHtml(Number(lv.hash_probes).toLocaleString())}</strong></span>` +
+          `<span>Subq Evals: <strong>${escHtml(Number(lv.subq_evals).toLocaleString())}</strong></span>`;
+      }
+
+      if (planMode === 'phys') {
+        planView.textContent = lv.physical_plan;
+      } else if (planMode === 'log') {
+        planView.textContent = lv.logical_plan;
+      } else {
+        const firstWorkDesc = firstLv.skipped
+          ? `Skipped (cost guard, Est Cost=${firstLv.est_cost})`
+          : `Batch Ops=${Number(firstLv.total_work).toLocaleString()}, Logical Work=${Number(firstLv.logical_work ?? firstLv.total_work).toLocaleString()} (Est Cost=${firstLv.est_cost})`;
+        const lastWorkDesc = `Batch Ops=${Number(lastLv.total_work).toLocaleString()}, Logical Work=${Number(lastLv.logical_work ?? lastLv.total_work).toLocaleString()} (Est Cost=${lastLv.est_cost})`;
+        planView.textContent =
+          `=== [${firstLv.name}] ${firstWorkDesc} ===\n${firstLv.physical_plan}\n` +
+          `=== [${lastLv.name}] ${lastWorkDesc} ===\n${lastLv.physical_plan}`;
+      }
+    }
+
+    function renderReport(rep) {
+      currentReport = rep;
+      const levels = rep.levels;
+      const lastIdx = levels.length - 1;
+      if (!userPinnedLevel || selectedLevelIdx === null || selectedLevelIdx >= levels.length || selectedLevelIdx < 0) {
+        selectedLevelIdx = lastIdx;
+      }
+
+      const firstCode = splitTierName(levels[0].name).code;
+      const lastCode = splitTierName(levels[lastIdx].name).code;
+      runBtn.textContent = `Run & Compare ${firstCode} → ${lastCode}`;
+      progressionHeading.textContent =
+        `Multi-Round Optimizer Progression (${levels.length} Tiers — Click Any Tier ${firstCode}..${lastCode} to Inspect Plan)`;
+
+      levelsGrid.style.setProperty('--tier-count', String(levels.length));
+
+      // Handle l0.skipped === true (or O0..O1 skipped) cleanly by picking first executed reference tier
+      const refIdx = levels.findIndex((l) => !l.skipped);
+      const refLv = refIdx >= 0 ? levels[refIdx] : levels[0];
+      const bestLv = levels[lastIdx];
+      const refCode = splitTierName(refLv.name).code;
+
+      const allExact = levels.every((l) => l.exact_match);
+      const batchRef = Number(refLv.total_work || 0);
+      const batchBestRaw = Number(bestLv.total_work || 0);
+      const logRef = Number(refLv.logical_work ?? refLv.total_work ?? 0);
+      const logBestRaw = Number(bestLv.logical_work ?? bestLv.total_work ?? 0);
+      const batchRatio = (batchRef === 0 && batchBestRaw === 0)
+        ? '1.0'
+        : (batchRef / Math.max(batchBestRaw, 1)).toFixed(1);
+      const logRatio = (logRef === 0 && logBestRaw === 0)
+        ? '1.0'
+        : (logRef / Math.max(logBestRaw, 1)).toFixed(1);
+
+      equivStatus.classList.toggle('equiv-ok', allExact);
+      equivStatus.classList.toggle('equiv-warn', !allExact);
+      if (!allExact) {
+        equivStatus.textContent = '⚠ Result equivalence mismatch detected';
+      } else if (levels[0].skipped) {
+        const skippedCodes = levels.filter((l) => l.skipped).map((l) => splitTierName(l.name).code).join(',');
+        equivStatus.textContent =
+          `✓ Bit-Exact Verified (${refCode} === ${lastCode}; ${skippedCodes} cost-guarded) · ` +
+          `${batchRatio}× Batch Ops (${batchRef.toLocaleString()} → ${batchBestRaw.toLocaleString()}) · ` +
+          `${logRatio}× Logical Work (${logRef.toLocaleString()} → ${logBestRaw.toLocaleString()})`;
+      } else {
+        equivStatus.textContent =
+          `✓ Bit-Exact Verified (${firstCode} === ${lastCode}) · ` +
+          `${batchRatio}× Batch Ops (${batchRef.toLocaleString()} → ${batchBestRaw.toLocaleString()}) · ` +
+          `${logRatio}× Logical Work (${logRef.toLocaleString()} → ${logBestRaw.toLocaleString()})`;
+      }
+
+      const maxWork = Math.max(...levels.filter((l) => !l.skipped).map((l) => Number(l.total_work || 0)), 1);
+
+      levelsGrid.innerHTML = levels.map((l, idx) => {
+        const { code, label } = splitTierName(l.name);
+        const active = idx === selectedLevelIdx;
+
+        // Find nearest non-skipped predecessor for accurate step delta
+        let prevNonSkipped = null;
+        for (let p = idx - 1; p >= 0; p--) {
+          if (!levels[p].skipped) {
+            prevNonSkipped = levels[p];
+            break;
+          }
+        }
+
+        let delta;
+        if (l.skipped) {
+          delta = { text: 'Skipped', cls: 'delta-slate' };
+        } else if (idx === 0) {
+          delta = { text: 'Oracle', cls: 'delta-slate' };
+        } else if (!prevNonSkipped) {
+          delta = { text: 'Ref Base', cls: 'delta-slate' };
+        } else {
+          delta = formatSignedDelta(Number(prevNonSkipped.total_work), Number(l.total_work));
+        }
+
+        const pct = l.skipped
+          ? 0
+          : Math.max(4, Math.min(100, Math.round((Math.log10(Number(l.total_work) + 1) / Math.log10(maxWork + 1)) * 100)));
+
+        const batchDisplay = l.skipped ? 'Skipped' : Number(l.total_work).toLocaleString();
+        const logicalDisplay = l.skipped ? '—' : Number(l.logical_work ?? l.total_work).toLocaleString();
+
+        return `
+          <button type="button" data-idx="${idx}" title="${escHtml(l.name)}" class="level-card${active ? ' is-active' : ''}${l.skipped ? ' is-skipped' : ''}">
+            <div>
+              <div class="level-card-head">
+                <span class="tier-code">${escHtml(code)}</span>
+                <span class="delta-pill ${delta.cls}">${escHtml(delta.text)}</span>
+              </div>
+              <div class="tier-label">${escHtml(label)}</div>
+            </div>
+            <div class="tier-metrics">
+              <div class="metric-line">
+                <span class="metric-key">Batch Ops</span>
+                <span class="metric-val">${escHtml(batchDisplay)}</span>
+              </div>
+              <div class="metric-line">
+                <span class="metric-key">Logical Work</span>
+                <span class="metric-val-sub">${escHtml(logicalDisplay)}</span>
+              </div>
+            </div>
+            <div class="work-bar-track">
+              <div class="work-bar-fill" style="width:${pct}%"></div>
+            </div>
+          </button>
+        `;
+      }).join('');
+
+      levelsGrid.querySelectorAll('.level-card').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          userPinnedLevel = true;
+          selectedLevelIdx = Number(btn.dataset.idx);
+          renderReport(currentReport);
+        });
+      });
+
+      renderPlan();
+
+      const totalRows = Number(rep.total_rows ?? rep.rows.length);
+      const timingSuffix = lastExecMs !== null ? ` · ${lastExecMs.toFixed(2)} ms` : '';
+      rowBadge.textContent = totalRows > rep.rows.length
+        ? `Showing ${rep.rows.length} of ${totalRows.toLocaleString()} row(s)${timingSuffix}`
+        : `${totalRows.toLocaleString()} row(s)${timingSuffix}`;
+
+      if (rep.rows.length === 0) {
+        resultWrap.innerHTML = '<div class="empty-state">0 rows returned.</div>';
+      } else {
+        const theadHtml = rep.columns
+          .map((c) => `<th>${escHtml(c)}</th>`)
+          .join('');
+        const tbodyHtml = rep.rows
+          .map((r) => `<tr>${r.map((v) => (
+            v === null
+              ? '<td class="cell-null">NULL</td>'
+              : `<td>${escHtml(v)}</td>`
+          )).join('')}</tr>`)
+          .join('');
+        resultWrap.innerHTML = `
+          <table class="result-table">
+            <thead><tr>${theadHtml}</tr></thead>
+            <tbody>${tbodyHtml}</tbody>
+          </table>
+        `;
+      }
+    }
+
+    function syncActivePresetStyles() {
+      presetList.querySelectorAll('.preset-btn').forEach((btn, idx) => {
+        btn.classList.toggle('is-active', idx === activePresetIdx);
+      });
+    }
+
+    function executeCurrentSql() {
+      if (!api) return;
+      errorBanner.classList.add('hidden');
+      const t0 = performance.now();
+      let res;
+      try {
+        res = JSON.parse(api.inspect_query_json(sqlInput.value));
+      } catch (err) {
+        errorBanner.textContent = String(err?.message || err);
+        errorBanner.classList.remove('hidden');
+        return;
+      }
+      lastExecMs = performance.now() - t0;
+      if (!res.ok) {
+        errorBanner.textContent = String(res.error ?? 'Unknown SQL execution error');
+        errorBanner.classList.remove('hidden');
+        return;
+      }
+      renderReport(res);
+    }
+
+    tabPhys.addEventListener('click', () => {
+      planMode = 'phys';
+      renderPlan();
+    });
+    tabLog.addEventListener('click', () => {
+      planMode = 'log';
+      renderPlan();
+    });
+    tabDiff.addEventListener('click', () => {
+      planMode = 'diff';
+      renderPlan();
+    });
+
+    runBtn.addEventListener('click', executeCurrentSql);
+
+    sqlInput.addEventListener('keydown', (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        executeCurrentSql();
+      }
+    });
+
+    sqlInput.addEventListener('input', () => {
+      if (activePresetIdx !== -1) {
+        activePresetIdx = -1;
+        syncActivePresetStyles();
+        activeTitle.textContent = 'Custom Interactive SQL Query';
+        const tierSpan = currentReport
+          ? `${splitTierName(currentReport.levels[0].name).code} → ${splitTierName(currentReport.levels[currentReport.levels.length - 1].name).code}`
+          : 'O0 → O7';
+        activeCategory.textContent = `Live multi-tier plan & equivalence inspection (${tierSpan})`;
+      }
+    });
+
+    scaleSelect.addEventListener('change', () => {
+      if (!api) return;
+      const resetRes = JSON.parse(api.reset_tpch_json(Number(scaleSelect.value)));
+      if (!resetRes.ok) {
+        errorBanner.textContent = String(resetRes.error ?? 'Failed to reset TPC-H scale');
+        errorBanner.classList.remove('hidden');
+        return;
+      }
+      ddlStatus.textContent = '';
+      renderCatalog();
+      executeCurrentSql();
+    });
+
+    ddlRunBtn.addEventListener('click', () => {
+      if (!api) return;
+      const out = JSON.parse(api.exec_script_json(ddlInput.value));
+      if (!out.ok) {
+        ddlStatus.style.color = 'var(--rose-fg)';
+        ddlStatus.textContent = String(out.error ?? 'DDL error');
+        return;
+      }
+      ddlStatus.style.color = 'var(--emerald-fg)';
+      ddlStatus.textContent = '✓ Script executed & catalog updated';
+      renderCatalog();
+    });
+
+    // Boot WasmGC engine directly without any JS glue bundle
+    (async () => {
+      const bootStart = performance.now();
+      try {
+        api = await loadWasmEngine();
+        const bootMs = (performance.now() - bootStart).toFixed(1);
+        badge.textContent = `WasmGC Engine Ready (${bootMs} ms)`;
+        badge.className = 'badge badge-emerald';
+        runBtn.disabled = false;
+
+        const presets = JSON.parse(api.get_presets_json());
+        presets.forEach((q, i) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'preset-btn';
+          btn.innerHTML =
+            `<div class="preset-top">` +
+              `<span class="preset-id">${escHtml(q.id)}</span>` +
+              `<span class="preset-cat">${escHtml(q.category)}</span>` +
+            `</div>` +
+            `<div class="preset-title">${escHtml(q.title)}</div>`;
+          btn.addEventListener('click', () => {
+            activePresetIdx = i;
+            syncActivePresetStyles();
+            sqlInput.value = q.sql;
+            activeTitle.textContent = `${q.id} — ${q.title}`;
+            activeCategory.textContent = q.category;
+            executeCurrentSql();
+          });
+          presetList.appendChild(btn);
+
+          if (i === 1 || (presets.length === 1 && i === 0)) {
+            activePresetIdx = i;
+            sqlInput.value = q.sql;
+            activeTitle.textContent = `${q.id} — ${q.title}`;
+            activeCategory.textContent = q.category;
+          }
+        });
+        syncActivePresetStyles();
+        renderCatalog();
+        executeCurrentSql();
+      } catch (err) {
+        badge.textContent = 'WasmGC Load Error';
+        badge.className = 'badge badge-rose';
+        errorBanner.textContent =
+          `Failed to instantiate ./sqlopt_engine.wasm (requires HTTP server & WasmGC js-string builtins): ${err?.message || err}`;
+        errorBanner.classList.remove('hidden');
+      }
+    })();
+  </script>
+</body>
+</html>

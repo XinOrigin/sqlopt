@@ -1,0 +1,69 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/stats"
+
+import {
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/types",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn cbo_scan_cost(@types.Catalog, StatsCatalog, String, Array[@plan.ColMeta], Array[@plan.BExpr]) -> @plan.PlanCost
+
+pub fn col_eq_selectivity(TableStats, ColumnStats, @types.Value) -> Double
+
+pub fn col_ndv_estimate(StatsCatalog, Map[@plan.ColId, @plan.ColMeta], @plan.ColId) -> Double
+
+pub fn estimate_conjuncts_selectivity(Array[@plan.BExpr], StatsCatalog, Map[@plan.ColId, @plan.ColMeta]) -> Double
+
+pub fn estimate_expr_selectivity(@plan.BExpr, StatsCatalog, Map[@plan.ColId, @plan.ColMeta]) -> Double
+
+pub fn estimate_join_cardinality(Double, Double, Array[@plan.BExpr], Array[@plan.BExpr], @plan.BExpr?, @sql.JoinKind, StatsCatalog, Map[@plan.ColId, @plan.ColMeta]) -> Double
+
+pub fn estimate_scan_conjuncts_selectivity_fast(Array[@plan.PExpr], TableStats, Array[Int32]) -> Double
+
+pub fn estimate_single_scan_pexpr_fast(@plan.PExpr, TableStats, Array[Int32]) -> Double
+
+pub fn histogram_cdf_le(ColumnStats, @types.Value, Bool) -> Double
+
+pub fn naive_scan_cost(Double, Int32) -> @plan.PlanCost
+
+pub fn order_preds_by_selectivity(Array[@plan.BExpr], StatsCatalog, Map[@plan.ColId, @plan.ColMeta]) -> Array[@plan.BExpr]
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct ColumnStats {
+  mut ndv : Int32
+  mut null_count : Int32
+  mut is_sorted_asc : Bool
+  mut min_val : @types.Value?
+  mut max_val : @types.Value?
+  mut mcv : Array[(@types.Value, Int32)]
+  mut histogram : Array[@types.Value]
+}
+pub fn ColumnStats::empty() -> Self
+
+#derive(@debug.Debug)
+pub(all) struct StatsCatalog {
+  tables : Map[String, TableStats]
+}
+pub fn StatsCatalog::analyze_catalog(Self, @types.Catalog) -> Unit
+pub fn StatsCatalog::analyze_table(Self, @types.Table, mcv_k? : Int32, num_buckets? : Int32) -> Unit
+pub fn StatsCatalog::get_col_stats(Self, String, String) -> ColumnStats?
+pub fn StatsCatalog::new() -> Self
+pub fn StatsCatalog::table_row_count(Self, @types.Catalog, String) -> Double
+
+#derive(@debug.Debug)
+pub(all) struct TableStats {
+  table_name : String
+  mut row_count : Int32
+  columns : Map[String, ColumnStats]
+  col_by_idx : FixedArray[ColumnStats?]
+}
+
+// Type aliases
+
+// Traits

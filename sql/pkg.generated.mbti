@@ -1,0 +1,156 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/sql"
+
+import {
+  "XinOrigin/sqlopt/types",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse_script(String) -> Array[Stmt] raise @types.SqlOptError
+
+pub fn parse_select_sql(String) -> SelectStmt raise @types.SqlOptError
+
+pub fn parse_sql(String) -> Stmt raise @types.SqlOptError
+
+pub fn tokenize(String) -> Array[Token] raise @types.SqlOptError
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum AggFunc {
+  CountStar
+  Count
+  Sum
+  Avg
+  Min
+  Max
+}
+pub fn AggFunc::label(Self) -> String
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum BinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Mod
+  Eq
+  Ne
+  Lt
+  Le
+  Gt
+  Ge
+  Like
+  And
+  Or
+}
+pub fn BinOp::symbol(Self) -> String
+
+#derive(@debug.Debug)
+pub(all) enum Expr {
+  Lit(@types.Value)
+  ColRef(table~ : String?, name~ : String)
+  Unary(op~ : UnaryOp, Expr)
+  Binary(op~ : BinOp, Expr, Expr)
+  Between(expr~ : Expr, negated~ : Bool, low~ : Expr, high~ : Expr)
+  InList(expr~ : Expr, negated~ : Bool, list~ : Array[Expr])
+  InSubquery(expr~ : Expr, negated~ : Bool, query~ : SelectStmt)
+  Exists(negated~ : Bool, query~ : SelectStmt)
+  Agg(func~ : AggFunc, distinct~ : Bool, arg~ : Expr?)
+  CaseWhen(branches~ : Array[(Expr, Expr)], else_expr~ : Expr?)
+  Coalesce(Array[Expr])
+}
+pub fn Expr::format(Self) -> String
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum JoinKind {
+  Inner
+  Cross
+  Left
+  Semi
+  Anti
+}
+pub fn JoinKind::label(Self) -> String
+
+#derive(@debug.Debug)
+pub(all) struct OrderByItem {
+  expr : Expr
+  asc : Bool
+}
+
+#derive(@debug.Debug)
+pub(all) enum SelectItem {
+  Wildcard
+  TableWildcard(String)
+  ExprItem(expr~ : Expr, item_alias~ : String?)
+}
+
+#derive(@debug.Debug)
+pub(all) struct SelectStmt {
+  distinct : Bool
+  projections : Array[SelectItem]
+  from : Array[TableRef]
+  where_clause : Expr?
+  group_by : Array[Expr]
+  having : Expr?
+  order_by : Array[OrderByItem]
+  limit : Int32?
+  offset : Int32?
+}
+
+#derive(@debug.Debug)
+pub(all) enum Stmt {
+  Select(SelectStmt)
+  Explain(analyze~ : Bool, SelectStmt)
+  CreateTable(name~ : String, columns~ : Array[@types.ColumnDef])
+  InsertValues(table~ : String, rows~ : Array[Array[Expr]])
+  Analyze(table~ : String?)
+}
+
+#derive(@debug.Debug)
+pub(all) enum TableRef {
+  BaseTable(name~ : String, tbl_alias~ : String?)
+  SubqueryTable(query~ : SelectStmt, tbl_alias~ : String)
+  JoinTable(left~ : TableRef, kind~ : JoinKind, right~ : TableRef, on_cond~ : Expr?)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Token {
+  Ident(String)
+  Kw(String)
+  IntLit(Int32)
+  IntMinAbs
+  FloatLit(Double)
+  StrLit(String)
+  Star
+  Plus
+  Minus
+  Slash
+  Percent
+  Eq
+  Ne
+  Lt
+  Le
+  Gt
+  Ge
+  LParen
+  RParen
+  Comma
+  Dot
+  Semi
+  Eof
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum UnaryOp {
+  Neg
+  Not
+  IsNull
+  IsNotNull
+}
+
+// Type aliases
+
+// Traits

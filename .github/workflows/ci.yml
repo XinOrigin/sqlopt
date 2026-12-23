@@ -1,0 +1,199 @@
+name: MoonBit Multi-Target CI, Formal Verification & SQLite Conformance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-test-build:
+    name: MoonBit (${{ matrix.os }}) — 4 Targets
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Preserve LF line endings on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure MSVC C toolchain for native backend (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Verify MoonBit toolchain version
+        shell: bash
+        run: moon version --all
+
+      - name: Check formatting (moon fmt --check)
+        shell: bash
+        run: moon fmt --check
+
+      - name: Verify generated .mbti interfaces
+        shell: bash
+        run: |
+          moon info && git diff --exit-code
+
+      - name: Type-check all 4 targets (wasm, wasm-gc, js, native)
+        shell: bash
+        run: moon check --deny-warn --target all
+
+      - name: Run full test & differential fuzz suite (wasm, wasm-gc, js, native)
+        shell: bash
+        run: moon test --deny-warn --target all
+
+      - name: Build release binaries across all 4 targets
+        shell: bash
+        run: moon build --target all --release
+
+  formal-verification:
+    name: Formal Verification (moon prove + Z3)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Install Z3 SMT solver
+        run: |
+          sudo apt-get update && sudo apt-get install -y z3
+          z3 --version
+
+      - name: Prove verified optimizer, ZoneMap, CSR & SWAR invariants
+        run: moon prove --deny-warn verified
+
+  conformance-and-wasmgc:
+    name: SQLite Differential Conformance & WasmGC Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 (WasmGC + js-string builtins)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3 (stdlib sqlite3 oracle)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Build web_api (wasm-gc --release) & optimize with moon-wasm-opt
+        run: |
+          moon build web_api --target wasm-gc --release
+          WASM_RAW="_build/wasm-gc/release/build/web_api/web_api.wasm"
+          test -s "$WASM_RAW"
+          WASM_OPT_BIN=""
+          if command -v moon-wasm-opt >/dev/null 2>&1; then
+            WASM_OPT_BIN="$(command -v moon-wasm-opt)"
+          elif [ -x "$HOME/.moon/bin/moon-wasm-opt" ]; then
+            WASM_OPT_BIN="$HOME/.moon/bin/moon-wasm-opt"
+          fi
+          mkdir -p web
+          if [ -n "$WASM_OPT_BIN" ]; then
+            echo "Optimizing WasmGC binary with $WASM_OPT_BIN..."
+            "$WASM_OPT_BIN" \
+              --enable-gc --enable-reference-types --enable-multivalue \
+              --enable-bulk-memory --enable-sign-ext \
+              --enable-nontrapping-float-to-int --enable-mutable-globals \
+              -Oz --strip-debug --strip-producers \
+              "$WASM_RAW" -o web/sqlopt_engine.wasm
+          else
+            echo "moon-wasm-opt not available; copying release web_api.wasm."
+            cp "$WASM_RAW" web/sqlopt_engine.wasm
+          fi
+          ls -lh "$WASM_RAW" web/sqlopt_engine.wasm
+
+      - name: Smoke-test web/sqlopt_engine.wasm in Node 22
+        run: |
+          node --version
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const assert = require("node:assert/strict");
+
+          (async () => {
+            const wasmBytes = fs.readFileSync("web/sqlopt_engine.wasm");
+            assert(wasmBytes.byteLength > 0, "web/sqlopt_engine.wasm is empty");
+
+            const imports = {
+              _: new Proxy({}, { get: (_, k) => (typeof k === "string" ? k : "") }),
+              spectest: { print_char: () => {} },
+            };
+            const mod = await WebAssembly.compile(wasmBytes, {
+              builtins: ["js-string"],
+              importedStringConstants: "_",
+            });
+            const instance = await WebAssembly.instantiate(mod, imports);
+            const ex = instance.exports;
+
+            for (const fn of [
+              "get_presets_json",
+              "reset_tpch_json",
+              "get_catalog_stats_json",
+              "exec_script_json",
+              "inspect_query_json",
+            ]) {
+              assert.equal(typeof ex[fn], "function", `Missing WasmGC export: ${fn}`);
+            }
+
+            const presetsRaw = ex.get_presets_json();
+            assert.equal(typeof presetsRaw, "string");
+            const presets = JSON.parse(presetsRaw);
+            assert(Array.isArray(presets) && presets.length >= 12);
+
+            const reset = JSON.parse(ex.reset_tpch_json(1));
+            assert.equal(reset.ok, true);
+
+            const catalog = JSON.parse(ex.get_catalog_stats_json());
+            assert.equal(catalog.ok, true);
+            assert(Array.isArray(catalog.tables) && catalog.tables.length >= 7);
+
+            const ddl = JSON.parse(
+              ex.exec_script_json(
+                "CREATE TABLE ci_smoke (id INT NOT NULL, tag TEXT); INSERT INTO ci_smoke VALUES (1, 'ok'); ANALYZE;"
+              )
+            );
+            assert.equal(ddl.ok, true);
+
+            const report = JSON.parse(ex.inspect_query_json(presets[0].sql));
+            assert.equal(report.ok, true);
+            assert(Array.isArray(report.levels) && report.levels.length >= 8);
+            for (const lv of report.levels) {
+              assert.equal(lv.exact_match, true, `Result mismatch at optimizer tier ${lv.name}`);
+            }
+
+            console.log(
+              `WasmGC Node 22 smoke test PASSED: ${(wasmBytes.byteLength / 1024).toFixed(1)} KiB, ` +
+                `${presets.length} presets, ${report.levels.length} tiers verified.`
+            );
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
+
+      - name: Build native release CLI & run SQLite differential conformance suite
+        run: |
+          moon build cmd/main --target native --release
+          python3 --version
+          python3 -c "import sqlite3; print('SQLite version:', sqlite3.sqlite_version)"
+          python3 scripts/sqlite_conformance.py

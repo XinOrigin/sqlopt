@@ -1,0 +1,41 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/exec"
+
+import {
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/types",
+}
+
+// Values
+pub fn eval_binary_values(@sql.BinOp, @types.Value, @types.Value) -> @types.Value raise @types.SqlOptError
+
+pub fn eval_pexpr(@plan.PExpr, Array[@types.Value], Map[@plan.ColId, @types.Value], @types.Catalog, @types.ExecStats) -> @types.Value raise @types.SqlOptError
+
+pub fn eval_predicate(@plan.PExpr, Array[@types.Value], Map[@plan.ColId, @types.Value], @types.Catalog, @types.ExecStats) -> Bool raise @types.SqlOptError
+
+pub fn exec_plan_rows(@plan.PhysicalPlan, Map[@plan.ColId, @types.Value], @types.Catalog, @types.ExecStats) -> Array[Array[@types.Value]] raise @types.SqlOptError
+
+pub fn execute_columnar_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
+
+pub fn execute_holistic_physical(@plan.PhysicalPlan, @plan.HolisticProgram?, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
+
+pub fn execute_latemat_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
+
+pub fn execute_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
+
+pub fn match_like(String, String) -> Bool
+
+pub fn plan_uses_columnar(@plan.PhysicalPlan) -> Bool
+
+pub fn tribool_to_value(@types.TriBool) -> @types.Value
+
+pub fn value_to_tribool(@types.Value) -> @types.TriBool
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

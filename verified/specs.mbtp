@@ -1,0 +1,137 @@
+///|
+/// Logic-side predicates and specifications for `XinOrigin/sqlopt/verified`.
+/// Follows MoonBit's `.mbtp` / `.mbt` verification separation style.
+
+///|
+predicate in_bounds(xs : FixedArray[Int32], i : Int32) {
+  (0 <= i) && (i < xs.length())
+}
+
+///|
+predicate sorted_slice(xs : FixedArray[Int32], lo : Int32, hi : Int32) {
+  ∀ i : Int32, ∀ j : Int32,
+    (lo <= i) && (i <= j) && (j < hi) → xs[i] <= xs[j]
+}
+
+///|
+predicate lower_bound_post(
+  xs : FixedArray[Int32],
+  lo : Int32,
+  hi : Int32,
+  bound : Int32,
+  idx : Int32,
+) {
+  (lo <= idx) &&
+  (idx <= hi) &&
+  (0 <= idx) &&
+  (in_bounds(xs, idx) || idx == xs.length()) &&
+  (∀ k : Int32, (lo <= k) && (k < idx) → xs[k] < bound) &&
+  (∀ k : Int32, (idx <= k) && (k < hi) → xs[k] >= bound)
+}
+
+///|
+predicate upper_bound_post(
+  xs : FixedArray[Int32],
+  lo : Int32,
+  hi : Int32,
+  bound : Int32,
+  idx : Int32,
+) {
+  (lo <= idx) &&
+  (idx <= hi) &&
+  (0 <= idx) &&
+  (in_bounds(xs, idx) || idx == xs.length()) &&
+  (∀ k : Int32, (lo <= k) && (k < idx) → xs[k] <= bound) &&
+  (∀ k : Int32, (idx <= k) && (k < hi) → xs[k] > bound)
+}
+
+///|
+/// Comparison opcode encoding: 0=Eq, 1=Ne, 2=Lt, 3=Le, 4=Gt, 5=Ge.
+predicate zonemap_op_holds(op : Int32, x : Int32, rhs : Int32) {
+  ((op == 0) && (x == rhs)) ||
+  ((op == 1) && (x != rhs)) ||
+  ((op == 2) && (x < rhs)) ||
+  ((op == 3) && (x <= rhs)) ||
+  ((op == 4) && (x > rhs)) ||
+  ((op == 5) && (x >= rhs))
+}
+
+///|
+predicate zonemap_classify_ok(
+  op : Int32,
+  blk_min : Int32,
+  blk_max : Int32,
+  rhs : Int32,
+  cls : Int32,
+) {
+  ((cls == -1) || (cls == 0) || (cls == 1)) &&
+  ((cls != -1) || (∀ x : Int32, (blk_min <= x) && (x <= blk_max) → !zonemap_op_holds(op, x, rhs))) &&
+  ((cls != 1) || (∀ x : Int32, (blk_min <= x) && (x <= blk_max) → zonemap_op_holds(op, x, rhs)))
+}
+
+///|
+/// Abstract 6-state `NullAbs` encoding:
+///   0=AlwaysNull, 1=AlwaysTrue, 2=AlwaysFalse, 3=AlwaysUnknown, 4=NeverTrue, 5=MayVary
+/// Concrete ANSI 3VL encoding:
+///   0=False, 1=True, 2=Unknown
+predicate null_abs_matches(abs_code : Int32, tri : Int32) {
+  ((abs_code == 0) && (tri == 2)) ||
+  ((abs_code == 1) && (tri == 1)) ||
+  ((abs_code == 2) && (tri == 0)) ||
+  ((abs_code == 3) && (tri == 2)) ||
+  ((abs_code == 4) && ((tri == 0) || (tri == 2))) ||
+  (abs_code == 5)
+}
+
+///|
+/// Order-isomorphic rank witness for strictly sorted `StrCol.dict_vals[0..dlen)`
+/// with binary-searched lower bound `lo` (`dict_vals[0..lo) < lit <= dict_vals[lo..dlen)`).
+predicate dict_rank_order_ok(
+  did : Int32,
+  lo : Int32,
+  dlen : Int32,
+  v_did : Int32,
+  v_prev : Int32,
+  v_lo : Int32,
+  lit : Int32,
+) {
+  (!(0 < lo) || (v_prev < lit)) &&
+  (!(lo < dlen) || (lit <= v_lo)) &&
+  (!(did < lo) || (v_did <= v_prev)) &&
+  (!(did == lo) || (v_did == v_lo)) &&
+  (!(did > lo) || (v_lo < v_did))
+}
+
+///|
+predicate topk_lo_is(ng : Int32, offset : Int32, s_lo : Int32) {
+  ((offset < 0) && (s_lo == 0)) ||
+  ((offset > ng) && (s_lo == ng)) ||
+  ((0 <= offset) && (offset <= ng) && (s_lo == offset))
+}
+
+///|
+predicate topk_hi_is(
+  ng : Int32,
+  s_lo : Int32,
+  limit : Int32,
+  s_hi : Int32,
+) {
+  ((limit < 0) && (s_hi == s_lo)) ||
+  ((0 <= limit) && (limit < ng - s_lo) && (s_hi == s_lo + limit)) ||
+  ((0 <= limit) && (limit >= ng - s_lo) && (s_hi == ng))
+}
+
+///|
+predicate topk_slice_valid(
+  ng : Int32,
+  s_lo : Int32,
+  s_hi : Int32,
+  out_len : Int32,
+) {
+  (0 <= s_lo) &&
+  (s_lo <= s_hi) &&
+  (s_hi <= ng) &&
+  (out_len == s_hi - s_lo) &&
+  (0 <= out_len) &&
+  (0 <= ng - out_len)
+}

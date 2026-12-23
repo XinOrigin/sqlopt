@@ -1,0 +1,981 @@
+///|
+/// SQL Binder: resolves AST identifiers, scopes, subqueries, aggregates, and types
+/// into `BoundQuery` (`LogicalPlan` with globally unique `ColId`s).
+
+///|
+priv struct BindCtx {
+  catalog : @types.Catalog
+  mut next_col_id : Int32
+  mut next_rel_id : Int32
+  col_names : Map[ColId, String]
+  col_to_rel : Map[ColId, Int32]
+}
+
+///|
+fn BindCtx::alloc_col(
+  self : BindCtx,
+  rel_id : Int32,
+  display_name : String,
+) -> ColId {
+  let cid : ColId = { id: self.next_col_id, }
+  self.next_col_id += 1
+  self.col_names[cid] = display_name
+  if rel_id >= 0 {
+    self.col_to_rel[cid] = rel_id
+  }
+  cid
+}
+
+///|
+fn BindCtx::alloc_rel(self : BindCtx) -> Int32 {
+  let rid = self.next_rel_id
+  self.next_rel_id += 1
+  rid
+}
+
+///|
+priv struct Scope {
+  cols : Array[ColMeta]
+  outer : Scope?
+  aliases : Map[String, BExpr]
+}
+
+///|
+fn Scope::resolve_col(
+  self : Scope,
+  table : String?,
+  name : String,
+  in_outer : Bool,
+) -> (ColMeta, Bool) raise @types.SqlOptError {
+  let target_col = name.to_lower()
+  let matches : Array[ColMeta] = []
+  match table {
+    Some(tbl) => {
+      let target_tbl = tbl.to_lower()
+      for c in self.cols {
+        if c.table_alias == target_tbl && c.name == target_col {
+          matches.push(c)
+        }
+      }
+    }
+    None =>
+      for c in self.cols {
+        if c.name == target_col {
+          matches.push(c)
+        }
+      }
+  }
+  if matches.length() == 1 {
+    return (matches[0], in_outer)
+  }
+  if matches.length() > 1 {
+    raise @types.BindError("Ambiguous column reference: " + name)
+  }
+  // Check SELECT-alias map if unqualified in current scope
+  match (table, in_outer) {
+    (None, false) =>
+      match self.aliases.get(target_col) {
+        Some(Col(cid)) =>
+          for c in self.cols {
+            if c.col_id == cid {
+              return (c, false)
+            }
+          }
+        _ => ()
+      }
+    _ => ()
+  }
+  match self.outer {
+    Some(parent) => parent.resolve_col(table, name, true)
+    None => {
+      let prefix = match table {
+        Some(t) => t + "."
+        None => ""
+      }
+      raise @types.BindError("Unknown column: " + prefix + name)
+    }
+  }
+}
+
+///|
+fn infer_expr_type(
+  expr : BExpr,
+  col_types : Map[ColId, @types.DataType],
+) -> @types.DataType {
+  match expr {
+    Lit(v) => v.data_type()
+    Col(cid) | OuterCol(cid) =>
+      match col_types.get(cid) {
+        Some(t) => t
+        None => TNull
+      }
+    Unary(op=Neg, e) => infer_expr_type(e, col_types)
+    Unary(op=Not | IsNull | IsNotNull, _) => TBool
+    Binary(op=Eq | Ne | Lt | Le | Gt | Ge | Like | And | Or, _, _) => TBool
+    Binary(op=Add | Sub | Mul | Div | Mod, l, r) => {
+      let lt = infer_expr_type(l, col_types)
+      let rt = infer_expr_type(r, col_types)
+      if lt == TFloat || rt == TFloat {
+        TFloat
+      } else {
+        TInt
+      }
+    }
+    InList(..) | ExistsSubq(..) | InSubq(..) => TBool
+    CaseWhen(branches~, else_expr~) => {
+      for b in branches {
+        let bt = infer_expr_type(b.1, col_types)
+        if bt != TNull {
+          return bt
+        }
+      }
+      match else_expr {
+        Some(el) => infer_expr_type(el, col_types)
+        None => TNull
+      }
+    }
+    Coalesce(args) => {
+      for a in args {
+        let at = infer_expr_type(a, col_types)
+        if at != TNull {
+          return at
+        }
+      }
+      TNull
+    }
+  }
+}
+
+///|
+fn register_schema_types(
+  cols : Array[ColMeta],
+  col_types : Map[ColId, @types.DataType],
+) -> Unit {
+  for c in cols {
+    col_types[c.col_id] = c.col_type
+  }
+}
+
+///|
+fn BindCtx::bind_table_ref(
+  self : BindCtx,
+  tref : @sql.TableRef,
+  outer_scope : Scope?,
+  col_types : Map[ColId, @types.DataType],
+) -> LogicalPlan raise @types.SqlOptError {
+  match tref {
+    BaseTable(name~, tbl_alias~) => {
+      let tbl = match self.catalog.get_table(name) {
+        Some(t) => t
+        None => raise @types.BindError("Unknown table: " + name)
+      }
+      let rel_id = self.alloc_rel()
+      let eff_alias = match tbl_alias {
+        Some(a) => a.to_lower()
+        None => tbl.name
+      }
+      let out_cols : Array[ColMeta] = []
+      for c in tbl.columns {
+        let cname = c.name.to_lower()
+        let cid = self.alloc_col(rel_id, eff_alias + "." + cname)
+        let meta : ColMeta = {
+          col_id: cid,
+          rel_id,
+          table_alias: eff_alias,
+          base_table: tbl.name,
+          base_col: cname,
+          name: cname,
+          col_type: c.col_type,
+          nullable: c.nullable,
+        }
+        col_types[cid] = c.col_type
+        out_cols.push(meta)
+      }
+      LScan(
+        rel_id~,
+        table_name=tbl.name,
+        table_alias=eff_alias,
+        pushed_preds=[],
+        out_cols~,
+      )
+    }
+    SubqueryTable(query~, tbl_alias~) => {
+      let sub_bound = self.bind_select_internal(query, outer_scope, col_types)
+      let rel_id = self.alloc_rel()
+      let eff_alias = tbl_alias.to_lower()
+      let sub_schema = sub_bound.0.schema()
+      let exprs : Array[(ColId, BExpr)] = []
+      let out_cols : Array[ColMeta] = []
+      for i in 0..<sub_schema.length() {
+        let sc = sub_schema[i]
+        let out_name = sub_bound.1[i].to_lower()
+        let new_cid = self.alloc_col(rel_id, eff_alias + "." + out_name)
+        col_types[new_cid] = sc.col_type
+        exprs.push((new_cid, Col(sc.col_id)))
+        out_cols.push({
+          col_id: new_cid,
+          rel_id,
+          table_alias: eff_alias,
+          base_table: "",
+          base_col: "",
+          name: out_name,
+          col_type: sc.col_type,
+          nullable: sc.nullable,
+        })
+      }
+      LProject(input=sub_bound.0, exprs~, out_cols~)
+    }
+    JoinTable(left~, kind~, right~, on_cond~) => {
+      let lplan = self.bind_table_ref(left, outer_scope, col_types)
+      let rplan = self.bind_table_ref(right, outer_scope, col_types)
+      let combined_cols : Array[ColMeta] = []
+      for c in lplan.schema() {
+        combined_cols.push(c)
+      }
+      for c in rplan.schema() {
+        let adjusted : ColMeta = if kind == Left {
+          { ..c, nullable: true, }
+        } else {
+          c
+        }
+        combined_cols.push(adjusted)
+      }
+      let join_scope : Scope = {
+        cols: combined_cols,
+        outer: outer_scope,
+        aliases: {},
+      }
+      let bound_cond : BExpr? = match on_cond {
+        Some(e) => Some(self.bind_expr(e, join_scope, col_types))
+        None => None
+      }
+      let out_cols : Array[ColMeta] = if kind == Semi || kind == Anti {
+        lplan.schema().copy()
+      } else {
+        combined_cols
+      }
+      LJoin(left=lplan, right=rplan, kind~, cond=bound_cond, out_cols~)
+    }
+  }
+}
+
+///|
+fn BindCtx::bind_expr(
+  self : BindCtx,
+  expr : @sql.Expr,
+  scope : Scope,
+  col_types : Map[ColId, @types.DataType],
+) -> BExpr raise @types.SqlOptError {
+  match expr {
+    Lit(v) => Lit(v)
+    ColRef(table=None, name~) => {
+      let lname = name.to_lower()
+      match scope.aliases.get(lname) {
+        Some(aliased_expr) => aliased_expr
+        None => {
+          let (meta, is_outer) = scope.resolve_col(None, lname, false)
+          if is_outer {
+            OuterCol(meta.col_id)
+          } else {
+            Col(meta.col_id)
+          }
+        }
+      }
+    }
+    ColRef(table=Some(t), name~) => {
+      let (meta, is_outer) = scope.resolve_col(Some(t), name, false)
+      if is_outer {
+        OuterCol(meta.col_id)
+      } else {
+        Col(meta.col_id)
+      }
+    }
+    Unary(op~, e) => Unary(op~, self.bind_expr(e, scope, col_types))
+    Binary(op~, l, r) =>
+      Binary(
+        op~,
+        self.bind_expr(l, scope, col_types),
+        self.bind_expr(r, scope, col_types),
+      )
+    Between(expr=e, negated~, low~, high~) => {
+      let be = self.bind_expr(e, scope, col_types)
+      let blow = self.bind_expr(low, scope, col_types)
+      let bhigh = self.bind_expr(high, scope, col_types)
+      let range = BExpr::Binary(
+        op=And,
+        Binary(op=Ge, be, blow),
+        Binary(op=Le, be, bhigh),
+      )
+      if negated {
+        Unary(op=Not, range)
+      } else {
+        range
+      }
+    }
+    InList(expr=e, negated~, list~) => {
+      let be = self.bind_expr(e, scope, col_types)
+      let blist : Array[BExpr] = []
+      for item in list {
+        blist.push(self.bind_expr(item, scope, col_types))
+      }
+      InList(expr=be, negated~, list=blist)
+    }
+    InSubquery(expr=e, negated~, query~) => {
+      let be = self.bind_expr(e, scope, col_types)
+      let (sub_plan, _) = self.bind_select_internal(
+        query,
+        Some(scope),
+        col_types,
+      )
+      if sub_plan.schema().length() != 1 {
+        raise @types.BindError("IN subquery must project exactly 1 column")
+      }
+      InSubq(expr=be, negated~, subquery=sub_plan)
+    }
+    Exists(negated~, query~) => {
+      let (sub_plan, _) = self.bind_select_internal(
+        query,
+        Some(scope),
+        col_types,
+      )
+      ExistsSubq(negated~, subquery=sub_plan)
+    }
+    Agg(..) =>
+      raise @types.BindError(
+        "Aggregate function is not allowed in WHERE or JOIN ON clause",
+      )
+    CaseWhen(branches~, else_expr~) => {
+      let bbs : Array[(BExpr, BExpr)] = []
+      for b in branches {
+        bbs.push(
+          (
+            self.bind_expr(b.0, scope, col_types),
+            self.bind_expr(b.1, scope, col_types),
+          ),
+        )
+      }
+      let bel = match else_expr {
+        Some(el) => Some(self.bind_expr(el, scope, col_types))
+        None => None
+      }
+      CaseWhen(branches=bbs, else_expr=bel)
+    }
+    Coalesce(args) => {
+      let bargs : Array[BExpr] = []
+      for a in args {
+        bargs.push(self.bind_expr(a, scope, col_types))
+      }
+      Coalesce(bargs)
+    }
+  }
+}
+
+///|
+fn expr_contains_agg(expr : @sql.Expr) -> Bool {
+  match expr {
+    Agg(..) => true
+    Lit(_) | ColRef(..) => false
+    Unary(op=_, e) => expr_contains_agg(e)
+    Binary(op=_, l, r) => expr_contains_agg(l) || expr_contains_agg(r)
+    Between(expr=e, low~, high~, ..) =>
+      expr_contains_agg(e) || expr_contains_agg(low) || expr_contains_agg(high)
+    InList(expr=e, list~, ..) => {
+      if expr_contains_agg(e) {
+        return true
+      }
+      for item in list {
+        if expr_contains_agg(item) {
+          return true
+        }
+      }
+      false
+    }
+    InSubquery(expr=e, ..) => expr_contains_agg(e)
+    Exists(..) => false
+    CaseWhen(branches~, else_expr~) => {
+      for b in branches {
+        if expr_contains_agg(b.0) || expr_contains_agg(b.1) {
+          return true
+        }
+      }
+      match else_expr {
+        Some(el) => expr_contains_agg(el)
+        None => false
+      }
+    }
+    Coalesce(args) => {
+      for a in args {
+        if expr_contains_agg(a) {
+          return true
+        }
+      }
+      false
+    }
+  }
+}
+
+///|
+/// Bind an expression in post-aggregation context (`SELECT`, `HAVING`, `ORDER BY`),
+/// lifting `Agg(...)` nodes into `aggs` and matching `GROUP BY` expressions.
+fn BindCtx::bind_agg_expr(
+  self : BindCtx,
+  expr : @sql.Expr,
+  pre_scope : Scope,
+  group_entries : Array[(ColId, BExpr, @sql.Expr)],
+  aggs : Array[AggSpec],
+  agg_out_cols : Array[ColMeta],
+  select_aliases : Map[String, BExpr],
+  col_types : Map[ColId, @types.DataType],
+) -> BExpr raise @types.SqlOptError {
+  // First check if `expr` is an unqualified alias from SELECT (e.g. in HAVING/ORDER BY)
+  match expr {
+    ColRef(table=None, name~) =>
+      match select_aliases.get(name.to_lower()) {
+        Some(bound_alias) => return bound_alias
+        None => ()
+      }
+    _ => ()
+  }
+  // Check if `expr` is an `Agg(...)` node
+  match expr {
+    Agg(func~, distinct~, arg~) => {
+      let barg : BExpr? = match arg {
+        Some(a) => Some(self.bind_expr(a, pre_scope, col_types))
+        None => None
+      }
+      // Deduplicate identical AggSpecs
+      for existing in aggs {
+        if existing.func == func && existing.distinct == distinct {
+          let same_arg = match (existing.arg, barg) {
+            (None, None) => true
+            (Some(ea), Some(ba)) => bexpr_eq(ea, ba)
+            _ => false
+          }
+          if same_arg {
+            return Col(existing.out_col)
+          }
+        }
+      }
+      let out_type : @types.DataType = match (func, barg) {
+        (CountStar | Count, _) => TInt
+        (Avg, _) => TFloat
+        (Sum | Min | Max, Some(ba)) => infer_expr_type(ba, col_types)
+        _ => TFloat
+      }
+      let label = expr.format()
+      let out_cid = self.alloc_col(-1, label)
+      col_types[out_cid] = out_type
+      aggs.push({ out_col: out_cid, func, distinct, arg: barg, out_type, })
+      agg_out_cols.push({
+        col_id: out_cid,
+        rel_id: -1,
+        table_alias: "",
+        base_table: "",
+        base_col: "",
+        name: label,
+        col_type: out_type,
+        nullable: func != CountStar && func != Count,
+      })
+      return Col(out_cid)
+    }
+    _ => ()
+  }
+  // If `expr` contains no nested `Agg`, try resolving a SELECT alias or pre_scope group key!
+  if !expr_contains_agg(expr) {
+    match expr {
+      ColRef(table=None, name~) => {
+        let lower = name.to_lower()
+        let in_pre = pre_scope.cols.any(fn(c) { c.name.to_lower() == lower })
+        if !in_pre {
+          match select_aliases.get(lower) {
+            Some(aliased) => return aliased
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let bound_opt : BExpr? = Some(self.bind_expr(expr, pre_scope, col_types)) catch {
+      _ => None
+    }
+    match bound_opt {
+      Some(bound_pre) => {
+        for g in group_entries {
+          if bexpr_eq(g.1, bound_pre) {
+            return Col(g.0)
+          }
+        }
+        // Literal/outer-only expressions are valid in post-agg without being in GROUP BY
+        let ref_cols : Map[ColId, Bool] = Map([])
+        collect_col_ids(bound_pre, ref_cols)
+        if ref_cols.is_empty() {
+          return bound_pre
+        }
+      }
+      None => ()
+    }
+  }
+  // Otherwise recursively rewrite compound expressions (e.g. `SUM(x) / COUNT(*)`, `g + 1`)
+  match expr {
+    Lit(v) => Lit(v)
+    Unary(op~, e) =>
+      Unary(
+        op~,
+        self.bind_agg_expr(
+          e, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+        ),
+      )
+    Binary(op~, l, r) =>
+      Binary(
+        op~,
+        self.bind_agg_expr(
+          l, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+        ),
+        self.bind_agg_expr(
+          r, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+        ),
+      )
+    Between(expr=e, negated~, low~, high~) => {
+      let be = self.bind_agg_expr(
+        e, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+      )
+      let blow = self.bind_agg_expr(
+        low, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+      )
+      let bhigh = self.bind_agg_expr(
+        high, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+      )
+      let range = BExpr::Binary(
+        op=And,
+        Binary(op=Ge, be, blow),
+        Binary(op=Le, be, bhigh),
+      )
+      if negated {
+        Unary(op=Not, range)
+      } else {
+        range
+      }
+    }
+    InList(expr=e, negated~, list~) => {
+      let be = self.bind_agg_expr(
+        e, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+      )
+      let blist : Array[BExpr] = []
+      for item in list {
+        blist.push(
+          self.bind_agg_expr(
+            item, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+          ),
+        )
+      }
+      InList(expr=be, negated~, list=blist)
+    }
+    CaseWhen(branches~, else_expr~) => {
+      let bbs : Array[(BExpr, BExpr)] = []
+      for b in branches {
+        bbs.push(
+          (
+            self.bind_agg_expr(
+              b.0,
+              pre_scope,
+              group_entries,
+              aggs,
+              agg_out_cols,
+              select_aliases,
+              col_types,
+            ),
+            self.bind_agg_expr(
+              b.1,
+              pre_scope,
+              group_entries,
+              aggs,
+              agg_out_cols,
+              select_aliases,
+              col_types,
+            ),
+          ),
+        )
+      }
+      let bel = match else_expr {
+        Some(el) =>
+          Some(
+            self.bind_agg_expr(
+              el, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+            ),
+          )
+        None => None
+      }
+      CaseWhen(branches=bbs, else_expr=bel)
+    }
+    Coalesce(args) => {
+      let bargs : Array[BExpr] = []
+      for a in args {
+        bargs.push(
+          self.bind_agg_expr(
+            a, pre_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+          ),
+        )
+      }
+      Coalesce(bargs)
+    }
+    ColRef(table=None, name~) =>
+      match select_aliases.get(name.to_lower()) {
+        Some(aliased) => aliased
+        None =>
+          raise @types.BindError(
+            "Column '" +
+            expr.format() +
+            "' must appear in GROUP BY or inside an aggregate function",
+          )
+      }
+    ColRef(..) =>
+      raise @types.BindError(
+        "Column '" +
+        expr.format() +
+        "' must appear in GROUP BY or inside an aggregate function",
+      )
+    InSubquery(..) | Exists(..) | Agg(..) =>
+      raise @types.BindError("Unsupported expression in post-aggregate clause")
+  }
+}
+
+///|
+fn BindCtx::bind_select_internal(
+  self : BindCtx,
+  sel : @sql.SelectStmt,
+  outer_scope : Scope?,
+  col_types : Map[ColId, @types.DataType],
+) -> (LogicalPlan, Array[String]) raise @types.SqlOptError {
+  // 1. Bind FROM clause (comma-separated tables become explicit Cross/Inner joins)
+  let mut plan : LogicalPlan = if sel.from.length() == 0 {
+    LSingleRow(out_cols=[])
+  } else {
+    let mut acc = self.bind_table_ref(sel.from[0], outer_scope, col_types)
+    for i in 1..<sel.from.length() {
+      let right = self.bind_table_ref(sel.from[i], outer_scope, col_types)
+      let out_cols : Array[ColMeta] = []
+      for c in acc.schema() {
+        out_cols.push(c)
+      }
+      for c in right.schema() {
+        out_cols.push(c)
+      }
+      acc = LJoin(left=acc, right~, kind=Cross, cond=None, out_cols~)
+    }
+    acc
+  }
+  register_schema_types(plan.schema(), col_types)
+  let base_scope : Scope = {
+    cols: plan.schema(),
+    outer: outer_scope,
+    aliases: {},
+  }
+
+  // 2. Bind WHERE clause
+  match sel.where_clause {
+    Some(w) => {
+      let bw = self.bind_expr(w, base_scope, col_types)
+      plan = LFilter(input=plan, pred=bw, out_cols=plan.schema().copy())
+    }
+    None => ()
+  }
+
+  // 3. Detect whether query is aggregated (`GROUP BY` or `Agg` in SELECT/HAVING/ORDER BY)
+  let mut is_agg = sel.group_by.length() > 0
+  if !is_agg {
+    for item in sel.projections {
+      match item {
+        ExprItem(expr~, ..) => if expr_contains_agg(expr) { is_agg = true }
+        _ => ()
+      }
+    }
+  }
+  if !is_agg {
+    match sel.having {
+      Some(h) => if expr_contains_agg(h) { is_agg = true }
+      None => ()
+    }
+  }
+  if !is_agg {
+    for ob in sel.order_by {
+      if expr_contains_agg(ob.expr) {
+        is_agg = true
+      }
+    }
+  }
+
+  let proj_exprs : Array[(ColId, BExpr)] = []
+  let proj_cols : Array[ColMeta] = []
+  let out_names : Array[String] = []
+
+  if is_agg {
+    let group_entries : Array[(ColId, BExpr, @sql.Expr)] = []
+    let group_keys : Array[(ColId, BExpr)] = []
+    let agg_out_cols : Array[ColMeta] = []
+    for ge in sel.group_by {
+      let bge = self.bind_expr(ge, base_scope, col_types)
+      let gtype = infer_expr_type(bge, col_types)
+      let gname = ge.format()
+      let gcid = self.alloc_col(-1, gname)
+      col_types[gcid] = gtype
+      group_entries.push((gcid, bge, ge))
+      group_keys.push((gcid, bge))
+      agg_out_cols.push({
+        col_id: gcid,
+        rel_id: -1,
+        table_alias: "",
+        base_table: "",
+        base_col: "",
+        name: gname,
+        col_type: gtype,
+        nullable: true,
+      })
+    }
+    let aggs : Array[AggSpec] = []
+    let select_aliases : Map[String, BExpr] = Map([])
+    let bound_proj_items : Array[(BExpr, String)] = []
+    for item in sel.projections {
+      match item {
+        Wildcard | TableWildcard(_) =>
+          raise @types.BindError(
+            "SELECT * is not allowed with GROUP BY / aggregates",
+          )
+        ExprItem(expr~, item_alias~) => {
+          let be = self.bind_agg_expr(
+            expr, base_scope, group_entries, aggs, agg_out_cols, select_aliases,
+            col_types,
+          )
+          let out_label = match item_alias {
+            Some(a) => {
+              select_aliases[a.to_lower()] = be
+              a
+            }
+            None =>
+              match expr {
+                ColRef(name~, ..) => name
+                _ => expr.format()
+              }
+          }
+          bound_proj_items.push((be, out_label))
+        }
+      }
+    }
+    let bound_having : BExpr? = match sel.having {
+      Some(h) =>
+        Some(
+          self.bind_agg_expr(
+            h, base_scope, group_entries, aggs, agg_out_cols, select_aliases, col_types,
+          ),
+        )
+      None => None
+    }
+    let bound_orders : Array[BoundSortItem] = []
+    for ob in sel.order_by {
+      let boe = self.bind_agg_expr(
+        ob.expr,
+        base_scope,
+        group_entries,
+        aggs,
+        agg_out_cols,
+        select_aliases,
+        col_types,
+      )
+      bound_orders.push({ expr: boe, asc: ob.asc, })
+    }
+    plan = LAggregate(
+      input=plan,
+      group_keys~,
+      aggs~,
+      out_cols=agg_out_cols.copy(),
+    )
+    match bound_having {
+      Some(bh) =>
+        plan = LFilter(input=plan, pred=bh, out_cols=plan.schema().copy())
+      None => ()
+    }
+    if bound_orders.length() > 0 {
+      plan = LSort(
+        input=plan,
+        items=bound_orders,
+        out_cols=plan.schema().copy(),
+      )
+    }
+    for pair in bound_proj_items {
+      let ptype = infer_expr_type(pair.0, col_types)
+      let pcid = self.alloc_col(-1, pair.1)
+      col_types[pcid] = ptype
+      proj_exprs.push((pcid, pair.0))
+      proj_cols.push({
+        col_id: pcid,
+        rel_id: -1,
+        table_alias: "",
+        base_table: "",
+        base_col: "",
+        name: pair.1.to_lower(),
+        col_type: ptype,
+        nullable: true,
+      })
+      out_names.push(pair.1)
+    }
+    plan = LProject(input=plan, exprs=proj_exprs, out_cols=proj_cols)
+  } else {
+    // Non-aggregated SELECT
+    match sel.having {
+      Some(h) => {
+        let bh = self.bind_expr(h, base_scope, col_types)
+        plan = LFilter(input=plan, pred=bh, out_cols=plan.schema().copy())
+      }
+      None => ()
+    }
+    let select_aliases : Map[String, BExpr] = Map([])
+    let raw_projs : Array[(BExpr, String, Int32)] = []
+    for item in sel.projections {
+      match item {
+        Wildcard =>
+          for c in plan.schema() {
+            raw_projs.push((Col(c.col_id), c.name, c.rel_id))
+          }
+        TableWildcard(tname) => {
+          let target = tname.to_lower()
+          let mut found = false
+          for c in plan.schema() {
+            if c.table_alias == target {
+              raw_projs.push((Col(c.col_id), c.name, c.rel_id))
+              found = true
+            }
+          }
+          if !found {
+            raise @types.BindError("Unknown table alias in wildcard: " + tname)
+          }
+        }
+        ExprItem(expr~, item_alias~) => {
+          let be = self.bind_expr(expr, base_scope, col_types)
+          let out_label = match item_alias {
+            Some(a) => {
+              select_aliases[a.to_lower()] = be
+              a
+            }
+            None =>
+              match expr {
+                ColRef(name~, ..) => name
+                _ => expr.format()
+              }
+          }
+          let rid = match be {
+            Col(cid) =>
+              match self.col_to_rel.get(cid) {
+                Some(r) => r
+                None => -1
+              }
+            _ => -1
+          }
+          raw_projs.push((be, out_label, rid))
+        }
+      }
+    }
+    if sel.order_by.length() > 0 {
+      let order_scope : Scope = { ..base_scope, aliases: select_aliases, }
+      let bound_orders : Array[BoundSortItem] = []
+      for ob in sel.order_by {
+        let boe = self.bind_expr(ob.expr, order_scope, col_types)
+        bound_orders.push({ expr: boe, asc: ob.asc, })
+      }
+      plan = LSort(
+        input=plan,
+        items=bound_orders,
+        out_cols=plan.schema().copy(),
+      )
+    }
+    for triple in raw_projs {
+      let (be, label, rid) = triple
+      let ptype = infer_expr_type(be, col_types)
+      // Preserve ColId when projecting a bare column without collision so downstream
+      // parent queries & optimizers can trace base column statistics!
+      let mut reuse_meta : ColMeta? = None
+      match be {
+        Col(cid) => {
+          let mut already_used = false
+          for existing in proj_cols {
+            if existing.col_id == cid {
+              already_used = true
+            }
+          }
+          if !already_used {
+            for c in plan.schema() {
+              if c.col_id == cid {
+                reuse_meta = Some({ ..c, name: label.to_lower(), })
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      match reuse_meta {
+        Some(m) => {
+          proj_exprs.push((m.col_id, Col(m.col_id)))
+          proj_cols.push(m)
+        }
+        None => {
+          let pcid = self.alloc_col(rid, label)
+          col_types[pcid] = ptype
+          proj_exprs.push((pcid, be))
+          proj_cols.push({
+            col_id: pcid,
+            rel_id: rid,
+            table_alias: "",
+            base_table: "",
+            base_col: "",
+            name: label.to_lower(),
+            col_type: ptype,
+            nullable: true,
+          })
+        }
+      }
+      out_names.push(label)
+    }
+    plan = LProject(input=plan, exprs=proj_exprs, out_cols=proj_cols)
+  }
+
+  if sel.distinct {
+    plan = LDistinct(input=plan, out_cols=plan.schema().copy())
+  }
+  let off = match sel.offset {
+    Some(o) => if o < 0 { 0 } else { o }
+    None => 0
+  }
+  if sel.limit is Some(_) || off > 0 {
+    plan = LLimit(
+      input=plan,
+      limit=sel.limit,
+      offset=off,
+      out_cols=plan.schema().copy(),
+    )
+  }
+  (plan, out_names)
+}
+
+///|
+/// Bind a parsed `SelectStmt` against `Catalog` into a `BoundQuery`.
+pub fn bind_select(
+  catalog : @types.Catalog,
+  sel : @sql.SelectStmt,
+) -> BoundQuery raise @types.SqlOptError {
+  let ctx : BindCtx = {
+    catalog,
+    next_col_id: 0,
+    next_rel_id: 0,
+    col_names: {},
+    col_to_rel: {},
+  }
+  let col_types : Map[ColId, @types.DataType] = Map([])
+  let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)
+  {
+    logical,
+    out_names,
+    has_order_by: sel.order_by.length() > 0,
+    col_names: ctx.col_names,
+    col_to_rel: ctx.col_to_rel,
+    next_col_id: ctx.next_col_id,
+    next_rel_id: ctx.next_rel_id,
+  }
+}

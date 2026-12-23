@@ -1,0 +1,307 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/plan"
+
+import {
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/types",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bexpr_eq(BExpr, BExpr) -> Bool
+
+pub fn bind_select(@types.Catalog, @sql.SelectStmt) -> BoundQuery raise @types.SqlOptError
+
+pub fn collect_col_ids(BExpr, Map[ColId, Bool]) -> Unit
+
+pub fn collect_outer_cols_in_expr(BExpr, Map[ColId, Bool]) -> Unit
+
+pub fn collect_outer_cols_in_plan(LogicalPlan, Map[ColId, Bool]) -> Unit
+
+pub fn combine_conjuncts(Array[BExpr]) -> BExpr
+
+pub fn compile_holistic_program(PhysicalPlan) -> HolisticProgram?
+
+pub fn compile_pexpr(BExpr, Array[ColMeta], (LogicalPlan) -> PhysicalPlan raise @types.SqlOptError) -> PExpr raise @types.SqlOptError
+
+pub fn compile_pexpr_with_map(BExpr, Map[ColId, Int32], (LogicalPlan) -> PhysicalPlan raise @types.SqlOptError) -> PExpr raise @types.SqlOptError
+
+pub fn contains_subquery(BExpr) -> Bool
+
+pub fn eval_binary_values(@sql.BinOp, @types.Value, @types.Value) -> @types.Value raise @types.SqlOptError
+
+pub fn expr_rel_set(BExpr, Map[ColId, Int32]) -> RelSet
+
+pub fn format_logical_plan(LogicalPlan, Map[ColId, String]) -> String
+
+pub fn format_physical_plan(PhysicalPlan) -> String
+
+pub fn match_like(String, String) -> Bool
+
+pub fn split_conjuncts(BExpr, Array[BExpr]) -> Unit
+
+pub fn tribool_to_value(@types.TriBool) -> @types.Value
+
+pub fn value_to_tribool(@types.Value) -> @types.TriBool
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct AggSpec {
+  out_col : ColId
+  func : @sql.AggFunc
+  distinct : Bool
+  arg : BExpr?
+  out_type : @types.DataType
+}
+
+#derive(@debug.Debug)
+pub(all) enum BExpr {
+  Lit(@types.Value)
+  Col(ColId)
+  OuterCol(ColId)
+  Unary(op~ : @sql.UnaryOp, BExpr)
+  Binary(op~ : @sql.BinOp, BExpr, BExpr)
+  InList(expr~ : BExpr, negated~ : Bool, list~ : Array[BExpr])
+  CaseWhen(branches~ : Array[(BExpr, BExpr)], else_expr~ : BExpr?)
+  Coalesce(Array[BExpr])
+  ExistsSubq(negated~ : Bool, subquery~ : LogicalPlan)
+  InSubq(expr~ : BExpr, negated~ : Bool, subquery~ : LogicalPlan)
+}
+pub fn BExpr::format(Self, Map[ColId, String]) -> String
+
+#derive(@debug.Debug)
+pub(all) struct BoundQuery {
+  logical : LogicalPlan
+  out_names : Array[String]
+  has_order_by : Bool
+  col_names : Map[ColId, String]
+  col_to_rel : Map[ColId, Int32]
+  next_col_id : Int32
+  next_rel_id : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) struct BoundSortItem {
+  expr : BExpr
+  asc : Bool
+}
+
+#derive(@debug.Debug)
+pub(all) struct ClusteredScanRange {
+  base_col : Int32
+  lo : (@types.Value, Bool)?
+  hi : (@types.Value, Bool)?
+}
+
+#derive(Compare, Eq, Hash, @debug.Debug)
+pub(all) struct ColId {
+  id : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ColMeta {
+  col_id : ColId
+  rel_id : Int32
+  table_alias : String
+  base_table : String
+  base_col : String
+  name : String
+  col_type : @types.DataType
+  nullable : Bool
+}
+
+#derive(@debug.Debug)
+pub(all) enum HAggIR {
+  HACountStarIR
+  HACountColIR(leaf_id~ : Int32, base_col~ : Int32, leaf_null~ : Bool)
+  HACountExprIR(expr~ : HNumIR)
+  HASumIR(expr~ : HNumIR)
+  HAAvgIR(expr~ : HNumIR)
+  HAMinIR(leaf_id~ : Int32, base_col~ : Int32, leaf_null~ : Bool)
+  HAMaxIR(leaf_id~ : Int32, base_col~ : Int32, leaf_null~ : Bool)
+}
+
+#derive(@debug.Debug)
+pub(all) enum HGroupIR {
+  HGScalarIR
+  HGOneIR(leaf_id~ : Int32, base_col~ : Int32, leaf_null~ : Bool, is_stream~ : Bool, max_groups~ : Int32)
+  HGTwoIR(leaf0~ : Int32, base0~ : Int32, lnull0~ : Bool, leaf1~ : Int32, base1~ : Int32, lnull1~ : Bool)
+}
+
+#derive(@debug.Debug)
+pub(all) enum HJoinNodeIR {
+  HJLeaf(leaf_id~ : Int32, est_rows~ : Double)
+  HJJoin(kind~ : @sql.JoinKind, is_merge_join~ : Bool, hj_build_left~ : Bool, left~ : HJoinNodeIR, right~ : HJoinNodeIR, l_key_leaf~ : Int32, l_key_base~ : Int32, r_key_leaf~ : Int32, r_key_base~ : Int32, l_est~ : Double, r_est~ : Double, l_leaf_cnt~ : Int32, r_leaf_cnt~ : Int32, l_asc_check~ : (Int32, Int32)?, r_asc_check~ : (Int32, Int32)?, l_leaves~ : FixedArray[Int32], r_leaves~ : FixedArray[Int32], l_live_leaves~ : FixedArray[Int32], r_live_leaves~ : FixedArray[Int32], r_can_filter_collapse~ : Bool, r_count_only_cols~ : Array[(Int32, Int32)])
+}
+
+#derive(@debug.Debug)
+pub(all) struct HLeafIR {
+  leaf_id : Int32
+  table_name : String
+  col_indices : FixedArray[Int32]
+  preds : Array[HPredIR]
+  scan_range : ClusteredScanRange?
+  nullable : Bool
+  has_fallback_pred : Bool
+}
+
+#derive(@debug.Debug)
+pub(all) enum HNumIR {
+  HNConst(val~ : Double, is_int~ : Bool)
+  HNCol(leaf_id~ : Int32, base_col~ : Int32, leaf_null~ : Bool)
+  HNCoalesce(inner~ : HNumIR, default_val~ : @types.Value)
+  HNSegEqCase(leaf_id~ : Int32, base_col~ : Int32, leaf_null~ : Bool, lit~ : @types.Value, then_val~ : Double, else_val~ : Double, is_int~ : Bool)
+  HNNeg(inner~ : HNumIR)
+  HNBin(op~ : @sql.BinOp, l~ : HNumIR, r~ : HNumIR)
+}
+
+#derive(@debug.Debug)
+pub(all) enum HPredIR {
+  PIntConst(base_col~ : Int32, slot~ : Int32, op~ : @sql.BinOp, rhs~ : Int32, orig~ : PExpr)
+  PFloatConst(base_col~ : Int32, slot~ : Int32, op~ : @sql.BinOp, rhs~ : Double, orig~ : PExpr)
+  PStrEq(base_col~ : Int32, slot~ : Int32, lit~ : String, orig~ : PExpr)
+  PStrNe(base_col~ : Int32, slot~ : Int32, lit~ : String, orig~ : PExpr)
+  PStrCmp(base_col~ : Int32, slot~ : Int32, op~ : @sql.BinOp, lit~ : String, orig~ : PExpr)
+  PIntColCmp(lbase~ : Int32, lslot~ : Int32, op~ : @sql.BinOp, rbase~ : Int32, rslot~ : Int32, orig~ : PExpr)
+  PColIsNull(base_col~ : Int32, slot~ : Int32)
+  PColIsNotNull(base_col~ : Int32, slot~ : Int32)
+  PAlwaysFalse
+  PFallback(expr~ : PExpr)
+}
+
+#derive(@debug.Debug)
+pub(all) enum HProjIR {
+  HPIdentity
+  HPSlots(slots~ : FixedArray[Int32])
+  HPGeneral(exprs~ : Array[PExpr])
+}
+
+#derive(@debug.Debug)
+pub(all) enum HSortIR {
+  HSNone
+  HSSingleSlot(slot~ : Int32, asc~ : Bool)
+  HSTwoSlots(s0~ : Int32, asc0~ : Bool, s1~ : Int32, asc1~ : Bool)
+  HSGeneral(items~ : Array[PSortItem])
+}
+
+#derive(@debug.Debug)
+pub(all) struct HolisticProgram {
+  prog_id : Int32
+  leaves : Array[HLeafIR]
+  join_root : HJoinNodeIR
+  group_ir : HGroupIR
+  aggs : Array[HAggIR]
+  agg_live_mask : UInt64
+  having : PExpr?
+  sort_ir : HSortIR
+  proj_ir : HProjIR
+  limit : Int32?
+  offset : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) enum LogicalPlan {
+  LSingleRow(out_cols~ : Array[ColMeta])
+  LScan(rel_id~ : Int32, table_name~ : String, table_alias~ : String, pushed_preds~ : Array[BExpr], out_cols~ : Array[ColMeta])
+  LFilter(input~ : LogicalPlan, pred~ : BExpr, out_cols~ : Array[ColMeta])
+  LProject(input~ : LogicalPlan, exprs~ : Array[(ColId, BExpr)], out_cols~ : Array[ColMeta])
+  LJoin(left~ : LogicalPlan, right~ : LogicalPlan, kind~ : @sql.JoinKind, cond~ : BExpr?, out_cols~ : Array[ColMeta])
+  LAggregate(input~ : LogicalPlan, group_keys~ : Array[(ColId, BExpr)], aggs~ : Array[AggSpec], out_cols~ : Array[ColMeta])
+  LSort(input~ : LogicalPlan, items~ : Array[BoundSortItem], out_cols~ : Array[ColMeta])
+  LDistinct(input~ : LogicalPlan, out_cols~ : Array[ColMeta])
+  LLimit(input~ : LogicalPlan, limit~ : Int32?, offset~ : Int32, out_cols~ : Array[ColMeta])
+}
+pub fn LogicalPlan::rel_set(Self) -> RelSet
+pub fn LogicalPlan::schema(Self) -> Array[ColMeta]
+
+#derive(Compare, Eq, Hash, @debug.Debug)
+pub(all) enum OptLevel {
+  O0_Baseline
+  O1_Rewrite
+  O2_Physical
+  O3_DPhypCBO
+  O4_Cascades
+  O5_Vectorized
+  O6_LateMat
+  O7_HolisticFusion
+}
+pub fn OptLevel::name(Self) -> String
+
+#derive(@debug.Debug)
+pub(all) struct PAggSpec {
+  func : @sql.AggFunc
+  distinct : Bool
+  arg : PExpr?
+}
+
+#derive(@debug.Debug)
+pub(all) enum PExpr {
+  PLit(@types.Value)
+  PSlot(Int32)
+  POuter(ColId)
+  PUnary(op~ : @sql.UnaryOp, PExpr)
+  PBinary(op~ : @sql.BinOp, PExpr, PExpr)
+  PInList(expr~ : PExpr, negated~ : Bool, list~ : Array[PExpr])
+  PCaseWhen(branches~ : Array[(PExpr, PExpr)], else_expr~ : PExpr?)
+  PCoalesce(Array[PExpr])
+  PExistsSubq(negated~ : Bool, outer_bindings~ : Array[(ColId, Int32)], subplan~ : PhysicalPlan)
+  PInSubq(expr~ : PExpr, negated~ : Bool, outer_bindings~ : Array[(ColId, Int32)], subplan~ : PhysicalPlan)
+}
+
+#derive(@debug.Debug)
+pub(all) struct PSortItem {
+  expr : PExpr
+  asc : Bool
+}
+
+#derive(@debug.Debug)
+pub(all) enum PhysicalPlan {
+  PSingleRow(cost~ : PlanCost)
+  PSeqScan(table_name~ : String, table_alias~ : String, col_indices~ : Array[Int32], pushed_preds~ : Array[PExpr], scan_range~ : ClusteredScanRange?, use_columnar~ : Bool, cost~ : PlanCost)
+  PFilter(input~ : PhysicalPlan, pred~ : PExpr, cost~ : PlanCost)
+  PProject(input~ : PhysicalPlan, exprs~ : Array[PExpr], cost~ : PlanCost)
+  PNestedLoopJoin(left~ : PhysicalPlan, right~ : PhysicalPlan, kind~ : @sql.JoinKind, left_arity~ : Int32, right_arity~ : Int32, cond~ : PExpr?, cost~ : PlanCost)
+  PHashJoin(left~ : PhysicalPlan, right~ : PhysicalPlan, kind~ : @sql.JoinKind, build_left~ : Bool, runtime_filter~ : Bool, left_keys~ : Array[PExpr], right_keys~ : Array[PExpr], left_arity~ : Int32, right_arity~ : Int32, residual~ : PExpr?, cost~ : PlanCost)
+  PMergeJoin(left~ : PhysicalPlan, right~ : PhysicalPlan, kind~ : @sql.JoinKind, left_keys~ : Array[Int32], right_keys~ : Array[Int32], key_asc~ : Array[Bool], left_arity~ : Int32, right_arity~ : Int32, residual~ : PExpr?, cost~ : PlanCost)
+  PHashAggregate(input~ : PhysicalPlan, group_exprs~ : Array[PExpr], aggs~ : Array[PAggSpec], cost~ : PlanCost)
+  PStreamAggregate(input~ : PhysicalPlan, group_slots~ : Array[Int32], aggs~ : Array[PAggSpec], max_groups~ : Int32?, cost~ : PlanCost)
+  PSort(input~ : PhysicalPlan, items~ : Array[PSortItem], cost~ : PlanCost)
+  PDistinct(input~ : PhysicalPlan, arity~ : Int32, cost~ : PlanCost)
+  PLimit(input~ : PhysicalPlan, limit~ : Int32?, offset~ : Int32, cost~ : PlanCost)
+  PVectorTier(tier~ : Int32, input~ : PhysicalPlan, cost~ : PlanCost, prog~ : HolisticProgram?)
+}
+pub fn PhysicalPlan::cost(Self) -> PlanCost
+
+#derive(@debug.Debug)
+pub(all) struct PlanCost {
+  est_rows : Double
+  total_cost : Double
+}
+pub fn PlanCost::zero() -> Self
+
+#derive(Compare, Eq, Hash, @debug.Debug)
+pub(all) struct RelSet {
+  bits : UInt64
+}
+pub fn RelSet::contains_rel(Self, Int32) -> Bool
+pub fn RelSet::count(Self) -> Int32
+pub fn RelSet::diff(Self, Self) -> Self
+pub fn RelSet::empty() -> Self
+pub fn RelSet::inter(Self, Self) -> Self
+pub fn RelSet::is_empty(Self) -> Bool
+pub fn RelSet::is_subset_of(Self, Self) -> Bool
+pub fn RelSet::overlaps(Self, Self) -> Bool
+pub fn RelSet::singleton(Int32) -> Self
+pub fn RelSet::union(Self, Self) -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct SortKey {
+  col_id : ColId
+  asc : Bool
+}
+
+// Type aliases
+
+// Traits
