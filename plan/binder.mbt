@@ -9,6 +9,7 @@ priv struct BindCtx {
   mut next_rel_id : Int32
   col_names : Map[ColId, String]
   col_to_rel : Map[ColId, Int32]
+  hidden_cols : Map[ColId, Bool]
 }
 
 ///|
@@ -36,6 +37,7 @@ fn BindCtx::alloc_rel(self : BindCtx) -> Int32 {
 ///|
 priv struct Scope {
   cols : Array[ColMeta]
+  qualified_cols : Array[ColMeta]
   outer : Scope?
   aliases : Map[String, BExpr]
 }
@@ -52,7 +54,7 @@ fn Scope::resolve_col(
   match table {
     Some(tbl) => {
       let target_tbl = tbl.to_lower()
-      for c in self.cols {
+      for c in self.qualified_cols {
         if c.table_alias == target_tbl && c.name == target_col {
           matches.push(c)
         }
@@ -225,7 +227,7 @@ fn BindCtx::bind_table_ref(
       }
       LProject(input=sub_bound.0, exprs~, out_cols~)
     }
-    JoinTable(left~, kind~, right~, on_cond~) => {
+    JoinTable(left~, kind~, right~, on_cond~, using_cols~) => {
       let lplan = self.bind_table_ref(left, outer_scope, col_types)
       let rplan = self.bind_table_ref(right, outer_scope, col_types)
       let combined_cols : Array[ColMeta] = []
@@ -240,14 +242,77 @@ fn BindCtx::bind_table_ref(
         }
         combined_cols.push(adjusted)
       }
+      let mut bound_cond : BExpr? = None
+      if using_cols.length() > 0 {
+        let l_schema = lplan.schema()
+        let r_schema = rplan.schema()
+        let seen_using : Map[String, Bool] = Map([])
+        for raw_name in using_cols {
+          let lname = raw_name.to_lower()
+          if seen_using.contains(lname) {
+            continue
+          }
+          seen_using[lname] = true
+          let mut lmatch : ColMeta? = None
+          for c in l_schema {
+            if lmatch is None &&
+              c.name == lname &&
+              !self.hidden_cols.contains(c.col_id) {
+              lmatch = Some(c)
+            }
+          }
+          let mut rmatch : ColMeta? = None
+          for c in r_schema {
+            if rmatch is None &&
+              c.name == lname &&
+              !self.hidden_cols.contains(c.col_id) {
+              rmatch = Some(c)
+            }
+          }
+          match (lmatch, rmatch) {
+            (Some(lc), Some(rc)) => {
+              self.hidden_cols[rc.col_id] = true
+              let eq = Binary(op=Eq, Col(lc.col_id), Col(rc.col_id))
+              bound_cond = match bound_cond {
+                Some(prev) => Some(Binary(op=And, prev, eq))
+                None => Some(eq)
+              }
+            }
+            _ =>
+              raise @types.BindError(
+                "cannot join using column " +
+                raw_name +
+                " - column not present in both tables",
+              )
+          }
+        }
+      }
+      let visible_combined : Array[ColMeta] = if self.hidden_cols.is_empty() {
+        combined_cols
+      } else {
+        let vc : Array[ColMeta] = []
+        for c in combined_cols {
+          if !self.hidden_cols.contains(c.col_id) {
+            vc.push(c)
+          }
+        }
+        vc
+      }
       let join_scope : Scope = {
-        cols: combined_cols,
+        cols: visible_combined,
+        qualified_cols: combined_cols,
         outer: outer_scope,
         aliases: {},
       }
-      let bound_cond : BExpr? = match on_cond {
-        Some(e) => Some(self.bind_expr(e, join_scope, col_types))
-        None => None
+      match on_cond {
+        Some(e) => {
+          let bc = self.bind_expr(e, join_scope, col_types)
+          bound_cond = match bound_cond {
+            Some(prev) => Some(Binary(op=And, prev, bc))
+            None => Some(bc)
+          }
+        }
+        None => ()
       }
       let out_cols : Array[ColMeta] = if kind == Semi || kind == Anti {
         lplan.schema().copy()
@@ -665,8 +730,20 @@ fn BindCtx::bind_select_internal(
     acc
   }
   register_schema_types(plan.schema(), col_types)
+  let visible_plan_cols : Array[ColMeta] = if self.hidden_cols.is_empty() {
+    plan.schema()
+  } else {
+    let vc : Array[ColMeta] = []
+    for c in plan.schema() {
+      if !self.hidden_cols.contains(c.col_id) {
+        vc.push(c)
+      }
+    }
+    vc
+  }
   let base_scope : Scope = {
-    cols: plan.schema(),
+    cols: visible_plan_cols,
+    qualified_cols: plan.schema(),
     outer: outer_scope,
     aliases: {},
   }
@@ -833,7 +910,9 @@ fn BindCtx::bind_select_internal(
       match item {
         Wildcard =>
           for c in plan.schema() {
-            raw_projs.push((Col(c.col_id), c.name, c.rel_id))
+            if !self.hidden_cols.contains(c.col_id) {
+              raw_projs.push((Col(c.col_id), c.name, c.rel_id))
+            }
           }
         TableWildcard(tname) => {
           let target = tname.to_lower()
@@ -966,6 +1045,7 @@ pub fn bind_select(
     next_rel_id: 0,
     col_names: {},
     col_to_rel: {},
+    hidden_cols: {},
   }
   let col_types : Map[ColId, @types.DataType] = Map([])
   let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)

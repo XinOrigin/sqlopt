@@ -84,6 +84,7 @@ pub(all) enum TableRef {
     kind~ : JoinKind,
     right~ : TableRef,
     on_cond~ : Expr?,
+    using_cols~ : Array[String],
   )
 }
 
