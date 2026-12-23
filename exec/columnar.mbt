@@ -356,6 +356,7 @@ fn compile_slot_lit_pred(
 }
 
 ///|
+#inline
 fn eval_int_cmp(op : @sql.BinOp, a : Int32, b : Int32) -> Bool {
   match op {
     Eq => a == b
@@ -369,6 +370,7 @@ fn eval_int_cmp(op : @sql.BinOp, a : Int32, b : Int32) -> Bool {
 }
 
 ///|
+#inline
 fn eval_float_cmp(op : @sql.BinOp, a : Double, b : Double) -> Bool {
   match op {
     Eq => a == b

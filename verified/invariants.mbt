@@ -308,6 +308,7 @@ pub fn zonemap_int_classify(
 
 ///|
 /// 11. Direct-Address Perfect-Hash Key Offset Bounds (`key - min_key`, safe across full `Int32` incl. `INT32_MIN`).
+#inline
 pub fn direct_hash_offset_safe(
   key : Int32,
   min_key : Int32,
@@ -323,6 +324,7 @@ pub fn direct_hash_offset_safe(
 
 ///|
 /// 12. Clustered CSR Run-Offset Slice Bounds & Conservation (`off_hi - off_lo`).
+#inline
 pub fn csr_run_slice_len(
   off_lo : Int32,
   off_hi : Int32,
@@ -494,6 +496,7 @@ pub fn null_abs_is_falsy(
 
 ///|
 /// 18. `DenseIdentityPK` Direct Row-Index Bijection (`row = key - min_key`, safe across full `Int32` incl. `INT32_MIN`).
+#inline
 pub fn dense_pk_row_index_safe(
   key : Int32,
   min_key : Int32,
@@ -510,6 +513,7 @@ pub fn dense_pk_row_index_safe(
 
 ///|
 /// 19. Clustered PK/CSR Scan-Window Containment (`0 <= s0 <= row < e0 <= nrows` => `0 <= row < nrows`).
+#inline
 pub fn pk_scan_window_contains(
   row : Int32,
   s0 : Int32,
@@ -586,6 +590,7 @@ pub fn sorted_dict_cmp_le_threshold(
 
 ///|
 /// 22. Overflow-Safe Bounded Top-K + `LIMIT`/`OFFSET` Slice Bounds (`0 <= s_lo <= s_hi <= ng`).
+#inline
 pub fn topk_slice_bounds_safe(
   ng : Int32,
   offset : Int32,

@@ -72,6 +72,15 @@ priv struct HLeafBound {
   e0 : Int32
   preds : Array[HBoundPred]
   always_false : Bool
+  pred_tag : Int32
+  p_idata : FixedArray[Int32]
+  p_iop : @sql.BinOp
+  p_irhs : Int32
+  p_sdata : FixedArray[Int32]
+  p_sdid : Int32
+  p_fdata : FixedArray[Double]
+  p_fop : @sql.BinOp
+  p_frhs : Double
 }
 
 ///|
@@ -330,9 +339,16 @@ fn bind_leaf_ir(lir : @plan.HLeafIR, catalog : @types.Catalog) -> HLeafBound? {
       }
   }
   let ct = tbl.ensure_col_store()
-  let (s0, e0) = compute_csr_scan_bounds(tbl, ct, lir.scan_range, true)
+  let (s0, e0) = match lir.scan_range {
+    None => (0, ct.nrows)
+    Some(_) => compute_csr_scan_bounds(tbl, ct, lir.scan_range, true)
+  }
   let np = lir.preds.length()
-  let preds : Array[HBoundPred] = Array::make(np, BPAlwaysFalse)
+  let preds : Array[HBoundPred] = if np == 0 {
+    []
+  } else {
+    Array::make(np, BPAlwaysFalse)
+  }
   let mut always_false = false
   for i in 0..<np {
     let bp = bind_pred_ir(lir.preds[i], ct)
@@ -340,6 +356,37 @@ fn bind_leaf_ir(lir : @plan.HLeafIR, catalog : @types.Catalog) -> HLeafBound? {
       always_false = true
     }
     preds[i] = bp
+  }
+  let mut pred_tag = 0
+  let mut p_idata : FixedArray[Int32] = []
+  let mut p_iop : @sql.BinOp = Eq
+  let mut p_irhs = 0
+  let mut p_sdata : FixedArray[Int32] = []
+  let mut p_sdid = 0
+  let mut p_fdata : FixedArray[Double] = []
+  let mut p_fop : @sql.BinOp = Eq
+  let mut p_frhs = 0.0
+  if np == 1 {
+    match preds[0] {
+      BPIntConst(data~, has_nulls=false, op~, rhs~, ..) => {
+        pred_tag = 1
+        p_idata = data
+        p_iop = op
+        p_irhs = rhs
+      }
+      BPStrEq(dict_ids~, has_nulls=false, dict_id~, ..) => {
+        pred_tag = 2
+        p_sdata = dict_ids
+        p_sdid = dict_id
+      }
+      BPFloatConst(data~, has_nulls=false, op~, rhs~, ..) => {
+        pred_tag = 3
+        p_fdata = data
+        p_fop = op
+        p_frhs = rhs
+      }
+      _ => ()
+    }
   }
   Some({
     leaf_id: lir.leaf_id,
@@ -350,6 +397,15 @@ fn bind_leaf_ir(lir : @plan.HLeafIR, catalog : @types.Catalog) -> HLeafBound? {
     e0,
     preds,
     always_false,
+    pred_tag,
+    p_idata,
+    p_iop,
+    p_irhs,
+    p_sdata,
+    p_sdid,
+    p_fdata,
+    p_fop,
+    p_frhs,
   })
 }
 
@@ -364,6 +420,7 @@ fn unpack_int_col_vec(
 }
 
 ///|
+#inline
 fn col_vec_has_nulls(cv : @types.ColVec) -> Bool {
   match cv {
     IntCol(has_nulls~, ..)
@@ -481,6 +538,7 @@ fn check_bound_pred_synopsis(
 }
 
 ///|
+#inline
 fn check_word_kr_bound(
   kr_opt : HKeyRangeFilter?,
   synopses : Array[@types.ColSynopsis],
@@ -539,16 +597,42 @@ fn eval_bound_preds_row(
   for bp in leaf.preds {
     match bp {
       BPAlwaysFalse => return false
-      BPIntConst(data~, valid~, has_nulls~, op~, rhs~, ..) =>
-        if (has_nulls && !@types.bitmap_is_valid(valid, r)) ||
-          !eval_int_cmp(op, data[r], rhs) {
+      BPIntConst(data~, valid~, has_nulls~, op~, rhs~, ..) => {
+        if has_nulls && !@types.bitmap_is_valid(valid, r) {
           return false
         }
-      BPFloatConst(data~, valid~, has_nulls~, op~, rhs~, ..) =>
-        if (has_nulls && !@types.bitmap_is_valid(valid, r)) ||
-          !eval_float_cmp(op, data[r], rhs) {
+        let v = data[r]
+        let ok = match op {
+          Eq => v == rhs
+          Ne => v != rhs
+          Lt => v < rhs
+          Le => v <= rhs
+          Gt => v > rhs
+          Ge => v >= rhs
+          _ => false
+        }
+        if !ok {
           return false
         }
+      }
+      BPFloatConst(data~, valid~, has_nulls~, op~, rhs~, ..) => {
+        if has_nulls && !@types.bitmap_is_valid(valid, r) {
+          return false
+        }
+        let v = data[r]
+        let ok = match op {
+          Eq => v == rhs
+          Ne => v != rhs
+          Lt => v < rhs
+          Le => v <= rhs
+          Gt => v > rhs
+          Ge => v >= rhs
+          _ => false
+        }
+        if !ok {
+          return false
+        }
+      }
       BPStrEq(dict_ids~, valid~, has_nulls~, dict_id~, ..) =>
         if (has_nulls && !@types.bitmap_is_valid(valid, r)) ||
           dict_ids[r] != dict_id {
@@ -568,12 +652,26 @@ fn eval_bound_preds_row(
           }) {
           return false
         }
-      BPIntColCmp(ldata~, lvalid~, lnulls~, rdata~, rvalid~, rnulls~, op~) =>
+      BPIntColCmp(ldata~, lvalid~, lnulls~, rdata~, rvalid~, rnulls~, op~) => {
         if (lnulls && !@types.bitmap_is_valid(lvalid, r)) ||
-          (rnulls && !@types.bitmap_is_valid(rvalid, r)) ||
-          !eval_int_cmp(op, ldata[r], rdata[r]) {
+          (rnulls && !@types.bitmap_is_valid(rvalid, r)) {
           return false
         }
+        let lv = ldata[r]
+        let rv = rdata[r]
+        let ok = match op {
+          Eq => lv == rv
+          Ne => lv != rv
+          Lt => lv < rv
+          Le => lv <= rv
+          Gt => lv > rv
+          Ge => lv >= rv
+          _ => false
+        }
+        if !ok {
+          return false
+        }
+      }
       BPColIsNull(valid~, has_nulls~) =>
         if !has_nulls || @types.bitmap_is_valid(valid, r) {
           return false
@@ -597,6 +695,48 @@ fn eval_bound_preds_row(
     }
   }
   true
+}
+
+///|
+#inline
+fn eval_leaf_pred_fast(
+  leaf : HLeafBound,
+  r : Int32,
+  catalog : @types.Catalog,
+  stats : @types.ExecStats,
+) -> Bool raise @types.SqlOptError {
+  let tag = leaf.pred_tag
+  if tag == 0 {
+    if leaf.preds.is_empty() {
+      true
+    } else {
+      eval_bound_preds_row(leaf, r, catalog, stats)
+    }
+  } else if tag == 1 {
+    let v = leaf.p_idata[r]
+    match leaf.p_iop {
+      Eq => v == leaf.p_irhs
+      Ne => v != leaf.p_irhs
+      Lt => v < leaf.p_irhs
+      Le => v <= leaf.p_irhs
+      Gt => v > leaf.p_irhs
+      Ge => v >= leaf.p_irhs
+      _ => false
+    }
+  } else if tag == 2 {
+    leaf.p_sdata[r] == leaf.p_sdid
+  } else {
+    let v = leaf.p_fdata[r]
+    match leaf.p_fop {
+      Eq => v == leaf.p_frhs
+      Ne => v != leaf.p_frhs
+      Lt => v < leaf.p_frhs
+      Le => v <= leaf.p_frhs
+      Gt => v > leaf.p_frhs
+      Ge => v >= leaf.p_frhs
+      _ => false
+    }
+  }
 }
 
 ///|
@@ -835,7 +975,7 @@ fn fill_blk_sel(
   }
   let mut cnt = 0
   for r in b_lo..<b_hi {
-    if eval_bound_preds_row(leaf, r, catalog, stats) {
+    if eval_leaf_pred_fast(leaf, r, catalog, stats) {
       blk_sel[cnt] = r
       cnt += 1
     }
@@ -1001,9 +1141,37 @@ fn eval_1to1_step(
         ) {
         return false
       }
-      if !pk_leaf.preds.is_empty() &&
-        !eval_bound_preds_row(pk_leaf, pr, catalog, stats) {
-        return false
+      if !pk_leaf.preds.is_empty() {
+        let ok_p = if pk_leaf.pred_tag == 1 {
+          let v = pk_leaf.p_idata[pr]
+          match pk_leaf.p_iop {
+            Eq => v == pk_leaf.p_irhs
+            Ne => v != pk_leaf.p_irhs
+            Lt => v < pk_leaf.p_irhs
+            Le => v <= pk_leaf.p_irhs
+            Gt => v > pk_leaf.p_irhs
+            Ge => v >= pk_leaf.p_irhs
+            _ => false
+          }
+        } else if pk_leaf.pred_tag == 2 {
+          pk_leaf.p_sdata[pr] == pk_leaf.p_sdid
+        } else if pk_leaf.pred_tag == 3 {
+          let v = pk_leaf.p_fdata[pr]
+          match pk_leaf.p_fop {
+            Eq => v == pk_leaf.p_frhs
+            Ne => v != pk_leaf.p_frhs
+            Lt => v < pk_leaf.p_frhs
+            Le => v <= pk_leaf.p_frhs
+            Gt => v > pk_leaf.p_frhs
+            Ge => v >= pk_leaf.p_frhs
+            _ => false
+          }
+        } else {
+          eval_leaf_pred_fast(pk_leaf, pr, catalog, stats)
+        }
+        if !ok_p {
+          return false
+        }
       }
       cur_rows[pk_leaf.leaf_id] = pr
       true
@@ -1105,19 +1273,63 @@ fn eval_1to1_step(
           } else {
             match col_cmp {
               Some((dl, cop, dr)) =>
-                for pi in p_lo..<p_hi {
-                  let rr = rids[pi]
-                  if rr >= s0 && rr < e0 && eval_int_cmp(cop, dl[rr], dr[rr]) {
-                    matched = true
-                    break
-                  }
+                match cop {
+                  Eq =>
+                    for pi in p_lo..<p_hi {
+                      let rr = rids[pi]
+                      if rr >= s0 && rr < e0 && dl[rr] == dr[rr] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Ne =>
+                    for pi in p_lo..<p_hi {
+                      let rr = rids[pi]
+                      if rr >= s0 && rr < e0 && dl[rr] != dr[rr] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Lt =>
+                    for pi in p_lo..<p_hi {
+                      let rr = rids[pi]
+                      if rr >= s0 && rr < e0 && dl[rr] < dr[rr] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Le =>
+                    for pi in p_lo..<p_hi {
+                      let rr = rids[pi]
+                      if rr >= s0 && rr < e0 && dl[rr] <= dr[rr] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Gt =>
+                    for pi in p_lo..<p_hi {
+                      let rr = rids[pi]
+                      if rr >= s0 && rr < e0 && dl[rr] > dr[rr] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Ge =>
+                    for pi in p_lo..<p_hi {
+                      let rr = rids[pi]
+                      if rr >= s0 && rr < e0 && dl[rr] >= dr[rr] {
+                        matched = true
+                        break
+                      }
+                    }
+                  _ => ()
                 }
               None =>
                 for pi in p_lo..<p_hi {
                   let rr = rids[pi]
                   if rr >= s0 &&
                     rr < e0 &&
-                    eval_bound_preds_row(u_leaf, rr, catalog, stats) {
+                    eval_leaf_pred_fast(u_leaf, rr, catalog, stats) {
                     matched = true
                     break
                   }
@@ -1166,15 +1378,54 @@ fn eval_1to1_step(
           } else {
             match col_cmp {
               Some((dl, cop, dr)) =>
-                for cr_idx in r_lo..<r_hi {
-                  if eval_int_cmp(cop, dl[cr_idx], dr[cr_idx]) {
-                    matched = true
-                    break
-                  }
+                match cop {
+                  Eq =>
+                    for cr_idx in r_lo..<r_hi {
+                      if dl[cr_idx] == dr[cr_idx] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Ne =>
+                    for cr_idx in r_lo..<r_hi {
+                      if dl[cr_idx] != dr[cr_idx] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Lt =>
+                    for cr_idx in r_lo..<r_hi {
+                      if dl[cr_idx] < dr[cr_idx] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Le =>
+                    for cr_idx in r_lo..<r_hi {
+                      if dl[cr_idx] <= dr[cr_idx] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Gt =>
+                    for cr_idx in r_lo..<r_hi {
+                      if dl[cr_idx] > dr[cr_idx] {
+                        matched = true
+                        break
+                      }
+                    }
+                  Ge =>
+                    for cr_idx in r_lo..<r_hi {
+                      if dl[cr_idx] >= dr[cr_idx] {
+                        matched = true
+                        break
+                      }
+                    }
+                  _ => ()
                 }
               None =>
                 for cr_idx in r_lo..<r_hi {
-                  if eval_bound_preds_row(csr_leaf, cr_idx, catalog, stats) {
+                  if eval_leaf_pred_fast(csr_leaf, cr_idx, catalog, stats) {
                     matched = true
                     break
                   }
@@ -1453,14 +1704,35 @@ fn eval_hnum_nonnull(fe : HNumExpr, cur_rows : FixedArray[Int32]) -> Double {
     HConst(val~, ..) => val
     HIntCol(leaf_id~, data~, ..) => data[cur_rows[leaf_id]].to_double()
     HFloatCol(leaf_id~, data~, ..) => data[cur_rows[leaf_id]]
-    HCoalesce(inner~, default_val~, ..) => {
-      let (v, ok) = eval_hnum_checked(inner, cur_rows)
-      if ok {
-        v
-      } else {
-        default_val
+    HCoalesce(inner~, default_val~, ..) =>
+      match inner {
+        HFloatCol(leaf_id~, leaf_null~, data~, valid~, has_nulls~) => {
+          let r = cur_rows[leaf_id]
+          if (leaf_null && r < 0) ||
+            (has_nulls && !@types.bitmap_is_valid(valid, r)) {
+            default_val
+          } else {
+            data[r]
+          }
+        }
+        HIntCol(leaf_id~, leaf_null~, data~, valid~, has_nulls~) => {
+          let r = cur_rows[leaf_id]
+          if (leaf_null && r < 0) ||
+            (has_nulls && !@types.bitmap_is_valid(valid, r)) {
+            default_val
+          } else {
+            data[r].to_double()
+          }
+        }
+        _ => {
+          let (v, ok) = eval_hnum_checked(inner, cur_rows)
+          if ok {
+            v
+          } else {
+            default_val
+          }
+        }
       }
-    }
     HStrDictEqCase(
       leaf_id~,
       leaf_null~,
@@ -1762,7 +2034,6 @@ priv struct HolisticAggSink {
   cnts : Array[FixedArray[Int32]]
   sums : Array[FixedArray[Double]]
   ints : Array[FixedArray[Int32]]
-  strs : Array[Array[String]]
 }
 
 ///|
@@ -1796,37 +2067,66 @@ fn HolisticAggSink::new(
   } else {
     []
   }
-  let cnts : Array[FixedArray[Int32]] = []
-  let sums : Array[FixedArray[Double]] = []
-  let ints : Array[FixedArray[Int32]] = []
-  let strs : Array[Array[String]] = []
+  let mut need_sums = false
+  let mut need_ints = false
   for a in 0..<m {
-    cnts.push(
-      if a == 0 {
-        cnt0
-      } else if a == 1 {
-        cnt1
-      } else {
-        FixedArray::make(cap, 0)
-      },
-    )
-    sums.push(
-      if a == 0 {
-        sum0
-      } else if a == 1 {
-        sum1
-      } else if agg_needs_sum(aggs[a]) {
-        FixedArray::make(cap, 0.0)
-      } else {
-        []
-      },
-    )
-    match aggs[a] {
-      HAMinInt(..) | HAMaxInt(..) | HAMinStr(..) | HAMaxStr(..) =>
-        ints.push(FixedArray::make(cap, 0))
-      _ => ints.push([])
+    if agg_needs_sum(aggs[a]) {
+      need_sums = true
     }
-    strs.push([])
+    match aggs[a] {
+      HAMinInt(..) | HAMaxInt(..) | HAMinStr(..) | HAMaxStr(..) => need_ints = true
+      _ => ()
+    }
+  }
+  let cnts : Array[FixedArray[Int32]] = if m > 2 {
+    Array::Array(capacity=m)
+  } else {
+    []
+  }
+  let sums : Array[FixedArray[Double]] = if need_sums && m > 2 {
+    Array::Array(capacity=m)
+  } else {
+    []
+  }
+  let ints : Array[FixedArray[Int32]] = if need_ints {
+    Array::Array(capacity=m)
+  } else {
+    []
+  }
+  if m > 2 {
+    for a in 0..<m {
+      cnts.push(
+        if a == 0 {
+          cnt0
+        } else if a == 1 {
+          cnt1
+        } else {
+          FixedArray::make(cap, 0)
+        },
+      )
+      if need_sums {
+        sums.push(
+          if a == 0 {
+            sum0
+          } else if a == 1 {
+            sum1
+          } else if agg_needs_sum(aggs[a]) {
+            FixedArray::make(cap, 0.0)
+          } else {
+            []
+          },
+        )
+      }
+    }
+  }
+  if need_ints {
+    for a in 0..<m {
+      match aggs[a] {
+        HAMinInt(..) | HAMaxInt(..) | HAMinStr(..) | HAMaxStr(..) =>
+          ints.push(FixedArray::make(cap, 0))
+        _ => ints.push([])
+      }
+    }
   }
   {
     gmode,
@@ -1846,7 +2146,32 @@ fn HolisticAggSink::new(
     cnts,
     sums,
     ints,
-    strs,
+  }
+}
+
+///|
+fn HolisticAggSink::cnt_arr(self : HolisticAggSink, a : Int32) -> FixedArray[Int32] {
+  if a == 0 {
+    self.cnt0
+  } else if a == 1 {
+    self.cnt1
+  } else if a < self.cnts.length() {
+    self.cnt_arr(a)
+  } else {
+    []
+  }
+}
+
+///|
+fn HolisticAggSink::sum_arr(self : HolisticAggSink, a : Int32) -> FixedArray[Double] {
+  if a == 0 {
+    self.sum0
+  } else if a == 1 {
+    self.sum1
+  } else if a < self.sums.length() {
+    self.sum_arr(a)
+  } else {
+    []
   }
 }
 
@@ -1856,43 +2181,39 @@ fn HolisticAggSink::alloc_gid(self : HolisticAggSink) -> Int32 {
   if g >= self.cap {
     let ncap = self.cap * 2
     for a in 0..<self.aggs.length() {
-      let oc = self.cnts[a]
+      let oc = self.cnt_arr(a)
       let nc = FixedArray::make(ncap, 0)
       for i in 0..<g {
         nc[i] = oc[i]
       }
-      self.cnts[a] = nc
       if a == 0 {
         self.cnt0 = nc
       } else if a == 1 {
         self.cnt1 = nc
+      } else {
+        self.cnts[a] = nc
       }
-      if self.sums[a].length() > 0 {
-        let os = self.sums[a]
+      let os = self.sum_arr(a)
+      if os.length() > 0 {
         let ns = FixedArray::make(ncap, 0.0)
         for i in 0..<g {
           ns[i] = os[i]
         }
-        self.sums[a] = ns
         if a == 0 {
           self.sum0 = ns
         } else if a == 1 {
           self.sum1 = ns
+        } else {
+          self.sums[a] = ns
         }
       }
-      if self.ints[a].length() > 0 {
+      if self.ints.length() > 0 && self.ints[a].length() > 0 {
         let oi = self.ints[a]
         let ni = FixedArray::make(ncap, 0)
         for i in 0..<g {
           ni[i] = oi[i]
         }
         self.ints[a] = ni
-      }
-      if self.strs[a].length() > 0 {
-        let ost = self.strs[a]
-        while ost.length() < ncap {
-          ost.push("")
-        }
       }
     }
     self.cap = ncap
@@ -2282,22 +2603,22 @@ fn HolisticAggSink::update_one_agg(
   cur_rows : FixedArray[Int32],
 ) -> Unit {
   match self.aggs[a] {
-    HACountStar => self.cnts[a][gid] += 1
+    HACountStar => self.cnt_arr(a)[gid] += 1
     HACountCol(leaf_id~, col_vec~, leaf_null~) => {
       let r = cur_rows[leaf_id]
       if (!leaf_null || r >= 0) && col_vec.is_valid(r) {
-        self.cnts[a][gid] += 1
+        self.cnt_arr(a)[gid] += 1
       }
     }
     HASum(fe~, nonnull~, ..) | HAAvg(fe~, nonnull~) =>
       if nonnull {
-        self.sums[a][gid] += eval_hnum_nonnull(fe, cur_rows)
-        self.cnts[a][gid] += 1
+        self.sum_arr(a)[gid] += eval_hnum_nonnull(fe, cur_rows)
+        self.cnt_arr(a)[gid] += 1
       } else {
         let (fv, ok) = eval_hnum_checked(fe, cur_rows)
         if ok {
-          self.sums[a][gid] += fv
-          self.cnts[a][gid] += 1
+          self.sum_arr(a)[gid] += fv
+          self.cnt_arr(a)[gid] += 1
         }
       }
     HAMinInt(leaf_id~, leaf_null~, data~, valid~, has_nulls~) => {
@@ -2305,10 +2626,10 @@ fn HolisticAggSink::update_one_agg(
       if (!leaf_null || r >= 0) &&
         (!has_nulls || @types.bitmap_is_valid(valid, r)) {
         let v = data[r]
-        if self.cnts[a][gid] == 0 || v < self.ints[a][gid] {
+        if self.cnt_arr(a)[gid] == 0 || v < self.ints[a][gid] {
           self.ints[a][gid] = v
         }
-        self.cnts[a][gid] += 1
+        self.cnt_arr(a)[gid] += 1
       }
     }
     HAMaxInt(leaf_id~, leaf_null~, data~, valid~, has_nulls~) => {
@@ -2316,10 +2637,10 @@ fn HolisticAggSink::update_one_agg(
       if (!leaf_null || r >= 0) &&
         (!has_nulls || @types.bitmap_is_valid(valid, r)) {
         let v = data[r]
-        if self.cnts[a][gid] == 0 || v > self.ints[a][gid] {
+        if self.cnt_arr(a)[gid] == 0 || v > self.ints[a][gid] {
           self.ints[a][gid] = v
         }
-        self.cnts[a][gid] += 1
+        self.cnt_arr(a)[gid] += 1
       }
     }
     HAMinFloat(leaf_id~, leaf_null~, data~, valid~, has_nulls~) => {
@@ -2327,10 +2648,10 @@ fn HolisticAggSink::update_one_agg(
       if (!leaf_null || r >= 0) &&
         (!has_nulls || @types.bitmap_is_valid(valid, r)) {
         let v = data[r]
-        if self.cnts[a][gid] == 0 || v < self.sums[a][gid] {
-          self.sums[a][gid] = v
+        if self.cnt_arr(a)[gid] == 0 || v < self.sum_arr(a)[gid] {
+          self.sum_arr(a)[gid] = v
         }
-        self.cnts[a][gid] += 1
+        self.cnt_arr(a)[gid] += 1
       }
     }
     HAMaxFloat(leaf_id~, leaf_null~, data~, valid~, has_nulls~) => {
@@ -2338,10 +2659,10 @@ fn HolisticAggSink::update_one_agg(
       if (!leaf_null || r >= 0) &&
         (!has_nulls || @types.bitmap_is_valid(valid, r)) {
         let v = data[r]
-        if self.cnts[a][gid] == 0 || v > self.sums[a][gid] {
-          self.sums[a][gid] = v
+        if self.cnt_arr(a)[gid] == 0 || v > self.sum_arr(a)[gid] {
+          self.sum_arr(a)[gid] = v
         }
-        self.cnts[a][gid] += 1
+        self.cnt_arr(a)[gid] += 1
       }
     }
     HAMinStr(leaf_id~, dict_ids~, valid~, has_nulls~, leaf_null~, ..) => {
@@ -2349,10 +2670,10 @@ fn HolisticAggSink::update_one_agg(
       if (!leaf_null || r >= 0) &&
         (!has_nulls || @types.bitmap_is_valid(valid, r)) {
         let did = dict_ids[r]
-        if self.cnts[a][gid] == 0 || did < self.ints[a][gid] {
+        if self.cnt_arr(a)[gid] == 0 || did < self.ints[a][gid] {
           self.ints[a][gid] = did
         }
-        self.cnts[a][gid] += 1
+        self.cnt_arr(a)[gid] += 1
       }
     }
     HAMaxStr(leaf_id~, dict_ids~, valid~, has_nulls~, leaf_null~, ..) => {
@@ -2360,10 +2681,10 @@ fn HolisticAggSink::update_one_agg(
       if (!leaf_null || r >= 0) &&
         (!has_nulls || @types.bitmap_is_valid(valid, r)) {
         let did = dict_ids[r]
-        if self.cnts[a][gid] == 0 || did > self.ints[a][gid] {
+        if self.cnt_arr(a)[gid] == 0 || did > self.ints[a][gid] {
           self.ints[a][gid] = did
         }
-        self.cnts[a][gid] += 1
+        self.cnt_arr(a)[gid] += 1
       }
     }
   }
@@ -2449,10 +2770,10 @@ fn HolisticAggSink::add_mult_at_gid(
   } else {
     for a in 0..<m {
       match self.aggs[a] {
-        HACountStar => self.cnts[a][gid] += mult
+        HACountStar => self.cnt_arr(a)[gid] += mult
         HASum(fe~, nonnull=true, ..) | HAAvg(fe~, nonnull=true) => {
-          self.sums[a][gid] += eval_hnum_nonnull(fe, cur_rows) * mf
-          self.cnts[a][gid] += mult
+          self.sum_arr(a)[gid] += eval_hnum_nonnull(fe, cur_rows) * mf
+          self.cnt_arr(a)[gid] += mult
         }
         _ =>
           for _ in 0..<mult {
@@ -2507,7 +2828,7 @@ fn collect_semi_bitset(
   catalog : @types.Catalog,
   stats : @types.ExecStats,
 ) -> (Int32, Int32, Int32, Bool, FixedArray[UInt64])? raise @types.SqlOptError {
-  let steps : Array[HLinearStep] = []
+  let steps : Array[HLinearStep] = Array::Array(capacity=8)
   let (dleaf, kh) = match
     compile_join_pipeline(right_node, false, leaves, steps, catalog, stats) {
     Some(x) => x
@@ -3156,7 +3477,7 @@ fn exec_steps_for_build(
             cand < pk_leaf.e0 &&
             (
               pk_leaf.preds.is_empty() ||
-              eval_bound_preds_row(pk_leaf, cand, catalog, stats)
+              eval_leaf_pred_fast(pk_leaf, cand, catalog, stats)
             ) {
             pr = cand
           }
@@ -3198,7 +3519,7 @@ fn exec_steps_for_build(
       cn.touched_runs += 1
       let no_p = csr_leaf.preds.is_empty()
       for r in r_lo..<r_hi {
-        if no_p || eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+        if no_p || eval_leaf_pred_fast(csr_leaf, r, catalog, stats) {
           cur_rows[csr_leaf.leaf_id] = r
           exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
         }
@@ -3236,7 +3557,7 @@ fn exec_steps_for_build(
               let r = rids[pi]
               if r >= s0 &&
                 r < e0 &&
-                (no_p || eval_bound_preds_row(u_leaf, r, catalog, stats)) {
+                (no_p || eval_leaf_pred_fast(u_leaf, r, catalog, stats)) {
                 cur_rows[u_leaf.leaf_id] = r
                 emitted = true
                 exec_steps_for_build(
@@ -3366,7 +3687,7 @@ fn build_lookup_from_node(
   catalog : @types.Catalog,
   stats : @types.ExecStats,
 ) -> HBuiltLookup? raise @types.SqlOptError {
-  let steps : Array[HLinearStep] = []
+  let steps : Array[HLinearStep] = Array::Array(capacity=8)
   let (dleaf, kh) = match
     compile_join_pipeline(build_node, false, leaves, steps, catalog, stats) {
     Some(x) => x
@@ -3471,7 +3792,7 @@ fn build_lookup_from_node(
                     pr < pk_leaf.e0 &&
                     (
                       pk_no_p ||
-                      eval_bound_preds_row(pk_leaf, pr, catalog, stats)
+                      eval_leaf_pred_fast(pk_leaf, pr, catalog, stats)
                     ) {
                     pk_dir[d] = pr
                     any_pk = true
@@ -4129,7 +4450,7 @@ fn exec_steps_for_sink(
             cand < pk_leaf.e0 &&
             (
               pk_leaf.preds.is_empty() ||
-              eval_bound_preds_row(pk_leaf, cand, catalog, stats)
+              eval_leaf_pred_fast(pk_leaf, cand, catalog, stats)
             ) {
             pr = cand
           }
@@ -4171,7 +4492,7 @@ fn exec_steps_for_sink(
       cn.touched_runs += 1
       let no_p = csr_leaf.preds.is_empty()
       for r in r_lo..<r_hi {
-        if no_p || eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+        if no_p || eval_leaf_pred_fast(csr_leaf, r, catalog, stats) {
           cur_rows[csr_leaf.leaf_id] = r
           exec_steps_for_sink(si + 1, steps, cur_rows, sink, catalog, stats)
           if sink.stopped {
@@ -4217,7 +4538,7 @@ fn exec_steps_for_sink(
                 break
               }
               if ur >= s0 &&
-                (no_p || eval_bound_preds_row(u_leaf, ur, catalog, stats)) {
+                (no_p || eval_leaf_pred_fast(u_leaf, ur, catalog, stats)) {
                 emitted = true
                 cur_rows[u_leaf.leaf_id] = ur
                 exec_steps_for_sink(
@@ -4591,6 +4912,7 @@ fn exec_1step_dir_into_sink(
 }
 
 ///|
+#inline
 fn leaf_in_array(lid : Int32, arr : FixedArray[Int32]) -> Bool {
   for x in arr {
     if x == lid {
@@ -4601,33 +4923,6 @@ fn leaf_in_array(lid : Int32, arr : FixedArray[Int32]) -> Bool {
 }
 
 ///|
-fn eval_dleaf_single_pred(
-  tag : Int32,
-  dr : Int32,
-  idata : FixedArray[Int32],
-  iop : @sql.BinOp,
-  irhs : Int32,
-  irhs2 : Int32,
-  iop2 : @sql.BinOp,
-  sdata : FixedArray[Int32],
-  sdid : Int32,
-  fdata : FixedArray[Double],
-  fop : @sql.BinOp,
-  frhs : Double,
-) -> Bool {
-  if tag == 1 {
-    eval_int_cmp(iop, idata[dr], irhs)
-  } else if tag == 2 {
-    sdata[dr] == sdid
-  } else if tag == 3 {
-    eval_float_cmp(fop, fdata[dr], frhs)
-  } else if tag == 4 {
-    let v = idata[dr]
-    eval_int_cmp(iop, v, irhs) && eval_int_cmp(iop2, v, irhs2)
-  } else {
-    true
-  }
-}
 
 ///|
 fn exec_0step_scan_into_sink(
@@ -5216,13 +5511,61 @@ fn exec_pk_pipeline_into_sink(
     let iter_n = if d_tag == 5 { cnt } else { b_hi - b_lo }
     for i in 0..<iter_n {
       let dr = if d_tag == 5 { blk_sel[i] } else { b_lo + i }
-      if d_tag != 5 &&
-        !all_pass &&
-        !eval_dleaf_single_pred(
-          d_tag, dr, d_idata, d_iop, d_irhs, d_irhs2, d_iop2, d_sdata, d_sdid, d_fdata,
-          d_fop, d_frhs,
-        ) {
-        continue
+      if d_tag != 5 && !all_pass {
+        let ok_p = if d_tag == 1 {
+          let v = d_idata[dr]
+          match d_iop {
+            Eq => v == d_irhs
+            Ne => v != d_irhs
+            Lt => v < d_irhs
+            Le => v <= d_irhs
+            Gt => v > d_irhs
+            Ge => v >= d_irhs
+            _ => false
+          }
+        } else if d_tag == 2 {
+          d_sdata[dr] == d_sdid
+        } else if d_tag == 3 {
+          let v = d_fdata[dr]
+          match d_fop {
+            Eq => v == d_frhs
+            Ne => v != d_frhs
+            Lt => v < d_frhs
+            Le => v <= d_frhs
+            Gt => v > d_frhs
+            Ge => v >= d_frhs
+            _ => false
+          }
+        } else if d_tag == 4 {
+          let v = d_idata[dr]
+          let ok0 = match d_iop {
+            Eq => v == d_irhs
+            Ne => v != d_irhs
+            Lt => v < d_irhs
+            Le => v <= d_irhs
+            Gt => v > d_irhs
+            Ge => v >= d_irhs
+            _ => false
+          }
+          if ok0 {
+            match d_iop2 {
+              Eq => v == d_irhs2
+              Ne => v != d_irhs2
+              Lt => v < d_irhs2
+              Le => v <= d_irhs2
+              Gt => v > d_irhs2
+              Ge => v >= d_irhs2
+              _ => false
+            }
+          } else {
+            false
+          }
+        } else {
+          true
+        }
+        if !ok_p {
+          continue
+        }
       }
       cur_rows[d_lid] = dr
       let mut ok = true
@@ -5273,7 +5616,35 @@ fn exec_pk_pipeline_into_sink(
               break
             }
           } else if pt == 4 {
-            if !eval_bound_preds_row(st.pk_leaf, pr, catalog, stats) {
+            let pl = st.pk_leaf
+            let ok_p = if pl.pred_tag == 1 {
+              let v = pl.p_idata[pr]
+              match pl.p_iop {
+                Eq => v == pl.p_irhs
+                Ne => v != pl.p_irhs
+                Lt => v < pl.p_irhs
+                Le => v <= pl.p_irhs
+                Gt => v > pl.p_irhs
+                Ge => v >= pl.p_irhs
+                _ => false
+              }
+            } else if pl.pred_tag == 2 {
+              pl.p_sdata[pr] == pl.p_sdid
+            } else if pl.pred_tag == 3 {
+              let v = pl.p_fdata[pr]
+              match pl.p_fop {
+                Eq => v == pl.p_frhs
+                Ne => v != pl.p_frhs
+                Lt => v < pl.p_frhs
+                Le => v <= pl.p_frhs
+                Gt => v > pl.p_frhs
+                Ge => v >= pl.p_frhs
+                _ => false
+              }
+            } else {
+              eval_leaf_pred_fast(pl, pr, catalog, stats)
+            }
+            if !ok_p {
               ok = false
               break
             }
@@ -5447,7 +5818,7 @@ fn exec_pk_pipeline_into_sink(
                     } else if c_ptag == 2 {
                       c_sdids[r] == c_sdid
                     } else {
-                      eval_bound_preds_row(cl, r, catalog, stats)
+                      eval_leaf_pred_fast(cl, r, catalog, stats)
                     }
                     if ok_c {
                       cur_rows[c_lid] = r
@@ -5481,7 +5852,7 @@ fn exec_pk_pipeline_into_sink(
               } else if c_ptag == 2 {
                 c_sdids[r] == c_sdid
               } else {
-                eval_bound_preds_row(cl, r, catalog, stats)
+                eval_leaf_pred_fast(cl, r, catalog, stats)
               }
               if ok_c {
                 cur_rows[c_lid] = r
@@ -5577,6 +5948,10 @@ fn exec_static_index_pipeline_into_sink(
   if nsteps <= 0 || nsteps > 7 {
     return false
   }
+  let mut all_1to1 = true
+  let mut step_kinds = 0UL
+  let mut no_pred_mask = 0UL
+  let mut step_i = 0
   for st in steps {
     match st {
       LProbePK(is_left_join=false, pk_leaf=lf, ..)
@@ -5588,6 +5963,24 @@ fn exec_static_index_pipeline_into_sink(
       LSemiAntiOffsets(..) | LSemiAntiCSR(..) | LSemiAntiUnclusteredCSR(..) =>
         ()
       _ => return false
+    }
+    let k = match st {
+      LProbeUnclusteredCSR(..) => 1UL
+      LProbeCSR(..) => 2UL
+      _ => 0UL
+    }
+    step_kinds = step_kinds | (k << (step_i * 2))
+    let np = match st {
+      LProbeUnclusteredCSR(u_leaf~, ..) => u_leaf.preds.is_empty()
+      LProbeCSR(csr_leaf~, ..) => csr_leaf.preds.is_empty()
+      _ => true
+    }
+    if np {
+      no_pred_mask = no_pred_mask | (1UL << step_i)
+    }
+    step_i += 1
+    if !st.is_strict_1to1() {
+      all_1to1 = false
     }
   }
   let (s0, e0) = tighten_bounds_by_kr(dleaf, kh)
@@ -5735,8 +6128,158 @@ fn exec_static_index_pipeline_into_sink(
     []
   }
 
-  let cur_p = FixedArray::make(8, 0)
-  let end_p = FixedArray::make(8, 0)
+  if all_1to1 {
+    let mut logical_probes = 0
+    let mut base = s0 >> 6 << 6
+    while base < e0 && !sink.stopped {
+      let mut all_pass = false
+      let cnt = if d_tag == 5 {
+        fill_blk_sel(dleaf, kh, base, s0, e0, blk_sel, catalog, stats)
+      } else {
+        let w = base >> 6
+        if !check_word_kr_bound(kh, syns, w) {
+          base += 64
+          continue
+        }
+        if d_tag == 0 {
+          all_pass = true
+        } else if d_tag == 4 {
+          let z0 = check_bound_pred_synopsis(dleaf.preds[0], syns, w)
+          if z0 < 0 {
+            base += 64
+            continue
+          }
+          let z1 = check_bound_pred_synopsis(dleaf.preds[1], syns, w)
+          if z1 < 0 {
+            base += 64
+            continue
+          }
+          all_pass = z0 > 0 && z1 > 0
+        } else {
+          let z = check_bound_pred_synopsis(dleaf.preds[0], syns, w)
+          if z < 0 {
+            base += 64
+            continue
+          }
+          all_pass = z > 0
+        }
+        stats.rows_scanned += 1
+        stats.logical_rows_scanned += (if e0 < base + 64 {
+            e0
+          } else {
+            base + 64
+          }) -
+          (if s0 > base { s0 } else { base })
+        -1
+      }
+      let b_lo = if s0 > base { s0 } else { base }
+      let b_hi = if e0 < base + 64 { e0 } else { base + 64 }
+      let iter_n = if d_tag == 5 { cnt } else { b_hi - b_lo }
+      for i in 0..<iter_n {
+        let dr = if d_tag == 5 { blk_sel[i] } else { b_lo + i }
+        if d_tag != 5 && !all_pass {
+          let ok_p = if d_tag == 1 {
+            let v = d_idata[dr]
+            match d_iop {
+              Eq => v == d_irhs
+              Ne => v != d_irhs
+              Lt => v < d_irhs
+              Le => v <= d_irhs
+              Gt => v > d_irhs
+              Ge => v >= d_irhs
+              _ => false
+            }
+          } else if d_tag == 2 {
+            d_sdata[dr] == d_sdid
+          } else if d_tag == 3 {
+            let v = d_fdata[dr]
+            match d_fop {
+              Eq => v == d_frhs
+              Ne => v != d_frhs
+              Lt => v < d_frhs
+              Le => v <= d_frhs
+              Gt => v > d_frhs
+              Ge => v >= d_frhs
+              _ => false
+            }
+          } else if d_tag == 4 {
+            let v = d_idata[dr]
+            let ok0 = match d_iop {
+              Eq => v == d_irhs
+              Ne => v != d_irhs
+              Lt => v < d_irhs
+              Le => v <= d_irhs
+              Gt => v > d_irhs
+              Ge => v >= d_irhs
+              _ => false
+            }
+            if ok0 {
+              match d_iop2 {
+                Eq => v == d_irhs2
+                Ne => v != d_irhs2
+                Lt => v < d_irhs2
+                Le => v <= d_irhs2
+                Gt => v > d_irhs2
+                Ge => v >= d_irhs2
+                _ => false
+              }
+            } else {
+              false
+            }
+          } else {
+            true
+          }
+          if !ok_p {
+            continue
+          }
+        }
+        cur_rows[d_lid] = dr
+        let mut ok = true
+        for si in 0..<nsteps {
+          logical_probes += 1
+          if !eval_1to1_step(steps[si], cur_rows, catalog, stats) {
+            ok = false
+            break
+          }
+        }
+        if ok {
+          match dd_pair {
+            Some((gl, gdi)) =>
+              sink.update_aggs_at_gid(gdi[cur_rows[gl]], cur_rows)
+            None => sink.push_tuple(cur_rows)
+          }
+          if sink.stopped {
+            break
+          }
+        }
+      }
+      base += 64
+    }
+    if logical_probes > 0 {
+      stats.logical_hash_probes += logical_probes
+    }
+    flush_linear_csr_stats(steps, stats)
+    return true
+  }
+
+  let mut needs_backtrack = false
+  for st in steps {
+    match st {
+      LProbeUnclusteredCSR(..) => needs_backtrack = true
+      LProbeCSR(..) => if !hoist_trail_csr { needs_backtrack = true }
+      _ => ()
+    }
+  }
+  let cur_p : FixedArray[Int32] = if needs_backtrack {
+    FixedArray::make(8, 0)
+  } else {
+    []
+  }
+  let end_p : FixedArray[Int32] = if needs_backtrack {
+    FixedArray::make(8, 0)
+  } else {
+    []
+  }
   let mut logical_probes = 0
   let mut base = s0 >> 6 << 6
 
@@ -5787,13 +6330,61 @@ fn exec_static_index_pipeline_into_sink(
 
     for i in 0..<iter_n {
       let dr = if d_tag == 5 { blk_sel[i] } else { b_lo + i }
-      if d_tag != 5 &&
-        !all_pass &&
-        !eval_dleaf_single_pred(
-          d_tag, dr, d_idata, d_iop, d_irhs, d_irhs2, d_iop2, d_sdata, d_sdid, d_fdata,
-          d_fop, d_frhs,
-        ) {
-        continue
+      if d_tag != 5 && !all_pass {
+        let ok_p = if d_tag == 1 {
+          let v = d_idata[dr]
+          match d_iop {
+            Eq => v == d_irhs
+            Ne => v != d_irhs
+            Lt => v < d_irhs
+            Le => v <= d_irhs
+            Gt => v > d_irhs
+            Ge => v >= d_irhs
+            _ => false
+          }
+        } else if d_tag == 2 {
+          d_sdata[dr] == d_sdid
+        } else if d_tag == 3 {
+          let v = d_fdata[dr]
+          match d_fop {
+            Eq => v == d_frhs
+            Ne => v != d_frhs
+            Lt => v < d_frhs
+            Le => v <= d_frhs
+            Gt => v > d_frhs
+            Ge => v >= d_frhs
+            _ => false
+          }
+        } else if d_tag == 4 {
+          let v = d_idata[dr]
+          let ok0 = match d_iop {
+            Eq => v == d_irhs
+            Ne => v != d_irhs
+            Lt => v < d_irhs
+            Le => v <= d_irhs
+            Gt => v > d_irhs
+            Ge => v >= d_irhs
+            _ => false
+          }
+          if ok0 {
+            match d_iop2 {
+              Eq => v == d_irhs2
+              Ne => v != d_irhs2
+              Lt => v < d_irhs2
+              Le => v <= d_irhs2
+              Gt => v > d_irhs2
+              Ge => v >= d_irhs2
+              _ => false
+            }
+          } else {
+            false
+          }
+        } else {
+          true
+        }
+        if !ok_p {
+          continue
+        }
       }
       cur_rows[d_lid] = dr
 
@@ -5919,12 +6510,62 @@ fn exec_static_index_pipeline_into_sink(
         }
 
         let st = steps[si]
-        if st.is_strict_1to1() {
+        let skind = ((step_kinds >> (si * 2)) & 3UL).to_int()
+        if skind == 0 {
           if mode == 1 {
             si -= 1
           } else {
             logical_probes += 1
-            if eval_1to1_step(st, cur_rows, catalog, stats) {
+            let ok = match st {
+              LProbePK(
+                key_leaf~,
+                key_data~,
+                key_valid~,
+                key_nulls~,
+                pk_leaf~,
+                min_key~,
+                max_key~,
+                is_dense_id~,
+                row_of_key~,
+                ..
+              ) => {
+                let r = cur_rows[key_leaf]
+                if r < 0 ||
+                  (key_nulls && !@types.bitmap_is_valid(key_valid, r)) {
+                  false
+                } else {
+                  let kv = key_data[r]
+                  if kv < min_key || kv > max_key {
+                    false
+                  } else {
+                    let pk_nrows = pk_leaf.ct.nrows
+                    let pr = if is_dense_id {
+                      @verified.dense_pk_row_index_safe(kv, min_key, pk_nrows)
+                    } else {
+                      row_of_key[
+                        @verified.direct_hash_offset_safe(kv, min_key, max_key)
+                      ]
+                    }
+                    if !@verified.pk_scan_window_contains(
+                        pr,
+                        pk_leaf.s0,
+                        pk_leaf.e0,
+                        pk_nrows,
+                      ) {
+                      false
+                    } else if !pk_leaf.preds.is_empty() &&
+                      !eval_leaf_pred_fast(pk_leaf, pr, catalog, stats) {
+                      false
+                    } else {
+                      cur_rows[pk_leaf.leaf_id] = pr
+                      true
+                    }
+                  }
+                }
+              }
+              _ => eval_1to1_step(st, cur_rows, catalog, stats)
+            }
+            if ok {
               si += 1
               mode = 0
             } else {
@@ -5976,7 +6617,7 @@ fn exec_static_index_pipeline_into_sink(
             let rids = ucsr.row_ids
             let us0 = u_leaf.s0
             let ue0 = u_leaf.e0
-            let no_p = u_leaf.preds.is_empty()
+            let no_p = ((no_pred_mask >> si) & 1UL) != 0UL
             let mut p = cur_p[si]
             let phi = end_p[si]
             let mut found = false
@@ -5987,12 +6628,42 @@ fn exec_static_index_pipeline_into_sink(
                 p = phi
                 break
               }
-              if ur >= us0 &&
-                (no_p || eval_bound_preds_row(u_leaf, ur, catalog, stats)) {
-                cur_rows[u_leaf.leaf_id] = ur
-                cur_p[si] = p
-                found = true
-                break
+              if ur >= us0 {
+                let ok_p = if no_p {
+                  true
+                } else if u_leaf.pred_tag == 1 {
+                  let v = u_leaf.p_idata[ur]
+                  match u_leaf.p_iop {
+                    Eq => v == u_leaf.p_irhs
+                    Ne => v != u_leaf.p_irhs
+                    Lt => v < u_leaf.p_irhs
+                    Le => v <= u_leaf.p_irhs
+                    Gt => v > u_leaf.p_irhs
+                    Ge => v >= u_leaf.p_irhs
+                    _ => false
+                  }
+                } else if u_leaf.pred_tag == 2 {
+                  u_leaf.p_sdata[ur] == u_leaf.p_sdid
+                } else if u_leaf.pred_tag == 3 {
+                  let v = u_leaf.p_fdata[ur]
+                  match u_leaf.p_fop {
+                    Eq => v == u_leaf.p_frhs
+                    Ne => v != u_leaf.p_frhs
+                    Lt => v < u_leaf.p_frhs
+                    Le => v <= u_leaf.p_frhs
+                    Gt => v > u_leaf.p_frhs
+                    Ge => v >= u_leaf.p_frhs
+                    _ => false
+                  }
+                } else {
+                  eval_leaf_pred_fast(u_leaf, ur, catalog, stats)
+                }
+                if ok_p {
+                  cur_rows[u_leaf.leaf_id] = ur
+                  cur_p[si] = p
+                  found = true
+                  break
+                }
               }
             }
             if found {
@@ -6046,14 +6717,43 @@ fn exec_static_index_pipeline_into_sink(
               cur_p[si] = r_lo
               end_p[si] = r_hi
             }
-            let no_p = csr_leaf.preds.is_empty()
+            let no_p = ((no_pred_mask >> si) & 1UL) != 0UL
             let mut r = cur_p[si]
             let rhi = end_p[si]
             let mut found = false
             while r < rhi {
               let cr = r
               r += 1
-              if no_p || eval_bound_preds_row(csr_leaf, cr, catalog, stats) {
+              let ok_p = if no_p {
+                true
+              } else if csr_leaf.pred_tag == 1 {
+                let v = csr_leaf.p_idata[cr]
+                match csr_leaf.p_iop {
+                  Eq => v == csr_leaf.p_irhs
+                  Ne => v != csr_leaf.p_irhs
+                  Lt => v < csr_leaf.p_irhs
+                  Le => v <= csr_leaf.p_irhs
+                  Gt => v > csr_leaf.p_irhs
+                  Ge => v >= csr_leaf.p_irhs
+                  _ => false
+                }
+              } else if csr_leaf.pred_tag == 2 {
+                csr_leaf.p_sdata[cr] == csr_leaf.p_sdid
+              } else if csr_leaf.pred_tag == 3 {
+                let v = csr_leaf.p_fdata[cr]
+                match csr_leaf.p_fop {
+                  Eq => v == csr_leaf.p_frhs
+                  Ne => v != csr_leaf.p_frhs
+                  Lt => v < csr_leaf.p_frhs
+                  Le => v <= csr_leaf.p_frhs
+                  Gt => v > csr_leaf.p_frhs
+                  Ge => v >= csr_leaf.p_frhs
+                  _ => false
+                }
+              } else {
+                eval_leaf_pred_fast(csr_leaf, cr, catalog, stats)
+              }
+              if ok_p {
                 cur_rows[csr_leaf.leaf_id] = cr
                 cur_p[si] = r
                 found = true
@@ -6359,20 +7059,20 @@ fn exec_root_linear_into_sink(
                 } else if mult > 0 {
                   for a in 0..<sink.aggs.length() {
                     match sink.aggs[a] {
-                      HACountStar => sink.cnts[a][gid] += mult
+                      HACountStar => sink.cnt_arr(a)[gid] += mult
                       HACountCol(leaf_id=rl, ..) if leaf_in_array(
                           rl, right_all_leaves,
-                        ) => sink.cnts[a][gid] += mult
+                        ) => sink.cnt_arr(a)[gid] += mult
                       HACountCol(leaf_id=ll, col_vec=lcv, leaf_null=ln) => {
                         let rr = cur_rows[ll]
                         if (!ln || rr >= 0) && lcv.is_valid(rr) {
-                          sink.cnts[a][gid] += mult
+                          sink.cnt_arr(a)[gid] += mult
                         }
                       }
                       HASum(fe~, nonnull=true, ..) | HAAvg(fe~, nonnull=true) => {
-                        sink.sums[a][gid] += eval_hnum_nonnull(fe, cur_rows) *
+                        sink.sum_arr(a)[gid] += eval_hnum_nonnull(fe, cur_rows) *
                           mult.to_double()
-                        sink.cnts[a][gid] += mult
+                        sink.cnt_arr(a)[gid] += mult
                       }
                       _ =>
                         for _ in 0..<mult {
@@ -6576,7 +7276,7 @@ fn exec_root_linear_into_sink(
                       }
                     None =>
                       for cr_idx in r_lo..<r_hi {
-                        if eval_bound_preds_row(
+                        if eval_leaf_pred_fast(
                             csr_leaf, cr_idx, catalog, stats,
                           ) {
                           matched = true
@@ -6831,7 +7531,7 @@ fn exec_root_linear_into_sink(
               } else {
                 let mut gid = -1
                 for r in r_lo..<r_hi {
-                  if eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+                  if eval_leaf_pred_fast(csr_leaf, r, catalog, stats) {
                     cur_rows[csr_leaf.leaf_id] = r
                     if gid < 0 {
                       gid = sink.resolve_gid(cur_rows)
@@ -6848,7 +7548,7 @@ fn exec_root_linear_into_sink(
               }
             } else {
               for r in r_lo..<r_hi {
-                if no_preds || eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+                if no_preds || eval_leaf_pred_fast(csr_leaf, r, catalog, stats) {
                   cur_rows[csr_leaf.leaf_id] = r
                   sink.push_tuple(cur_rows)
                   if sink.stopped {
@@ -7368,7 +8068,7 @@ fn exec_root_linear_into_sink(
                       }
                     None =>
                       for r in r_lo..<r_hi {
-                        if eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+                        if eval_leaf_pred_fast(csr_leaf, r, catalog, stats) {
                           cur_rows[csr_leaf.leaf_id] = r
                           if gid < 0 {
                             gid = match direct_dict_pair {
@@ -7392,7 +8092,7 @@ fn exec_root_linear_into_sink(
                   Some((gl, gdi, fe)) =>
                     for r in r_lo..<r_hi {
                       if no_preds ||
-                        eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+                        eval_leaf_pred_fast(csr_leaf, r, catalog, stats) {
                         cur_rows[csr_leaf.leaf_id] = r
                         let did = gdi[cur_rows[gl]]
                         sink.cnt0[did] += 1
@@ -7403,7 +8103,7 @@ fn exec_root_linear_into_sink(
                   None =>
                     for r in r_lo..<r_hi {
                       if no_preds ||
-                        eval_bound_preds_row(csr_leaf, r, catalog, stats) {
+                        eval_leaf_pred_fast(csr_leaf, r, catalog, stats) {
                         cur_rows[csr_leaf.leaf_id] = r
                         match direct_dict_pair {
                           Some((gl, gdi)) =>
@@ -8457,8 +9157,8 @@ fn cmp_gid_slot(
     return if asc { raw } else { -raw }
   }
   let a = slot - g_arity
-  let ca = sink.cnts[a][ga]
-  let cb = sink.cnts[a][gb]
+  let ca = sink.cnt_arr(a)[ga]
+  let cb = sink.cnt_arr(a)[gb]
   match sink.aggs[a] {
     HACountStar | HACountCol(..) => {
       let raw = if ca < cb { -1 } else if ca > cb { 1 } else { 0 }
@@ -8473,8 +9173,8 @@ fn cmp_gid_slot(
       if nc != 2 {
         return nc
       }
-      let va = sink.sums[a][ga]
-      let vb = sink.sums[a][gb]
+      let va = sink.sum_arr(a)[ga]
+      let vb = sink.sum_arr(a)[gb]
       let raw = if va < vb { -1 } else if va > vb { 1 } else { 0 }
       if asc {
         raw
@@ -8487,8 +9187,8 @@ fn cmp_gid_slot(
       if nc != 2 {
         return nc
       }
-      let va = sink.sums[a][ga] / ca.to_double()
-      let vb = sink.sums[a][gb] / cb.to_double()
+      let va = sink.sum_arr(a)[ga] / ca.to_double()
+      let vb = sink.sum_arr(a)[gb] / cb.to_double()
       let raw = if va < vb { -1 } else if va > vb { 1 } else { 0 }
       if asc {
         raw
@@ -8515,8 +9215,8 @@ fn cmp_gid_slot(
       if nc != 2 {
         return nc
       }
-      let va = sink.sums[a][ga]
-      let vb = sink.sums[a][gb]
+      let va = sink.sum_arr(a)[ga]
+      let vb = sink.sum_arr(a)[gb]
       let raw = if va < vb { -1 } else if va > vb { 1 } else { 0 }
       if asc {
         raw
@@ -8563,22 +9263,22 @@ fn build_agg_val_at_slot(
     }
   }
   let a = slot - g_arity
-  let c = sink.cnts[a][g]
+  let c = sink.cnt_arr(a)[g]
   match sink.aggs[a] {
     HACountStar | HACountCol(..) => Int(c)
     HASum(is_int~, ..) =>
       if c == 0 {
         Null
       } else if is_int {
-        Int(sink.sums[a][g].to_int())
+        Int(sink.sum_arr(a)[g].to_int())
       } else {
-        Float(sink.sums[a][g])
+        Float(sink.sum_arr(a)[g])
       }
     HAAvg(..) =>
       if c == 0 {
         Null
       } else {
-        Float(sink.sums[a][g] / c.to_double())
+        Float(sink.sum_arr(a)[g] / c.to_double())
       }
     HAMinInt(..) | HAMaxInt(..) =>
       if c == 0 {
@@ -8590,7 +9290,7 @@ fn build_agg_val_at_slot(
       if c == 0 {
         Null
       } else {
-        Float(sink.sums[a][g])
+        Float(sink.sum_arr(a)[g])
       }
     HAMinStr(dict_vals~, ..) | HAMaxStr(dict_vals~, ..) =>
       if c == 0 {
@@ -8610,10 +9310,81 @@ fn build_agg_row_from_sink(
   agg_arity : Int32,
 ) -> Array[@types.Value] {
   let row = Array::make(agg_arity, @types.Value::Null)
-  for s in 0..<agg_arity {
-    row[s] = build_agg_val_at_slot(sink, g, g_arity, s)
+  if g_arity == 1 {
+    row[0] = match sink.gmode {
+      GScalar => Null
+      GUniqueDirect1(g_keys~, ..) => Int(g_keys[g])
+      GUniqueDirect2(g_k0~, ..) => Int(g_k0[g])
+      GStrDictDirect(dict_vals~, ..) => Str(dict_vals[g])
+      GStrDict1(dict_vals~, g_dids~, ..) => {
+        let did = g_dids[g]
+        if did >= 0 {
+          Str(dict_vals[did])
+        } else {
+          Null
+        }
+      }
+      GStreamInt1(g_keys~, g_nulls~, ..) | GHashInt1(g_keys~, g_nulls~, ..) =>
+        if g_nulls[g] {
+          Null
+        } else {
+          Int(g_keys[g])
+        }
+      GHashInt2(g_k0~, ..) => Int(g_k0[g])
+      GHash2(g_v0~, ..) => g_v0[g]
+    }
+  } else if g_arity == 2 {
+    row[0] = match sink.gmode {
+      GScalar => Null
+      GUniqueDirect2(g_k0~, ..) | GHashInt2(g_k0~, ..) => Int(g_k0[g])
+      GHash2(g_v0~, ..) => g_v0[g]
+      _ => Null
+    }
+    row[1] = match sink.gmode {
+      GScalar => Null
+      GUniqueDirect2(g_k1~, ..) | GHashInt2(g_k1~, ..) => Int(g_k1[g])
+      GHash2(g_v1~, ..) => g_v1[g]
+      _ => Null
+    }
   }
-  let _ = a_arity
+  for a in 0..<a_arity {
+    let c = sink.cnt_arr(a)[g]
+    row[g_arity + a] = match sink.aggs[a] {
+      HACountStar | HACountCol(..) => Int(c)
+      HASum(is_int~, ..) =>
+        if c == 0 {
+          Null
+        } else if is_int {
+          Int(sink.sum_arr(a)[g].to_int())
+        } else {
+          Float(sink.sum_arr(a)[g])
+        }
+      HAAvg(..) =>
+        if c == 0 {
+          Null
+        } else {
+          Float(sink.sum_arr(a)[g] / c.to_double())
+        }
+      HAMinInt(..) | HAMaxInt(..) =>
+        if c == 0 {
+          Null
+        } else {
+          Int(sink.ints[a][g])
+        }
+      HAMinFloat(..) | HAMaxFloat(..) =>
+        if c == 0 {
+          Null
+        } else {
+          Float(sink.sum_arr(a)[g])
+        }
+      HAMinStr(dict_vals~, ..) | HAMaxStr(dict_vals~, ..) =>
+        if c == 0 {
+          Null
+        } else {
+          Str(dict_vals[sink.ints[a][g]])
+        }
+    }
+  }
   row
 }
 
@@ -8656,7 +9427,7 @@ fn slot_is_null_in_sink(
     let a = slot - g_arity
     match sink.aggs[a] {
       HACountStar | HACountCol(..) => false
-      _ => sink.cnts[a][g] == 0
+      _ => sink.cnt_arr(a)[g] == 0
     }
   }
 }
@@ -8675,25 +9446,25 @@ fn eval_slot_cmp_lit_in_sink(
   }
   if slot >= g_arity {
     let a = slot - g_arity
-    let c = sink.cnts[a][g]
+    let c = sink.cnt_arr(a)[g]
     match (sink.aggs[a], lit) {
       (HACountStar, Int(rhs)) | (HACountCol(..), Int(rhs)) =>
         return eval_int_cmp(op, c, rhs)
       (HACountStar, Float(rhs)) | (HACountCol(..), Float(rhs)) =>
         return eval_float_cmp(op, c.to_double(), rhs)
       (HASum(..), Int(rhs)) =>
-        return c > 0 && eval_float_cmp(op, sink.sums[a][g], rhs.to_double())
+        return c > 0 && eval_float_cmp(op, sink.sum_arr(a)[g], rhs.to_double())
       (HASum(..), Float(rhs)) =>
-        return c > 0 && eval_float_cmp(op, sink.sums[a][g], rhs)
+        return c > 0 && eval_float_cmp(op, sink.sum_arr(a)[g], rhs)
       (HAAvg(..), Int(rhs)) =>
         return c > 0 &&
-          eval_float_cmp(op, sink.sums[a][g] / c.to_double(), rhs.to_double())
+          eval_float_cmp(op, sink.sum_arr(a)[g] / c.to_double(), rhs.to_double())
       (HAAvg(..), Float(rhs)) =>
-        return c > 0 && eval_float_cmp(op, sink.sums[a][g] / c.to_double(), rhs)
+        return c > 0 && eval_float_cmp(op, sink.sum_arr(a)[g] / c.to_double(), rhs)
       (HAMinInt(..), Int(rhs)) | (HAMaxInt(..), Int(rhs)) =>
         return c > 0 && eval_int_cmp(op, sink.ints[a][g], rhs)
       (HAMinFloat(..), Float(rhs)) | (HAMaxFloat(..), Float(rhs)) =>
-        return c > 0 && eval_float_cmp(op, sink.sums[a][g], rhs)
+        return c > 0 && eval_float_cmp(op, sink.sum_arr(a)[g], rhs)
       _ => ()
     }
   }
@@ -8779,7 +9550,7 @@ fn try_exec_holistic_prog(
   stats : @types.ExecStats,
 ) -> @types.QueryResult? raise @types.SqlOptError {
   let nleaves = prog.leaves.length()
-  let leaves : Array[HLeafBound] = []
+  let leaves : Array[HLeafBound] = Array::Array(capacity=nleaves)
   for i in 0..<nleaves {
     match bind_leaf_ir(prog.leaves[i], catalog) {
       Some(lb) => leaves.push(lb)
@@ -8792,7 +9563,7 @@ fn try_exec_holistic_prog(
     HGOneIR(base_col~, is_stream~, ..) => (is_stream, base_col, -1, 1)
     HGTwoIR(base0~, base1~, ..) => (false, base0, base1, 2)
   }
-  let haggs : Array[HAggKind] = []
+  let haggs : Array[HAggKind] = Array::Array(capacity=prog.aggs.length())
   for air in prog.aggs {
     match air {
       HACountStarIR => haggs.push(HACountStar)
@@ -8870,7 +9641,7 @@ fn try_exec_holistic_prog(
       }
     }
   }
-  let steps : Array[HLinearStep] = []
+  let steps : Array[HLinearStep] = Array::Array(capacity=8)
   let (dleaf, kh) = match
     compile_join_pipeline(
       prog.join_root,
@@ -8952,7 +9723,7 @@ fn try_exec_holistic_prog(
                 has_nulls~,
                 did_to_gid=FixedArray::make(nd, -1),
                 null_gid=-1,
-                g_dids=[],
+                g_dids=Array::Array(capacity=nd),
               ),
               if nd < 32 {
                 nd + 2
@@ -8976,8 +9747,16 @@ fn try_exec_holistic_prog(
                 last_isnull=false,
                 last_k=0,
                 last_gid=-1,
-                g_keys=[],
-                g_nulls=[],
+                g_keys=Array::Array(capacity=if max_groups > 0 && max_groups < 64 {
+                  max_groups + 2
+                } else {
+                  32
+                }),
+                g_nulls=Array::Array(capacity=if max_groups > 0 && max_groups < 64 {
+                  max_groups + 2
+                } else {
+                  32
+                }),
               ),
               if max_groups > 0 && max_groups < 64 {
                 max_groups + 2
@@ -8997,7 +9776,7 @@ fn try_exec_holistic_prog(
                 data~,
                 last_d_row=-1,
                 last_gid=-1,
-                g_keys=[],
+                g_keys=Array::Array(capacity=32),
               ),
               32,
             )
@@ -9016,8 +9795,8 @@ fn try_exec_holistic_prog(
                 has_last=false,
                 last_k=0,
                 last_gid=-1,
-                g_keys=[],
-                g_nulls=[],
+                g_keys=Array::Array(capacity=32),
+                g_nulls=Array::Array(capacity=32),
               ),
               32,
             )
@@ -9057,8 +9836,8 @@ fn try_exec_holistic_prog(
                 d1~,
                 last_d_row=-1,
                 last_gid=-1,
-                g_k0=[],
-                g_k1=[],
+                g_k0=Array::Array(capacity=32),
+                g_k1=Array::Array(capacity=32),
               ),
               32,
             )
@@ -9069,16 +9848,16 @@ fn try_exec_holistic_prog(
                 d0~,
                 leaf1~,
                 d1~,
-                ht_cap=128,
-                ht_keys=FixedArray::make(128, 0UL),
-                ht_gids=FixedArray::make(128, -1),
+                ht_cap=32,
+                ht_keys=FixedArray::make(32, 0UL),
+                ht_gids=FixedArray::make(32, -1),
                 has_last=false,
                 last_u=0UL,
                 last_gid=-1,
-                g_k0=[],
-                g_k1=[],
+                g_k0=Array::Array(capacity=32),
+                g_k1=Array::Array(capacity=32),
               ),
-              64,
+              32,
             )
           }
         }
@@ -9095,11 +9874,11 @@ fn try_exec_holistic_prog(
               leaf1~,
               cv1~,
               lnull1~,
-              ht_cap=64,
-              ht_keys=FixedArray::make(64, 0UL),
-              ht_gids=FixedArray::make(64, -1),
-              g_v0=[],
-              g_v1=[],
+              ht_cap=32,
+              ht_keys=FixedArray::make(32, 0UL),
+              ht_gids=FixedArray::make(32, -1),
+              g_v0=Array::Array(capacity=32),
+              g_v1=Array::Array(capacity=32),
             ),
             32,
           )
@@ -9152,7 +9931,7 @@ fn try_exec_holistic_prog(
   }
   let mut active_gids : Array[Int32] = match sink.gmode {
     GStrDictDirect(nd~, needs_seen~, seen~, ..) => {
-      let ag : Array[Int32] = []
+      let ag : Array[Int32] = Array::Array(capacity=nd)
       for d in 0..<nd {
         if (if needs_seen { seen[d] } else { sink.cnt0[d] > 0 }) {
           ag.push(d)
