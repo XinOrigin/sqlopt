@@ -143,6 +143,7 @@ python3 -m http.server 8080 -d web
 
 ## Documentation
 
+- [`README.zh-CN.md`](README.zh-CN.md) — 简体中文 README (installation, quickstart, 8-tier optimization table, verification commands, live demo, and documentation index).
 - [`BENCHMARK.md`](BENCHMARK.md) — Full `O0..O7` `native` & `wasm-gc` `moon bench` progression, `SF=20`/`SF=50` scaling, E2E latency, 3-stage planner throughput, and per-query `scale=2` tables.
 - [`CONFORMANCE.md`](CONFORMANCE.md) — Automated `SQLite 3.45.1` differential conformance report (`48/48` PASS across 12 TPC-H + 36 adversarial 3VL/NULL queries).
 - [`DESIGN.md`](DESIGN.md) — Deep dive into 6-state `NullAbs`, `DPhyp`, Cascades `Memo`, SWAR, `ColIndex`/`ClusteredCSR`/`UnclusteredCSR`, `HolisticProgram` push fusion, `70/70` Z3 goals, and `Audit-0`..`Audit-8`.
