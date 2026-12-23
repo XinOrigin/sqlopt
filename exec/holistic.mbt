@@ -1796,10 +1796,10 @@ fn HolisticAggSink::new(
   } else {
     []
   }
-  let cnts : Array[FixedArray[Int32]] = []
-  let sums : Array[FixedArray[Double]] = []
-  let ints : Array[FixedArray[Int32]] = []
-  let strs : Array[Array[String]] = []
+  let cnts : Array[FixedArray[Int32]] = Array::Array(capacity=m)
+  let sums : Array[FixedArray[Double]] = Array::Array(capacity=m)
+  let ints : Array[FixedArray[Int32]] = Array::Array(capacity=m)
+  let strs : Array[Array[String]] = Array::Array(capacity=m)
   for a in 0..<m {
     cnts.push(
       if a == 0 {
@@ -8779,7 +8779,7 @@ fn try_exec_holistic_prog(
   stats : @types.ExecStats,
 ) -> @types.QueryResult? raise @types.SqlOptError {
   let nleaves = prog.leaves.length()
-  let leaves : Array[HLeafBound] = []
+  let leaves : Array[HLeafBound] = Array::Array(capacity=nleaves)
   for i in 0..<nleaves {
     match bind_leaf_ir(prog.leaves[i], catalog) {
       Some(lb) => leaves.push(lb)
@@ -8792,7 +8792,7 @@ fn try_exec_holistic_prog(
     HGOneIR(base_col~, is_stream~, ..) => (is_stream, base_col, -1, 1)
     HGTwoIR(base0~, base1~, ..) => (false, base0, base1, 2)
   }
-  let haggs : Array[HAggKind] = []
+  let haggs : Array[HAggKind] = Array::Array(capacity=prog.aggs.length())
   for air in prog.aggs {
     match air {
       HACountStarIR => haggs.push(HACountStar)
@@ -8870,7 +8870,7 @@ fn try_exec_holistic_prog(
       }
     }
   }
-  let steps : Array[HLinearStep] = []
+  let steps : Array[HLinearStep] = Array::Array(capacity=4)
   let (dleaf, kh) = match
     compile_join_pipeline(
       prog.join_root,
@@ -8942,6 +8942,7 @@ fn try_exec_holistic_prog(
               nd,
             )
           } else {
+            let cap = if nd < 32 { nd + 2 } else { 32 }
             (
               GStrDict1(
                 leaf_id~,
@@ -8952,18 +8953,19 @@ fn try_exec_holistic_prog(
                 has_nulls~,
                 did_to_gid=FixedArray::make(nd, -1),
                 null_gid=-1,
-                g_dids=[],
+                g_dids=Array::Array(capacity=cap),
               ),
-              if nd < 32 {
-                nd + 2
-              } else {
-                32
-              },
+              cap,
             )
           }
         }
         IntCol(data~, valid~, has_nulls~) =>
           if is_stream {
+            let cap = if max_groups > 0 && max_groups < 64 {
+              max_groups + 2
+            } else {
+              32
+            }
             (
               GStreamInt1(
                 leaf_id~,
@@ -8976,14 +8978,10 @@ fn try_exec_holistic_prog(
                 last_isnull=false,
                 last_k=0,
                 last_gid=-1,
-                g_keys=[],
-                g_nulls=[],
+                g_keys=Array::Array(capacity=cap),
+                g_nulls=Array::Array(capacity=cap),
               ),
-              if max_groups > 0 && max_groups < 64 {
-                max_groups + 2
-              } else {
-                32
-              },
+              cap,
             )
           } else if !has_nulls &&
             prefix_1to1 &&
@@ -8997,7 +8995,7 @@ fn try_exec_holistic_prog(
                 data~,
                 last_d_row=-1,
                 last_gid=-1,
-                g_keys=[],
+                g_keys=Array::Array(capacity=32),
               ),
               32,
             )
@@ -9016,8 +9014,8 @@ fn try_exec_holistic_prog(
                 has_last=false,
                 last_k=0,
                 last_gid=-1,
-                g_keys=[],
-                g_nulls=[],
+                g_keys=Array::Array(capacity=32),
+                g_nulls=Array::Array(capacity=32),
               ),
               32,
             )
@@ -9057,8 +9055,8 @@ fn try_exec_holistic_prog(
                 d1~,
                 last_d_row=-1,
                 last_gid=-1,
-                g_k0=[],
-                g_k1=[],
+                g_k0=Array::Array(capacity=32),
+                g_k1=Array::Array(capacity=32),
               ),
               32,
             )
@@ -9075,8 +9073,8 @@ fn try_exec_holistic_prog(
                 has_last=false,
                 last_u=0UL,
                 last_gid=-1,
-                g_k0=[],
-                g_k1=[],
+                g_k0=Array::Array(capacity=64),
+                g_k1=Array::Array(capacity=64),
               ),
               64,
             )
@@ -9098,8 +9096,8 @@ fn try_exec_holistic_prog(
               ht_cap=64,
               ht_keys=FixedArray::make(64, 0UL),
               ht_gids=FixedArray::make(64, -1),
-              g_v0=[],
-              g_v1=[],
+              g_v0=Array::Array(capacity=32),
+              g_v1=Array::Array(capacity=32),
             ),
             32,
           )
@@ -9152,7 +9150,7 @@ fn try_exec_holistic_prog(
   }
   let mut active_gids : Array[Int32] = match sink.gmode {
     GStrDictDirect(nd~, needs_seen~, seen~, ..) => {
-      let ag : Array[Int32] = []
+      let ag : Array[Int32] = Array::Array(capacity=nd)
       for d in 0..<nd {
         if (if needs_seen { seen[d] } else { sink.cnt0[d] > 0 }) {
           ag.push(d)
@@ -9193,6 +9191,11 @@ fn try_exec_holistic_prog(
   }
   if having_unboxed && sort_fast && proj_fast {
     let dict_sorted_asc = sink.gmode is GStrDictDirect(..)
+    let stream_sorted_asc = match sink.gmode {
+      GStreamInt1(has_nulls=false, leaf_null=false, ..) => true
+      _ => false
+    }
+    let sorted_asc = dict_sorted_asc || stream_sorted_asc
     match prog.having {
       None => ()
       Some(hp) => {
@@ -9230,14 +9233,13 @@ fn try_exec_holistic_prog(
     if ng > 1 {
       let already_ordered = match prog.sort_ir {
         HSNone => true
-        HSSingleSlot(slot=0, asc=true) if dict_sorted_asc && g_arity == 1 =>
-          true
+        HSSingleSlot(slot=0, asc=true) if sorted_asc && g_arity == 1 => true
         _ => false
       }
       if !already_ordered {
         match prog.sort_ir {
           HSNone => ()
-          HSSingleSlot(slot=0, asc=false) if dict_sorted_asc && g_arity == 1 => {
+          HSSingleSlot(slot=0, asc=false) if sorted_asc && g_arity == 1 => {
             stats.sort_comparisons += @types.valid_word_count(ng)
             stats.logical_sort_cmps += ng
             let mut l = 0
