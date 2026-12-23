@@ -10,6 +10,12 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 - Interactive CLI REPL with CSV import/export.
 - Expanded SQLite differential conformance suite and Chinese documentation.
 
+## [0.13.0] — 2026-12-23
+
+### Note
+
+- First mooncakes.io release. The registry does not accept major versions greater than `0` before MoonBit 1.0 GA, so the `v1.3.0` content is published as `0.13.0`; the GitHub release remains `v1.3.0`.
+
 ## [1.3.0] — 2026-12-23
 
 ### Added
@@ -22,4 +28,5 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 - 4-target CI (`wasm`, `wasm-gc`, `js`, `native`) on Ubuntu, macOS, and Windows, plus formal verification, WasmGC smoke test, and SQLite conformance jobs.
 
 [Unreleased]: https://github.com/XinOrigin/sqlopt/compare/v1.3.0...HEAD
+[0.13.0]: https://mooncakes.io/docs/XinOrigin/sqlopt
 [1.3.0]: https://github.com/XinOrigin/sqlopt/releases/tag/v1.3.0

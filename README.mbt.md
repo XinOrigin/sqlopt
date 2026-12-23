@@ -18,6 +18,8 @@ moon add XinOrigin/sqlopt
 
 Import `"XinOrigin/sqlopt"` (and optionally `"XinOrigin/sqlopt/plan"` or `"XinOrigin/sqlopt/types"`) in your `moon.pkg`. Try the live browser workbench at **https://xinorigin.github.io/sqlopt/**.
 
+> **Version note**: mooncakes.io only accepts `0.x` versions before MoonBit 1.0 GA, so the registry package is published as **`0.13.0`** — the same content as GitHub release **`v1.3.0`**.
+
 It implements a complete **8-tier optimization hierarchy (`O0_Baseline` → `O7_HolisticFusion`)** combining **6-state `NullAbs` algebraic rewrites**, **correlated subquery unnesting**, **zero-sorting columnar `ANALYZE` (Top-K MCV + 16-bucket equi-depth histograms)**, **Moerkotte-Neumann `DPhyp` hypergraph bushy join enumeration**, **Columbia/Cascades top-down property-driven `Memo` search**, **64-bit SWAR validity-bitmap columnar execution**, **64-row ZoneMaps + $O(1)$ `ClusteredCSR` / `ColIndex` (`DenseIdentityPK`, `UniqueDirect`, `MultiCSR`) / lazy `UnclusteredCSR` + sorted `StrCol` dictionaries**, **data-free `HolisticProgram` Whole-Stage Push Fusion**, **`moon prove` (`Why3` + `Z3`) formally verified invariants (`70/70` goals across `22` live-wired theorems, 100% `prelude_proof_machine_int` overflow-checked)**, and **independent `SQLite 3.45.1` differential conformance (`48/48` passed)**.
 
 ---

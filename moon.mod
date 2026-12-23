@@ -1,6 +1,6 @@
 name = "XinOrigin/sqlopt"
 
-version = "1.3.0"
+version = "0.13.0"
 
 readme = "README.mbt.md"
 

@@ -43,7 +43,7 @@
 - [ ] **2. 加入官方选手群并修改群昵称**：按照 12 月赛事页面要求加入赛事群，将群昵称改为 `XinOrigin`（GitHub ID，避免影响奖金发放）。
 - [ ] **3. 注册并登录 MoonBit365**：使用飞书报名时填写的 GitHub 账号 `XinOrigin` 注册并登录 MoonBit365，否则无法发放 300 元 Token。
 - [ ] **4. 提交飞书初审报名表**：使用本文档第一节文案填写（表单最多可提交 3 次，可修改）。
-- [ ] **5. 发布到 mooncakes.io**：在本机执行 `moon login`（GitHub 账号 `XinOrigin`）后运行 `moon publish`，发布模块 `XinOrigin/sqlopt@1.3.0`；验收要求包含 Mooncakes 发布与 CI 覆盖。
+- [ ] **5. 发布到 mooncakes.io**：已执行 `moon login`（GitHub 账号 `XinOrigin`）。注册表在 MoonBit 1.0 正式版前只接受主版本为 `0` 的包，因此以 **`XinOrigin/sqlopt@0.13.0`** 发布（内容与 GitHub `v1.3.0` 一致）；验收要求包含 Mooncakes 发布与 CI 覆盖。
 - [x] **6. GitHub Actions 与 GitHub Pages 已配置**：
   - `.github/workflows/ci.yml`：Ubuntu / macOS / Windows 三平台 4 后端矩阵测试 + Windows MSVC native + `z3` `moon prove` + Node 22 WasmGC `js-string` 冒烟测试 + `scripts/sqlite_conformance.py` 全自动流水线。
   - `.github/workflows/pages.yml`：将 `web/` 部署到 GitHub Pages，在线 Live Demo：`https://xinorigin.github.io/sqlopt/`。
