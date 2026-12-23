@@ -319,14 +319,12 @@ fn build_join_ir(
         }
       }
       let lid = leaves.length()
-      let ci_fa = FixedArray::make(col_indices.length(), 0)
-      let out_slots : Array[HSlotIR] = Array::make(col_indices.length(), {
-        leaf_id: lid,
-        base_col: 0,
-      })
-      for i in 0..<col_indices.length() {
+      let nci = col_indices.length()
+      let ci_fa = FixedArray::make(nci, 0)
+      let out_slots : Array[HSlotIR] = Array(capacity=nci)
+      for i in 0..<nci {
         ci_fa[i] = col_indices[i]
-        out_slots[i] = { leaf_id: lid, base_col: col_indices[i], }
+        out_slots.push({ leaf_id: lid, base_col: col_indices[i], })
       }
       let preds : Array[HPredIR] = []
       let mut has_fb = false
@@ -517,7 +515,7 @@ fn build_join_node_ir(
   let out_slots : Array[HSlotIR] = if kind == Semi || kind == Anti {
     lslots
   } else {
-    let cs : Array[HSlotIR] = []
+    let cs : Array[HSlotIR] = Array(capacity=lslots.length() + rslots.length())
     for s in lslots {
       cs.push(s)
     }
@@ -682,6 +680,9 @@ fn filter_live_leaves_fa(
     if ((live_mask >> lid) & 1UL) != 0UL {
       cnt += 1
     }
+  }
+  if cnt == all_leaves.length() {
+    return all_leaves
   }
   if cnt == 0 {
     return []

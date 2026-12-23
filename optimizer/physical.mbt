@@ -7,24 +7,103 @@
 ///   into single-pass streaming `PHashJoin`s (`O(|L| + |R|)` instead of `O(|L| * |R|)`)
 
 ///|
-fn is_nonempty_side_expr(
-  expr : @plan.BExpr,
-  avail : Map[@plan.ColId, Bool],
+fn schema_has_col_linear(
+  schema : Array[@plan.ColMeta],
+  cid : @plan.ColId,
 ) -> Bool {
-  if @plan.contains_subquery(expr) {
-    return false
-  }
-  let cols : Map[@plan.ColId, Bool] = Map([])
-  @plan.collect_col_ids(expr, cols)
-  if cols.is_empty() {
-    return false
-  }
-  for cid, _ in cols {
-    if !avail.contains(cid) {
-      return false
+  for i in 0..<schema.length() {
+    if schema[i].col_id == cid {
+      return true
     }
   }
-  true
+  false
+}
+
+///|
+/// Returns `(has_subquery, has_col, all_cols_in_schema)` without allocating a `Map`.
+fn expr_side_check(
+  expr : @plan.BExpr,
+  schema : Array[@plan.ColMeta],
+) -> (Bool, Bool, Bool) {
+  match expr {
+    Lit(_) | OuterCol(_) => (false, false, true)
+    Col(cid) => (false, true, schema_has_col_linear(schema, cid))
+    Unary(op=_, e) => expr_side_check(e, schema)
+    Binary(op=_, l, r) => {
+      let (sl, hl, al) = expr_side_check(l, schema)
+      if sl {
+        return (true, false, false)
+      }
+      let (sr, hr, ar) = expr_side_check(r, schema)
+      (sr, hl || hr, al && ar)
+    }
+    InList(expr=e, negated=_, list~) => {
+      let (s0, h0, a0) = expr_side_check(e, schema)
+      if s0 {
+        return (true, false, false)
+      }
+      let mut has = h0
+      let mut all = a0
+      for item in list {
+        let (si, hi, ai) = expr_side_check(item, schema)
+        if si {
+          return (true, false, false)
+        }
+        has = has || hi
+        all = all && ai
+      }
+      (false, has, all)
+    }
+    CaseWhen(branches~, else_expr~) => {
+      let mut has = false
+      let mut all = true
+      for b in branches {
+        let (s0, h0, a0) = expr_side_check(b.0, schema)
+        if s0 {
+          return (true, false, false)
+        }
+        let (s1, h1, a1) = expr_side_check(b.1, schema)
+        if s1 {
+          return (true, false, false)
+        }
+        has = has || h0 || h1
+        all = all && a0 && a1
+      }
+      match else_expr {
+        Some(el) => {
+          let (se, he, ae) = expr_side_check(el, schema)
+          if se {
+            return (true, false, false)
+          }
+          (false, has || he, all && ae)
+        }
+        None => (false, has, all)
+      }
+    }
+    Coalesce(args) => {
+      let mut has = false
+      let mut all = true
+      for a in args {
+        let (sa, ha, aa) = expr_side_check(a, schema)
+        if sa {
+          return (true, false, false)
+        }
+        has = has || ha
+        all = all && aa
+      }
+      (false, has, all)
+    }
+    ExistsSubq(..) | InSubq(..) => (true, false, false)
+  }
+}
+
+///|
+fn is_nonempty_side_expr(
+  expr : @plan.BExpr,
+  schema : Array[@plan.ColMeta],
+) -> Bool {
+  let (has_subq, has_col, all_in) = expr_side_check(expr, schema)
+  !has_subq && has_col && all_in
 }
 
 ///|
@@ -42,19 +121,17 @@ pub fn extract_equi_join_keys(
   match cond {
     None => return (lkeys, rkeys, None)
     Some(c) => {
-      let l_avail = schema_col_set(lschema)
-      let r_avail = schema_col_set(rschema)
       let parts : Array[@plan.BExpr] = []
       @plan.split_conjuncts(c, parts)
       for p in parts {
         match p {
           Binary(op=Eq, a, b) =>
-            if is_nonempty_side_expr(a, l_avail) &&
-              is_nonempty_side_expr(b, r_avail) {
+            if is_nonempty_side_expr(a, lschema) &&
+              is_nonempty_side_expr(b, rschema) {
               lkeys.push(a)
               rkeys.push(b)
-            } else if is_nonempty_side_expr(b, l_avail) &&
-              is_nonempty_side_expr(a, r_avail) {
+            } else if is_nonempty_side_expr(b, lschema) &&
+              is_nonempty_side_expr(a, rschema) {
               lkeys.push(b)
               rkeys.push(a)
             } else {
@@ -86,18 +163,42 @@ pub fn build_hash_or_nl_join(
   rec_sub : (@plan.LogicalPlan) -> @plan.PhysicalPlan raise @types.SqlOptError,
   allow_cbo~ : Bool = false,
 ) -> @plan.PhysicalPlan raise @types.SqlOptError {
-  let combined_schema : Array[@plan.ColMeta] = []
-  for c in lschema {
-    combined_schema.push(c)
-  }
-  for c in rschema {
-    combined_schema.push(c)
-  }
-  let lc = lphys.cost()
-  let rc = rphys.cost()
   let (lkeys_b, rkeys_b, residual_b) = extract_equi_join_keys(
     cond, lschema, rschema,
   )
+  build_hash_or_nl_join_keys(
+    lphys,
+    rphys,
+    lschema,
+    rschema,
+    kind,
+    cond,
+    lkeys_b,
+    rkeys_b,
+    residual_b,
+    est_rows_override,
+    rec_sub,
+    allow_cbo~,
+  )
+}
+
+///|
+fn build_hash_or_nl_join_keys(
+  lphys : @plan.PhysicalPlan,
+  rphys : @plan.PhysicalPlan,
+  lschema : Array[@plan.ColMeta],
+  rschema : Array[@plan.ColMeta],
+  kind : @sql.JoinKind,
+  cond : @plan.BExpr?,
+  lkeys_b : Array[@plan.BExpr],
+  rkeys_b : Array[@plan.BExpr],
+  residual_b : @plan.BExpr?,
+  est_rows_override : Double?,
+  rec_sub : (@plan.LogicalPlan) -> @plan.PhysicalPlan raise @types.SqlOptError,
+  allow_cbo~ : Bool = false,
+) -> @plan.PhysicalPlan raise @types.SqlOptError {
+  let lc = lphys.cost()
+  let rc = rphys.cost()
   if kind != Cross && lkeys_b.length() > 0 {
     let left_keys : Array[@plan.PExpr] = []
     for lk in lkeys_b {
@@ -108,7 +209,18 @@ pub fn build_hash_or_nl_join(
       right_keys.push(@plan.compile_pexpr(rk, rschema, rec_sub))
     }
     let residual : @plan.PExpr? = match residual_b {
-      Some(rb) => Some(@plan.compile_pexpr(rb, combined_schema, rec_sub))
+      Some(rb) => {
+        let combined_schema : Array[@plan.ColMeta] = Array(
+          capacity=lschema.length() + rschema.length(),
+        )
+        for c in lschema {
+          combined_schema.push(c)
+        }
+        for c in rschema {
+          combined_schema.push(c)
+        }
+        Some(@plan.compile_pexpr(rb, combined_schema, rec_sub))
+      }
       None => None
     }
     let est_rows = match est_rows_override {
@@ -202,7 +314,18 @@ pub fn build_hash_or_nl_join(
     )
   } else {
     let pcond : @plan.PExpr? = match cond {
-      Some(c) => Some(@plan.compile_pexpr(c, combined_schema, rec_sub))
+      Some(c) => {
+        let combined_schema : Array[@plan.ColMeta] = Array(
+          capacity=lschema.length() + rschema.length(),
+        )
+        for col in lschema {
+          combined_schema.push(col)
+        }
+        for col in rschema {
+          combined_schema.push(col)
+        }
+        Some(@plan.compile_pexpr(c, combined_schema, rec_sub))
+      }
       None => None
     }
     let raw_pairs = lc.est_rows * rc.est_rows

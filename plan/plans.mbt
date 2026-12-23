@@ -242,17 +242,120 @@ pub(all) struct BoundQuery {
 }
 
 ///|
+fn find_schema_slot_linear(schema : Array[ColMeta], cid : ColId) -> Int32? {
+  for i in 0..<schema.length() {
+    if schema[i].col_id == cid {
+      return Some(i)
+    }
+  }
+  None
+}
+
+///|
+fn compile_pexpr_linear(
+  expr : BExpr,
+  schema : Array[ColMeta],
+  subplan_compiler : (LogicalPlan) -> PhysicalPlan raise @types.SqlOptError,
+) -> PExpr raise @types.SqlOptError {
+  match expr {
+    Lit(v) => PLit(v)
+    Col(cid) =>
+      match find_schema_slot_linear(schema, cid) {
+        Some(idx) => PSlot(idx)
+        None =>
+          raise @types.PlanError(
+            "Unresolved ColId #" + cid.id.to_string() + " during slot lowering",
+          )
+      }
+    OuterCol(cid) => POuter(cid)
+    Unary(op~, e) =>
+      PUnary(op~, compile_pexpr_linear(e, schema, subplan_compiler))
+    Binary(op~, l, r) =>
+      PBinary(
+        op~,
+        compile_pexpr_linear(l, schema, subplan_compiler),
+        compile_pexpr_linear(r, schema, subplan_compiler),
+      )
+    InList(expr=e, negated~, list~) => {
+      let plist : Array[PExpr] = []
+      for item in list {
+        plist.push(compile_pexpr_linear(item, schema, subplan_compiler))
+      }
+      PInList(
+        expr=compile_pexpr_linear(e, schema, subplan_compiler),
+        negated~,
+        list=plist,
+      )
+    }
+    CaseWhen(branches~, else_expr~) => {
+      let pb : Array[(PExpr, PExpr)] = []
+      for b in branches {
+        pb.push(
+          (
+            compile_pexpr_linear(b.0, schema, subplan_compiler),
+            compile_pexpr_linear(b.1, schema, subplan_compiler),
+          ),
+        )
+      }
+      let pel = match else_expr {
+        Some(el) => Some(compile_pexpr_linear(el, schema, subplan_compiler))
+        None => None
+      }
+      PCaseWhen(branches=pb, else_expr=pel)
+    }
+    Coalesce(args) => {
+      let pargs : Array[PExpr] = []
+      for a in args {
+        pargs.push(compile_pexpr_linear(a, schema, subplan_compiler))
+      }
+      PCoalesce(pargs)
+    }
+    ExistsSubq(negated~, subquery~) => {
+      let outer_cols : Map[ColId, Bool] = Map([])
+      collect_outer_cols_in_plan(subquery, outer_cols)
+      let bindings : Array[(ColId, Int32)] = []
+      for cid, _ in outer_cols {
+        match find_schema_slot_linear(schema, cid) {
+          Some(idx) => bindings.push((cid, idx))
+          None => ()
+        }
+      }
+      let sp = subplan_compiler(subquery)
+      PExistsSubq(negated~, outer_bindings=bindings, subplan=sp)
+    }
+    InSubq(expr=e, negated~, subquery~) => {
+      let outer_cols : Map[ColId, Bool] = Map([])
+      collect_outer_cols_in_plan(subquery, outer_cols)
+      let bindings : Array[(ColId, Int32)] = []
+      for cid, _ in outer_cols {
+        match find_schema_slot_linear(schema, cid) {
+          Some(idx) => bindings.push((cid, idx))
+          None => ()
+        }
+      }
+      let pe = compile_pexpr_linear(e, schema, subplan_compiler)
+      let sp = subplan_compiler(subquery)
+      PInSubq(expr=pe, negated~, outer_bindings=bindings, subplan=sp)
+    }
+  }
+}
+
+///|
 /// Compile a `BExpr` against a schema `Array[ColMeta]` into a fast slot-indexed `PExpr`.
 pub fn compile_pexpr(
   expr : BExpr,
   schema : Array[ColMeta],
   subplan_compiler : (LogicalPlan) -> PhysicalPlan raise @types.SqlOptError,
 ) -> PExpr raise @types.SqlOptError {
-  let slot_map : Map[ColId, Int32] = Map([])
-  for i in 0..<schema.length() {
-    slot_map[schema[i].col_id] = i
+  if schema.length() <= 32 {
+    compile_pexpr_linear(expr, schema, subplan_compiler)
+  } else {
+    let slot_map : Map[ColId, Int32] = Map([])
+    for i in 0..<schema.length() {
+      slot_map[schema[i].col_id] = i
+    }
+    compile_pexpr_with_map(expr, slot_map, subplan_compiler)
   }
-  compile_pexpr_with_map(expr, slot_map, subplan_compiler)
 }
 
 ///|

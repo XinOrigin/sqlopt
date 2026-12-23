@@ -38,6 +38,7 @@ priv struct VecMemoGroup {
   mut lower_bound_cost : Double
   exprs : Array[VecMemoExpr]
   winners : Array[VecWinner]
+  mut any_winner_idx : Int32
 }
 
 ///|
@@ -421,8 +422,9 @@ fn VecArenaCtx::get_or_create_group(
     rel_set: rs,
     est_rows: 1.0,
     lower_bound_cost: 0.0,
-    exprs: [],
-    winners: [],
+    exprs: Array(capacity=2),
+    winners: Array(capacity=1),
+    any_winner_idx: -1,
   })
   self.mask_to_gid[idx] = gid
   gid
@@ -589,8 +591,8 @@ fn collect_expr_rel_mask_fast(
 
 ///|
 priv struct HolisticArenaInfo {
-  leaf_ord_eq : FixedArray[Int32]
-  leaf_ord_asc : FixedArray[Bool]
+  ord_asc_mask : FixedArray[UInt64]
+  ord_desc_mask : FixedArray[UInt64]
   min_sort_cost : FixedArray[Double]
 }
 
@@ -602,43 +604,46 @@ fn build_holistic_arena_info(
   ],
 ) -> HolisticArenaInfo {
   let k = leaves.length()
-  let leaf_ord_eq = FixedArray::make(k, -1)
-  let leaf_ord_asc = FixedArray::make(k, true)
+  let n_eq = ctx.col_eq_root.length()
+  let ord_asc_mask = FixedArray::make(n_eq, 0UL)
+  let ord_desc_mask = FixedArray::make(n_eq, 0UL)
   for i in 0..<k {
     let ord = leaves[i].2
     if !ord.is_empty() {
       let cid = ord[0].col_id.id
-      if cid >= 0 && cid < ctx.col_eq_root.length() {
-        leaf_ord_eq[i] = ctx.col_eq_root[cid]
-        leaf_ord_asc[i] = ord[0].asc
+      if cid >= 0 && cid < n_eq {
+        let eq = ctx.col_eq_root[cid]
+        if eq >= 0 && eq < n_eq {
+          if ord[0].asc {
+            ord_asc_mask[eq] = ord_asc_mask[eq] | (1UL << i)
+          } else {
+            ord_desc_mask[eq] = ord_desc_mask[eq] | (1UL << i)
+          }
+        }
       }
     }
   }
   let ng = ctx.groups.length()
   let min_sort_cost = FixedArray::make(ng, 1.0e30)
-  let arena_cap = ctx.mask_to_gid.length()
-  for m_idx in 1..<arena_cap {
-    let gid = ctx.mask_to_gid[m_idx]
-    if gid >= 0 {
-      let grp = ctx.groups[gid]
-      let mut ms = approx_sort_cost(grp.est_rows)
-      for expr in grp.exprs {
-        match expr {
-          VLeafScan(..) => ()
-          VInnerJoin(left_gid~, right_gid~, ..) => {
-            if min_sort_cost[left_gid] < ms {
-              ms = min_sort_cost[left_gid]
-            }
-            if min_sort_cost[right_gid] < ms {
-              ms = min_sort_cost[right_gid]
-            }
+  for gid in 0..<ng {
+    let grp = ctx.groups[gid]
+    let mut ms = approx_sort_cost(grp.est_rows)
+    for expr in grp.exprs {
+      match expr {
+        VLeafScan(..) => ()
+        VInnerJoin(left_gid~, right_gid~, ..) => {
+          if min_sort_cost[left_gid] < ms {
+            ms = min_sort_cost[left_gid]
+          }
+          if min_sort_cost[right_gid] < ms {
+            ms = min_sort_cost[right_gid]
           }
         }
       }
-      min_sort_cost[gid] = ms
     }
+    min_sort_cost[gid] = ms
   }
-  { leaf_ord_eq, leaf_ord_asc, min_sort_cost, }
+  { ord_asc_mask, ord_desc_mask, min_sort_cost, }
 }
 
 ///|
@@ -671,15 +676,50 @@ fn group_may_deliver_naturally(
       }
     }
   }
-  let mut bits = ctx.groups[gid].rel_set.bits
-  while bits != 0UL {
-    let i = bits.ctz()
-    if info.leaf_ord_eq[i] == target_eq && info.leaf_ord_asc[i] == lead.asc {
-      return true
-    }
-    bits = bits & (bits - 1UL)
+  let mask = if lead.asc {
+    info.ord_asc_mask[target_eq]
+  } else {
+    info.ord_desc_mask[target_eq]
   }
-  false
+  (ctx.groups[gid].rel_set.bits & mask) != 0UL
+}
+
+///|
+fn group_may_deliver_naturally_bits(
+  col_eq_root : FixedArray[Int32],
+  root_bits : UInt64,
+  info_opt : HolisticArenaInfo?,
+  req_order : Array[@plan.SortKey],
+) -> Bool {
+  let info = match info_opt {
+    Some(x) => x
+    None => return true
+  }
+  if req_order.is_empty() {
+    return true
+  }
+  let lead = req_order[0]
+  if lead.col_id.id < 0 || lead.col_id.id >= col_eq_root.length() {
+    return false
+  }
+  let target_eq = col_eq_root[lead.col_id.id]
+  if req_order.length() > 1 {
+    for j in 1..<req_order.length() {
+      let cj = req_order[j].col_id.id
+      if cj < 0 ||
+        cj >= col_eq_root.length() ||
+        col_eq_root[cj] != target_eq ||
+        req_order[j].asc != lead.asc {
+        return false
+      }
+    }
+  }
+  let mask = if lead.asc {
+    info.ord_asc_mask[target_eq]
+  } else {
+    info.ord_desc_mask[target_eq]
+  }
+  (root_bits & mask) != 0UL
 }
 
 ///|
@@ -717,16 +757,56 @@ fn group_lead_order_lb_cost(
   let base_lb = grp.lower_bound_cost
   if col_id.id >= 0 && col_id.id < ctx.col_eq_root.length() {
     let target_eq = ctx.col_eq_root[col_id.id]
-    let mut bits = grp.rel_set.bits
-    while bits != 0UL {
-      let i = bits.ctz()
-      if info.leaf_ord_eq[i] == target_eq && info.leaf_ord_asc[i] == asc {
-        return base_lb
-      }
-      bits = bits & (bits - 1UL)
+    let mask = if asc {
+      info.ord_asc_mask[target_eq]
+    } else {
+      info.ord_desc_mask[target_eq]
+    }
+    if (grp.rel_set.bits & mask) != 0UL {
+      return base_lb
     }
   }
   base_lb + info.min_sort_cost[gid]
+}
+
+///|
+fn try_stream_arena(
+  box : Array[VecArenaCtx],
+  info_opt : HolisticArenaInfo?,
+  rgid : Int32,
+  stream_req : Array[@plan.SortKey],
+  hash_ub : Double,
+  child_est_rows : Double,
+  enable_pruning : Bool,
+  sg : Int32,
+  se : Int32,
+  st : Int32,
+  sp : Int32,
+) -> CascadesPlanResult? raise @types.SqlOptError {
+  let ctx = box[0]
+  let stream_local_lb = if child_est_rows > 0.0 {
+    child_est_rows * 0.20
+  } else {
+    0.0
+  }
+  let child_ub = hash_ub - stream_local_lb
+  if child_ub <= 0.0 ||
+    (enable_pruning && ctx.groups[rgid].lower_bound_cost >= child_ub) {
+    return None
+  }
+  match optimize_group_holistic(ctx, info_opt, rgid, stream_req, child_ub) {
+    Some(w) =>
+      Some({
+        physical: w.0,
+        schema: w.1,
+        delivered_order: w.2,
+        memo_groups: sg + ctx.groups.length(),
+        memo_exprs: se + ctx.total_exprs,
+        tasks_explored: st + ctx.tasks_explored,
+        branches_pruned: sp + ctx.branches_pruned,
+      })
+    None => None
+  }
 }
 
 ///|
@@ -738,18 +818,10 @@ fn optimize_group_holistic(
   cost_limit : Double,
 ) -> (@plan.PhysicalPlan, Array[@plan.ColMeta], Array[@plan.SortKey])? raise @types.SqlOptError {
   let grp = ctx.groups[gid]
-  let entry_lb = group_order_lb_cost(ctx, info, gid, req_order)
-  if ctx.enable_pruning && entry_lb >= cost_limit {
-    ctx.branches_pruned += 1
-    return None
-  }
-
   let mut cache_idx = -1
-  if req_order.is_empty() &&
-    !grp.winners.is_empty() &&
-    grp.winners[0].req_order.is_empty() {
-    cache_idx = 0
-    match grp.winners[0].solved {
+  if req_order.is_empty() && grp.any_winner_idx >= 0 {
+    cache_idx = grp.any_winner_idx
+    match grp.winners[cache_idx].solved {
       Some(win) =>
         return if win.0.cost().total_cost < cost_limit {
           Some(win)
@@ -757,7 +829,8 @@ fn optimize_group_holistic(
           None
         }
       None =>
-        if ctx.enable_pruning && cost_limit <= grp.winners[0].failed_bound {
+        if ctx.enable_pruning &&
+          cost_limit <= grp.winners[cache_idx].failed_bound {
           ctx.branches_pruned += 1
           return None
         }
@@ -784,7 +857,15 @@ fn optimize_group_holistic(
     }
   }
   if cache_idx < 0 {
+    let entry_lb = group_order_lb_cost(ctx, info, gid, req_order)
+    if ctx.enable_pruning && entry_lb >= cost_limit {
+      ctx.branches_pruned += 1
+      return None
+    }
     cache_idx = grp.winners.length()
+    if req_order.is_empty() {
+      grp.any_winner_idx = cache_idx
+    }
     grp.winners.push({
       req_order: req_order.copy(),
       solved: None,
@@ -1118,27 +1199,65 @@ fn optimize_group_holistic(
                           0.0
                         })
                       if !is_holistic || est_total < best_cost {
-                        let comb_sch : Array[@plan.ColMeta] = []
-                        for c in lsch {
-                          comb_sch.push(c)
-                        }
-                        for c in rsch {
-                          comb_sch.push(c)
-                        }
-                        match
-                          enforce_sort_order_uf(
-                            cand,
-                            comb_sch,
+                        if req_order.is_empty() {
+                          if cand.cost().total_cost < best_cost {
+                            let comb_sch : Array[@plan.ColMeta] = Array(
+                              capacity=lsch.length() + rsch.length(),
+                            )
+                            for c in lsch {
+                              comb_sch.push(c)
+                            }
+                            for c in rsch {
+                              comb_sch.push(c)
+                            }
+                            best_cost = cand.cost().total_cost
+                            best_win = Some((cand, comb_sch, deliv_hj))
+                          }
+                        } else if order_satisfies_uf(
                             deliv_hj,
                             req_order,
                             ctx.col_eq_root,
                           ) {
-                          Some((enforced_p, final_ord)) =>
-                            if enforced_p.cost().total_cost < best_cost {
-                              best_cost = enforced_p.cost().total_cost
-                              best_win = Some((enforced_p, comb_sch, final_ord))
+                          if cand.cost().total_cost < best_cost {
+                            let comb_sch : Array[@plan.ColMeta] = Array(
+                              capacity=lsch.length() + rsch.length(),
+                            )
+                            for c in lsch {
+                              comb_sch.push(c)
                             }
-                          None => ()
+                            for c in rsch {
+                              comb_sch.push(c)
+                            }
+                            best_cost = cand.cost().total_cost
+                            best_win = Some((cand, comb_sch, deliv_hj))
+                          }
+                        } else {
+                          let comb_sch : Array[@plan.ColMeta] = Array(
+                            capacity=lsch.length() + rsch.length(),
+                          )
+                          for c in lsch {
+                            comb_sch.push(c)
+                          }
+                          for c in rsch {
+                            comb_sch.push(c)
+                          }
+                          match
+                            enforce_sort_order_uf(
+                              cand,
+                              comb_sch,
+                              deliv_hj,
+                              req_order,
+                              ctx.col_eq_root,
+                            ) {
+                            Some((enforced_p, final_ord)) =>
+                              if enforced_p.cost().total_cost < best_cost {
+                                best_cost = enforced_p.cost().total_cost
+                                best_win = Some(
+                                  (enforced_p, comb_sch, final_ord),
+                                )
+                              }
+                            None => ()
+                          }
                         }
                       } else {
                         ctx.branches_pruned += 1
@@ -1192,14 +1311,13 @@ fn optimize_group_holistic(
             verified_join_prune(lg_ord_lb, rg_ord_lb, merge_local, best_cost) {
             ctx.branches_pruned += 1
           } else {
-            let req_l : Array[@plan.SortKey] = []
-            let req_r : Array[@plan.SortKey] = []
-            let key_asc : Array[Bool] = []
-            for k in 0..<lkeys_col.length() {
+            let nkeys = lkeys_col.length()
+            let req_l : Array[@plan.SortKey] = Array(capacity=nkeys)
+            let req_r : Array[@plan.SortKey] = Array(capacity=nkeys)
+            for k in 0..<nkeys {
               let asc = if k == 0 { lead_asc } else { true }
               req_l.push({ col_id: lkeys_col[k], asc, })
               req_r.push({ col_id: rkeys_col[k], asc, })
-              key_asc.push(asc)
             }
             let budget_l = best_cost - rg_ord_lb - merge_local
             match
@@ -1243,16 +1361,20 @@ fn optimize_group_holistic(
                         }
                       }
                       if slots_ok {
-                        let comb_sch : Array[@plan.ColMeta] = []
-                        for c in lsch {
-                          comb_sch.push(c)
-                        }
-                        for c in rsch {
-                          comb_sch.push(c)
-                        }
+                        let mut comb_sch_opt : Array[@plan.ColMeta]? = None
                         let res_p : @plan.PExpr? = if !has_residual {
                           None
                         } else {
+                          let comb_sch : Array[@plan.ColMeta] = Array(
+                            capacity=lsch.length() + rsch.length(),
+                          )
+                          for c in lsch {
+                            comb_sch.push(c)
+                          }
+                          for c in rsch {
+                            comb_sch.push(c)
+                          }
+                          comb_sch_opt = Some(comb_sch)
                           let (_, _, res_b) = extract_equi_join_keys(
                             cond, lsch, rsch,
                           )
@@ -1267,6 +1389,10 @@ fn optimize_group_holistic(
                         let res_cpu = match res_p {
                           Some(_) => grp.est_rows * 0.25
                           None => 0.0
+                        }
+                        let key_asc : Array[Bool] = Array(capacity=nkeys)
+                        for k in 0..<nkeys {
+                          key_asc.push(if k == 0 { lead_asc } else { true })
                         }
                         let mj = @plan.PhysicalPlan::PMergeJoin(
                           left=lp,
@@ -1286,20 +1412,54 @@ fn optimize_group_holistic(
                             res_cpu,
                           },
                         )
-                        match
-                          enforce_sort_order_uf(
-                            mj,
-                            comb_sch,
-                            l_ord,
-                            req_order,
-                            ctx.col_eq_root,
-                          ) {
-                          Some((enforced_p, final_ord)) =>
-                            if enforced_p.cost().total_cost < best_cost {
-                              best_cost = enforced_p.cost().total_cost
-                              best_win = Some((enforced_p, comb_sch, final_ord))
+                        if !has_residual &&
+                          order_satisfies_uf(l_ord, req_order, ctx.col_eq_root) {
+                          if mj.cost().total_cost < best_cost {
+                            let comb_sch : Array[@plan.ColMeta] = Array(
+                              capacity=lsch.length() + rsch.length(),
+                            )
+                            for c in lsch {
+                              comb_sch.push(c)
                             }
-                          None => ()
+                            for c in rsch {
+                              comb_sch.push(c)
+                            }
+                            best_cost = mj.cost().total_cost
+                            best_win = Some((mj, comb_sch, l_ord))
+                          }
+                        } else {
+                          let comb_sch = match comb_sch_opt {
+                            Some(cs) => cs
+                            None => {
+                              let cs : Array[@plan.ColMeta] = Array(
+                                capacity=lsch.length() + rsch.length(),
+                              )
+                              for c in lsch {
+                                cs.push(c)
+                              }
+                              for c in rsch {
+                                cs.push(c)
+                              }
+                              cs
+                            }
+                          }
+                          match
+                            enforce_sort_order_uf(
+                              mj,
+                              comb_sch,
+                              l_ord,
+                              req_order,
+                              ctx.col_eq_root,
+                            ) {
+                            Some((enforced_p, final_ord)) =>
+                              if enforced_p.cost().total_cost < best_cost {
+                                best_cost = enforced_p.cost().total_cost
+                                best_win = Some(
+                                  (enforced_p, comb_sch, final_ord),
+                                )
+                              }
+                            None => ()
+                          }
                         }
                       }
                     }
@@ -1836,6 +1996,12 @@ fn build_holistic_arena_ctx(
   let adj_mask = FixedArray::make(k, 0UL)
   let hyper_edges : Array[HyperEdge] = []
   let mut has_hyper = false
+  for p in closed {
+    if collect_expr_rel_mask_fast(p, col_to_v).popcnt() >= 3 {
+      has_hyper = true
+      break
+    }
+  }
   let mut leaf_extra_opt : Array[Array[@plan.BExpr]]? = None
 
   for p in closed {
@@ -1874,12 +2040,13 @@ fn build_holistic_arena_ctx(
         let v = (m_bits & (m_bits - 1UL)).ctz()
         adj_mask[u] = adj_mask[u] | (1UL << v)
         adj_mask[v] = adj_mask[v] | (1UL << u)
-        hyper_edges.push({
-          u_set: @plan.RelSet::singleton(u),
-          v_set: @plan.RelSet::singleton(v),
-        })
+        if has_hyper {
+          hyper_edges.push({
+            u_set: @plan.RelSet::singleton(u),
+            v_set: @plan.RelSet::singleton(v),
+          })
+        }
       } else {
-        has_hyper = true
         let elems = relset_elements_asc(rmask)
         let rest_len = if deg - 1 > 8 { 8 } else { deg - 1 }
         let full_sub = (1 << rest_len) - 1
@@ -2020,8 +2187,8 @@ fn build_holistic_arena_ctx(
     }
     let s_union = s1.union(s2)
     let idx_u = s_union.bits.to_int()
-    let fast_lk_cids : Array[@plan.ColId] = []
-    let fast_rk_cids : Array[@plan.ColId] = []
+    let fast_lk_cids : Array[@plan.ColId] = Array(capacity=2)
+    let fast_rk_cids : Array[@plan.ColId] = Array(capacity=2)
     let mut app_opt : Array[@plan.BExpr]? = None
     let mut all_pure_col_eq = true
     for jp in preds {
@@ -2542,15 +2709,15 @@ fn optimize_holistic_core(
         }
       }
 
-      let mut shared_arena : (
-        VecArenaCtx,
-        HolisticArenaInfo?,
-        Int32,
-        Int32,
-        Int32,
-        Int32,
-        Int32,
-      )? = None
+      let arena_ctx_box : Array[VecArenaCtx] = Array(capacity=1)
+      let mut arena_info_opt : HolisticArenaInfo? = None
+      let mut arena_rgid = -1
+      let mut arena_root_bits = 0UL
+      let mut arena_col_eq_root : FixedArray[Int32] = FixedArray::make(0, 0)
+      let mut arena_sg = 0
+      let mut arena_se = 0
+      let mut arena_st = 0
+      let mut arena_sp = 0
       let mut any_leaf_ordered = false
       let child_any = match input {
         LJoin(kind=Inner | Cross, ..) => {
@@ -2586,7 +2753,15 @@ fn optimize_holistic_core(
             let (ctx, info, rgid) = build_holistic_arena_ctx(
               leaves, raw_conjuncts, stats, rec_sub, enable_pruning, use_holistic,
             )
-            shared_arena = Some((ctx, info, rgid, sg, se, st, sp))
+            arena_ctx_box.push(ctx)
+            arena_info_opt = info
+            arena_rgid = rgid
+            arena_root_bits = ctx.groups[rgid].rel_set.bits
+            arena_col_eq_root = ctx.col_eq_root
+            arena_sg = sg
+            arena_se = se
+            arena_st = st
+            arena_sp = sp
             let win_any = match
               optimize_group_holistic(ctx, info, rgid, [], 1.0e30) {
               Some(w) => w
@@ -2728,69 +2903,46 @@ fn optimize_holistic_core(
             empty_eq,
           ) {
           Some(child_any)
-        } else {
-          match shared_arena {
-            Some((ctx, info, rgid, sg, se, st, sp)) => {
-              let can_beat_hash = !use_holistic ||
-                req_covered_by_groups ||
-                group_may_deliver_naturally(ctx, info, rgid, stream_req)
-              if !can_beat_hash {
-                None
-              } else {
-                let hash_ub = hash_final.cost().total_cost
-                let stream_local_lb = if child_any.physical.cost().est_rows >
-                  0.0 {
-                  child_any.physical.cost().est_rows * 0.20
-                } else {
-                  0.0
-                }
-                let child_ub = hash_ub - stream_local_lb
-                if child_ub <= 0.0 ||
-                  (
-                    enable_pruning &&
-                    ctx.groups[rgid].lower_bound_cost >= child_ub
-                  ) {
-                  None
-                } else {
-                  match
-                    optimize_group_holistic(
-                      ctx, info, rgid, stream_req, child_ub,
-                    ) {
-                    Some(w) =>
-                      Some({
-                        physical: w.0,
-                        schema: w.1,
-                        delivered_order: w.2,
-                        memo_groups: sg + ctx.groups.length(),
-                        memo_exprs: se + ctx.total_exprs,
-                        tasks_explored: st + ctx.tasks_explored,
-                        branches_pruned: sp + ctx.branches_pruned,
-                      })
-                    None => None
-                  }
-                }
-              }
-            }
-            None =>
-              if use_holistic &&
-                (
-                  (input is LScan(..) && !req_covered_by_groups) ||
-                  in_group_cids.length() > 1
-                ) {
-                None
-              } else {
-                Some(
-                  optimize_holistic_core(
-                    input,
-                    catalog,
-                    stats,
-                    req_order=stream_req,
-                    enable_pruning~,
-                    use_holistic~,
-                  ),
-                )
-              }
+        } else if arena_rgid >= 0 {
+          let can_beat_hash = !use_holistic ||
+            req_covered_by_groups ||
+            group_may_deliver_naturally_bits(
+              arena_col_eq_root, arena_root_bits, arena_info_opt, stream_req,
+            )
+          if !can_beat_hash {
+            None
+          } else {
+            try_stream_arena(
+              arena_ctx_box,
+              arena_info_opt,
+              arena_rgid,
+              stream_req,
+              hash_final.cost().total_cost,
+              child_any.physical.cost().est_rows,
+              enable_pruning,
+              arena_sg,
+              arena_se,
+              arena_st,
+              arena_sp,
+            )
           }
+        } else if use_holistic &&
+          (
+            (input is LScan(..) && !req_covered_by_groups) ||
+            in_group_cids.length() > 1
+          ) {
+          None
+        } else {
+          Some(
+            optimize_holistic_core(
+              input,
+              catalog,
+              stats,
+              req_order=stream_req,
+              enable_pruning~,
+              use_holistic~,
+            ),
+          )
         }
         match child_ord_opt {
           Some(child_ord) => {
@@ -3120,13 +3272,16 @@ fn optimize_holistic_core(
           )
         }
       }
-      let hj = build_hash_or_nl_join(
+      let hj = build_hash_or_nl_join_keys(
         lr_any.physical,
         rr_any.physical,
         lr_any.schema,
         rr_any.schema,
         kind,
         cond,
+        lkeys_b,
+        rkeys_b,
+        res_b,
         Some(est_rows),
         rec_sub,
         allow_cbo=true,
