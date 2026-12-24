@@ -8,6 +8,10 @@ import {
 }
 
 // Values
+pub fn col_null_count(@types.ColTable, Int32) -> Int32
+
+pub fn collect_null_rows(FixedArray[UInt64], Bool, Int32, Int32, Int32, Bool) -> (FixedArray[Int32], Int32, Int32)
+
 pub fn combine_set_op_rows(Array[Array[@types.Value]], Array[Array[@types.Value]], @sql.SetOpKind, @types.ExecStats) -> Array[Array[@types.Value]]
 
 pub fn eval_binary_values(@sql.BinOp, @types.Value, @types.Value) -> @types.Value raise @types.SqlOptError

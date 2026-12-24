@@ -1355,6 +1355,54 @@ fn exec_latemat_scan_range(
           }
           _ => ()
         }
+      ColIsNull(slot~) | ColIsNotNull(slot~) => {
+        let want_null = fp0 is ColIsNull(..)
+        match proj_cols[slot] {
+          IntCol(valid~, has_nulls~, ..)
+          | FloatCol(valid~, has_nulls~, ..)
+          | BoolCol(valid~, has_nulls~, ..)
+          | StrCol(valid~, has_nulls~, ..) => {
+            if !has_nulls && want_null {
+              return { len: 0, sel: Some([]), cols: proj_cols, }
+            }
+            if !has_nulls {
+              let span = end_idx - start_idx
+              stats.rows_scanned += @types.valid_word_count(span)
+              stats.logical_rows_scanned += span
+              if start_idx == 0 && end_idx == ct.nrows {
+                if !cfg.late_mat {
+                  stats.tuples_evaluated += @types.valid_word_count(ct.nrows)
+                }
+                return { len: ct.nrows, sel: None, cols: proj_cols, }
+              }
+              let sel_arr = FixedArray::make(span, 0)
+              for i in 0..<span {
+                sel_arr[i] = start_idx + i
+              }
+              return finalize_scan_batch(
+                { len: span, sel: Some(sel_arr), cols: proj_cols, },
+                cfg.late_mat,
+                stats,
+              )
+            }
+            let (rows, words, matched) = collect_null_rows(
+              valid,
+              has_nulls,
+              ct.nrows,
+              start_idx,
+              end_idx,
+              want_null,
+            )
+            stats.rows_scanned += words
+            stats.logical_rows_scanned += matched
+            return finalize_scan_batch(
+              { len: matched, sel: Some(rows), cols: proj_cols, },
+              cfg.late_mat,
+              stats,
+            )
+          }
+        }
+      }
       _ => ()
     }
   } else if fast_preds.length() == 2 {
@@ -1445,7 +1493,8 @@ fn exec_latemat_scan_range(
     let w = base >> 6
     let mut block_rejected = false
     for fp in fast_preds {
-      if check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr) < 0 {
+      if check_fast_pred_synopsis(fp, proj_cols, proj_syns, w, cfg.zonemap_csr) <
+        0 {
         block_rejected = true
         break
       }
@@ -1474,7 +1523,13 @@ fn exec_latemat_scan_range(
       if mask == 0UL {
         break
       }
-      let zstat = check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr)
+      let zstat = check_fast_pred_synopsis(
+        fp,
+        proj_cols,
+        proj_syns,
+        w,
+        cfg.zonemap_csr,
+      )
       if zstat < 0 {
         mask = 0UL
         break
@@ -1507,7 +1562,7 @@ fn exec_latemat_scan_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              mask = if !has_nulls { 0UL } else { mask & valid[w].lnot() }
+              mask = mask & null_word_bits(valid, has_nulls, w, true)
           }
         ColIsNotNull(slot~) =>
           match proj_cols[slot] {
@@ -1515,9 +1570,7 @@ fn exec_latemat_scan_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              if has_nulls {
-                mask = mask & valid[w]
-              }
+              mask = mask & null_word_bits(valid, has_nulls, w, false)
           }
         StrEqDict(slot~, dict_id~) =>
           match proj_cols[slot] {
@@ -1889,7 +1942,14 @@ fn exec_latemat_bloom_range(
     }
     if !rejected {
       for fp in fast_preds {
-        if check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr) < 0 {
+        if check_fast_pred_synopsis(
+            fp,
+            proj_cols,
+            proj_syns,
+            w,
+            cfg.zonemap_csr,
+          ) <
+          0 {
           rejected = true
           break
         }
@@ -1932,7 +1992,13 @@ fn exec_latemat_bloom_range(
       if mask == 0UL {
         break
       }
-      let zstat = check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr)
+      let zstat = check_fast_pred_synopsis(
+        fp,
+        proj_cols,
+        proj_syns,
+        w,
+        cfg.zonemap_csr,
+      )
       if zstat < 0 {
         mask = 0UL
         break
@@ -2064,7 +2130,7 @@ fn exec_latemat_bloom_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              mask = if !has_nulls { 0UL } else { mask & valid[w].lnot() }
+              mask = mask & null_word_bits(valid, has_nulls, w, true)
           }
         ColIsNotNull(slot~) =>
           match proj_cols[slot] {
@@ -2072,9 +2138,7 @@ fn exec_latemat_bloom_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              if has_nulls {
-                mask = mask & valid[w]
-              }
+              mask = mask & null_word_bits(valid, has_nulls, w, false)
           }
         Fallback(pe) => {
           let empty_env : Map[@plan.ColId, @types.Value] = Map([])
@@ -2204,9 +2268,12 @@ fn eval_fast_preds_row(
             }
           _ => ()
         }
-      ColIsNull(slot~) => if proj_cols[slot].is_valid(r_idx) { return false }
+      ColIsNull(slot~) =>
+        if !null_probe_truth(!proj_cols[slot].is_valid(r_idx), true) {
+          return false
+        }
       ColIsNotNull(slot~) =>
-        if !proj_cols[slot].is_valid(r_idx) {
+        if !null_probe_truth(!proj_cols[slot].is_valid(r_idx), false) {
           return false
         }
       Fallback(pe) => {

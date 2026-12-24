@@ -729,3 +729,38 @@ pub fn hash_chain_step_terminates(
     (eid < next_eid[eid] && next_eid[eid] < count)
   next_eid[eid]
 }
+
+///|
+/// 34. `IS NOT NULL` Row Count = `nrows - null_count` (Complement of `IS NULL`).
+pub fn is_null_probe_complement(
+  null_count : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: 0 <= null_count && null_count <= nrows,
+  proof_ensure: non_null => {
+    0 <= non_null && non_null <= nrows && non_null + null_count == nrows
+  },
+} {
+  nrows - null_count
+}
+
+///|
+/// 35. `IS NULL` / `IS NOT NULL` Always Binary: 0=False, 1=True (Never UNKNOWN).
+pub fn is_null_probe_3vl(
+  is_null : Bool,
+  negated : Bool,
+) -> Int32 where {
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 1 &&
+    (res == 1) == (if negated { !is_null } else { is_null }) &&
+    (res == 0) == (if negated { is_null } else { !is_null })
+  },
+} {
+  let b = if negated { !is_null } else { is_null }
+  if b {
+    1
+  } else {
+    0
+  }
+}

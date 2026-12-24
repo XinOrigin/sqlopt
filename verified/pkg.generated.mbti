@@ -22,6 +22,10 @@ pub fn direct_hash_offset_safe(Int32, Int32, Int32) -> Int32
 
 pub fn hash_chain_step_terminates(Int32, FixedArray[Int32], Int32) -> Int32
 
+pub fn is_null_probe_3vl(Bool, Bool) -> Int32
+
+pub fn is_null_probe_complement(Int32, Int32) -> Int32
+
 pub fn lower_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
 
 pub fn null_abs_and(Int32, Int32) -> Int32
