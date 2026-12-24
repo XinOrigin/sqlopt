@@ -12,12 +12,12 @@ This roadmap tracks the work planned for the 2026–2027 MoonBit Open-Source Hac
 
 Goal: close the most visible SQL feature gaps and make `sqlopt` usable as a standalone CLI tool, with every feature verified against SQLite and covered across all 4 backends.
 
-- [ ] **CTE (`WITH`)** — non-recursive `WITH name AS (SELECT ...)`, multiple CTEs, CTE references in `FROM`, and `EXPLAIN` support.
-- [ ] **Set operations** — `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` with compound `ORDER BY` / `LIMIT` / `OFFSET`.
-- [ ] **`JOIN ... USING (col)`** — desugared to an equi-join with coalesced output column.
+- [x] **CTE (`WITH`)** — non-recursive `WITH name AS (SELECT ...)`, multiple CTEs, CTE references in `FROM`, and `EXPLAIN` support.
+- [x] **Set operations** — `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` with compound `ORDER BY` / `LIMIT` / `OFFSET`.
+- [x] **`JOIN ... USING (col)`** — desugared to an equi-join with coalesced output column.
 - [ ] **CLI REPL & CSV** — `sqlopt repl` with `.tables`, `.schema`, `.read`, `.import`, `.mode csv`, `.quit`; non-interactive `--csv` output.
-- [ ] **Conformance expansion** — add CTE / set-op / `USING` / CSV cases to `scripts/sqlite_conformance.py` (target ≥ 60 differential queries).
-- [ ] **Docs** — Chinese README (`README.zh-CN.md`) and a step-by-step quickstart tutorial.
+- [x] **Conformance expansion** — add CTE / set-op / `USING` / CSV cases to `scripts/sqlite_conformance.py` (target ≥ 60 differential queries).
+- [x] **Docs** — Chinese README (`README.zh-CN.md`) and a step-by-step quickstart tutorial.
 - [ ] **Release** — publish `XinOrigin/sqlopt@1.4.0` to mooncakes.io, tag `v1.4.0`, update the browser workbench presets.
 
 ## `v1.5.0` — Query Power & Community (January 2027 quarterly review)

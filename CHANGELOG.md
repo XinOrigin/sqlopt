@@ -4,11 +4,22 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- Non-recursive CTE (`WITH ... AS (...)`): single, chained, self-joined, nested and `EXPLAIN` support.
+- Set operations: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` with compound `ORDER BY` / `LIMIT` / `OFFSET`.
+- `JOIN ... USING (col, ...)` for `INNER` / `LEFT` / chained joins with coalesced output columns.
+- 20-query generalized anti-overfit benchmark (`G01`–`G20`) and `scripts/genbench_gate.py` gate.
+- Chinese README (`README.zh-CN.md`) and quickstart tutorial (`docs/quickstart-zh.md`).
+- 5 new `moon prove` obligations (75 goals total) and 60 new SQLite differential conformance cases (108 total).
+
+### Fixed
+
+- `LIMIT INT32_MAX + OFFSET` overflow in limit/offset slicing.
+
 ### Planned for `v1.4.0`
 
-- CTE (`WITH`) support, set operations (`UNION` / `INTERSECT` / `EXCEPT`), `JOIN ... USING`.
 - Interactive CLI REPL with CSV import/export.
-- Expanded SQLite differential conformance suite and Chinese documentation.
 
 ## [0.13.0] — 2026-12-23
 
