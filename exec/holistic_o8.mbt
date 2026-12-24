@@ -167,6 +167,7 @@ fn bind_cpred(bp : HBoundPred) -> CPred? {
       Some({ ..empty_cpred(), tag: 7, valid, has_nulls, })
     BPColIsNotNull(valid~, has_nulls~) =>
       Some({ ..empty_cpred(), tag: 8, valid, has_nulls, })
+    BPInSet(..) => None
     BPFallback(..) => None
   }
 }
