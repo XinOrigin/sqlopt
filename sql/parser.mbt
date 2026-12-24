@@ -110,6 +110,10 @@ fn Parser::expect_ident(self : Parser) -> String raise @types.SqlOptError {
       self.next_token()
       "with"
     }
+    KwNatural => {
+      self.next_token()
+      "natural"
+    }
     _ => raise @types.ParseError("Expected identifier")
   }
 }
@@ -593,6 +597,11 @@ fn Parser::parse_table_factor(
 fn Parser::parse_table_ref(self : Parser) -> TableRef raise @types.SqlOptError {
   let mut left = self.parse_table_factor()
   while true {
+    let mut natural = false
+    if self.tok is KwNatural {
+      self.next_token()
+      natural = true
+    }
     let jk : JoinKind = match self.tok {
       KwJoin => {
         self.next_token()
@@ -626,11 +635,24 @@ fn Parser::parse_table_ref(self : Parser) -> TableRef raise @types.SqlOptError {
         self.expect_join()
         Anti
       }
-      _ => break
+      _ => {
+        if natural {
+          raise @types.ParseError("Expected keyword JOIN after NATURAL")
+        }
+        break
+      }
+    }
+    if natural && (jk == Semi || jk == Anti) {
+      raise @types.ParseError("NATURAL is not supported for SEMI/ANTI JOIN")
     }
     let right = self.parse_table_factor()
     let mut on_cond : Expr? = None
     let using_cols : Array[String] = []
+    if natural && (self.tok is KwOn || self.tok is KwUsing) {
+      raise @types.ParseError(
+        "a NATURAL join may not have an ON or USING clause",
+      )
+    }
     if self.tok is KwOn {
       self.next_token()
       on_cond = Some(self.parse_expr())
@@ -648,12 +670,20 @@ fn Parser::parse_table_ref(self : Parser) -> TableRef raise @types.SqlOptError {
       }
       self.expect_rparen()
     }
-    let eff_kind : JoinKind = if jk == Cross && using_cols.length() > 0 {
+    let eff_kind : JoinKind = if jk == Cross &&
+      (using_cols.length() > 0 || natural) {
       Inner
     } else {
       jk
     }
-    left = JoinTable(left~, kind=eff_kind, right~, on_cond~, using_cols~)
+    left = JoinTable(
+      left~,
+      kind=eff_kind,
+      right~,
+      on_cond~,
+      using_cols~,
+      natural~,
+    )
   }
   left
 }
@@ -973,6 +1003,16 @@ fn Parser::parse_primary(self : Parser) -> Expr raise @types.SqlOptError {
         ColRef(table=Some("with"), name=col)
       } else {
         ColRef(table=None, name="with")
+      }
+    }
+    KwNatural => {
+      self.next_token()
+      if self.tok is TokDot {
+        self.next_token()
+        let col = self.expect_ident()
+        ColRef(table=Some("natural"), name=col)
+      } else {
+        ColRef(table=None, name="natural")
       }
     }
     TokInt => {

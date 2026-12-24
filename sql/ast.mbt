@@ -85,6 +85,7 @@ pub(all) enum TableRef {
     right~ : TableRef,
     on_cond~ : Expr?,
     using_cols~ : Array[String],
+    natural~ : Bool,
   )
 }
 

@@ -69,6 +69,7 @@ priv enum TokKind {
   KwNot
   KwAs
   KwJoin
+  KwNatural
   KwInner
   KwLeft
   KwOuter
@@ -551,11 +552,20 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             TokIdent
           }
         110 =>
-          if pack2_lo(input, start + 1) == 0x756d &&
-            pack4_lo(input, start + 3) == 0x65726963 {
-            KwNumeric
-          } else {
-            TokIdent
+          match pack2_lo(input, start + 1) {
+            0x6174 =>
+              if pack4_lo(input, start + 3) == 0x7572616c {
+                KwNatural
+              } else {
+                TokIdent
+              }
+            0x756d =>
+              if pack4_lo(input, start + 3) == 0x65726963 {
+                KwNumeric
+              } else {
+                TokIdent
+              }
+            _ => TokIdent
           }
         118 =>
           if pack2_lo(input, start + 1) == 0x6172 &&
@@ -1204,6 +1214,7 @@ fn Parser::to_public_token(self : Parser) -> Token {
     KwNot => Kw("NOT")
     KwAs => Kw("AS")
     KwJoin => Kw("JOIN")
+    KwNatural => Kw("NATURAL")
     KwInner => Kw("INNER")
     KwLeft => Kw("LEFT")
     KwOuter => Kw("OUTER")

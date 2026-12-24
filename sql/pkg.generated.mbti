@@ -136,7 +136,7 @@ pub(all) enum Stmt {
 pub(all) enum TableRef {
   BaseTable(name~ : String, tbl_alias~ : String?)
   SubqueryTable(query~ : SelectStmt, tbl_alias~ : String)
-  JoinTable(left~ : TableRef, kind~ : JoinKind, right~ : TableRef, on_cond~ : Expr?, using_cols~ : Array[String])
+  JoinTable(left~ : TableRef, kind~ : JoinKind, right~ : TableRef, on_cond~ : Expr?, using_cols~ : Array[String], natural~ : Bool)
 }
 
 #derive(Eq, @debug.Debug)

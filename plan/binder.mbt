@@ -271,7 +271,7 @@ fn BindCtx::bind_table_ref(
       let sub_bound = self.bind_select_internal(query, outer_scope, col_types)
       self.wrap_derived(sub_bound, tbl_alias.to_lower(), col_types)
     }
-    JoinTable(left~, kind~, right~, on_cond~, using_cols~) => {
+    JoinTable(left~, kind~, right~, on_cond~, using_cols~, natural~) => {
       let lplan = self.bind_table_ref(left, outer_scope, col_types)
       let rplan = self.bind_table_ref(right, outer_scope, col_types)
       let combined_cols : Array[ColMeta] = []
@@ -286,12 +286,42 @@ fn BindCtx::bind_table_ref(
         }
         combined_cols.push(adjusted)
       }
+      let eff_using : Array[String] = if natural {
+        let l_schema = lplan.schema()
+        let r_schema = rplan.schema()
+        let common : Array[String] = []
+        let seen_common : Map[String, Bool] = Map([])
+        for lc in l_schema {
+          if self.hidden_cols.contains(lc.col_id) {
+            continue
+          }
+          let lname = lc.name.to_lower()
+          if seen_common.contains(lname) {
+            continue
+          }
+          let mut found = false
+          for rc in r_schema {
+            if !self.hidden_cols.contains(rc.col_id) &&
+              rc.name.to_lower() == lname {
+              found = true
+              break
+            }
+          }
+          if found {
+            seen_common[lname] = true
+            common.push(lname)
+          }
+        }
+        common
+      } else {
+        using_cols
+      }
       let mut bound_cond : BExpr? = None
-      if using_cols.length() > 0 {
+      if eff_using.length() > 0 {
         let l_schema = lplan.schema()
         let r_schema = rplan.schema()
         let seen_using : Map[String, Bool] = Map([])
-        for raw_name in using_cols {
+        for raw_name in eff_using {
           let lname = raw_name.to_lower()
           if seen_using.contains(lname) {
             continue
