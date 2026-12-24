@@ -1,16 +1,16 @@
 # SQLite Differential Conformance Report
 
-- **Overall Verdict**: **PASS (100%)** (48/48 queries verified)
-- **Reference Oracle**: SQLite `3.45.1` (Python `3.12.16` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)
+- **Overall Verdict**: **PASS (100%)** (54/54 queries verified)
+- **Reference Oracle**: SQLite `3.53.1` (Python `3.14.8` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)
 - **Verified Engine Tiers**: `O0`, `O7`
 - **TPC-H Analytical Suite (`scale=2`)**: **12/12** passed (2,050 catalog rows across 7 tables)
-- **Adversarial Edge-Case Suite**: **36/36** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL)
+- **Adversarial Edge-Case Suite**: **42/42** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL)
 - **Equivalence Rules**: Float tolerance `abs(a - b) <= 1e-06 * max(1.0, abs(a), abs(b))` (max observed scaled drift: `3.63e-16`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.
-- **Total Verification Wall Time**: `1004.2 ms`
+- **Total Verification Wall Time**: `333.6 ms`
 
 ## Query-by-Query Differential Results
 
-| ID | Suite | Category | Rows | Order | SQLite `3.45.1` | `sqlopt O0` | `sqlopt O7` | Max Float Drift | Status |
+| ID | Suite | Category | Rows | Order | SQLite `3.53.1` | `sqlopt O0` | `sqlopt O7` | Max Float Drift | Status |
 | :--- | :--- | :--- | ---: | :---: | :---: | :---: | :---: | ---: | :---: |
 | `Q01` | TPC-H | 3-Way Star Join + Filter Pushdown | 10 | Ordered | OK (10) | OK (10) | OK (10) | `1.87e-16` | **PASS** |
 | `Q02` | TPC-H | 5-Way Fact-First Snowflake Reorder | 4 | Ordered | OK (4) | OK (4) | OK (4) | `3.63e-16` | **PASS** |
@@ -60,3 +60,9 @@
 | `A34` | Adversarial | ORDER BY + LIMIT 0 | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
 | `A35` | Adversarial | LEFT JOIN Always-False PK ON Filter | 6 | Ordered | OK (6) | OK (6) | OK (6) | `0` | **PASS** |
 | `A36` | Adversarial | Mixed NULL/Non-Null String MIN/MAX | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A37` | Adversarial | CTE Single + Join | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A38` | Adversarial | CTE Chained + Aggregate | 1 | Ordered | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A39` | Adversarial | CTE Self-Join (Two Refs) | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A40` | Adversarial | CTE ORDER BY + LIMIT | 1 | Multiset | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A41` | Adversarial | CTE + NULL/3VL Filter | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A42` | Adversarial | Nested WITH in IN Subquery | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |

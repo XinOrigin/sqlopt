@@ -57,6 +57,7 @@ priv enum TokKind {
   TokDot
   TokSemi
   KwSelect
+  KwWith
   KwFrom
   KwWhere
   KwAnd
@@ -352,10 +353,10 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             _ => TokIdent
           }
         119 =>
-          if pack3_lo(input, start + 1) == 0x68656e {
-            KwWhen
-          } else {
-            TokIdent
+          match pack3_lo(input, start + 1) {
+            0x68656e => KwWhen
+            0x697468 => KwWith
+            _ => TokIdent
           }
         _ => TokIdent
       }
@@ -1172,6 +1173,7 @@ fn Parser::to_public_token(self : Parser) -> Token {
     TokDot => Dot
     TokSemi => Semi
     KwSelect => Kw("SELECT")
+    KwWith => Kw("WITH")
     KwFrom => Kw("FROM")
     KwWhere => Kw("WHERE")
     KwAnd => Kw("AND")
