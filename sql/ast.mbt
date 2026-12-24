@@ -7,6 +7,8 @@ pub(all) enum JoinKind {
   Inner
   Cross
   Left
+  Right
+  Full
   Semi
   Anti
 }
@@ -180,6 +182,8 @@ pub fn JoinKind::label(self : JoinKind) -> String {
     Inner => "INNER JOIN"
     Cross => "CROSS JOIN"
     Left => "LEFT JOIN"
+    Right => "RIGHT JOIN"
+    Full => "FULL OUTER JOIN"
     Semi => "SEMI JOIN"
     Anti => "ANTI JOIN"
   }

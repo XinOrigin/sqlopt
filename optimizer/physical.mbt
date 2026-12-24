@@ -207,6 +207,18 @@ fn build_hash_or_nl_join_keys(
             } else {
               raw_eq * res_factor
             }
+          Right =>
+            if raw_eq * res_factor < rc.est_rows {
+              rc.est_rows
+            } else {
+              raw_eq * res_factor
+            }
+          Full =>
+            if raw_eq * res_factor < lc.est_rows + rc.est_rows {
+              lc.est_rows + rc.est_rows
+            } else {
+              raw_eq * res_factor
+            }
           _ => raw_eq * res_factor
         }
         if est < 1.0 {
@@ -301,6 +313,18 @@ fn build_hash_or_nl_join_keys(
           Left =>
             if raw_pairs * sel < lc.est_rows {
               lc.est_rows
+            } else {
+              raw_pairs * sel
+            }
+          Right =>
+            if raw_pairs * sel < rc.est_rows {
+              rc.est_rows
+            } else {
+              raw_pairs * sel
+            }
+          Full =>
+            if raw_pairs * sel < lc.est_rows + rc.est_rows {
+              lc.est_rows + rc.est_rows
             } else {
               raw_pairs * sel
             }

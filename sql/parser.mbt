@@ -110,6 +110,14 @@ fn Parser::expect_ident(self : Parser) -> String raise @types.SqlOptError {
       self.next_token()
       "with"
     }
+    KwRight => {
+      self.next_token()
+      "right"
+    }
+    KwFull => {
+      self.next_token()
+      "full"
+    }
     _ => raise @types.ParseError("Expected identifier")
   }
 }
@@ -616,6 +624,22 @@ fn Parser::parse_table_ref(self : Parser) -> TableRef raise @types.SqlOptError {
         self.expect_join()
         Left
       }
+      KwRight => {
+        self.next_token()
+        if self.tok is KwOuter {
+          self.next_token()
+        }
+        self.expect_join()
+        Right
+      }
+      KwFull => {
+        self.next_token()
+        if self.tok is KwOuter {
+          self.next_token()
+        }
+        self.expect_join()
+        Full
+      }
       KwSemi => {
         self.next_token()
         self.expect_join()
@@ -973,6 +997,26 @@ fn Parser::parse_primary(self : Parser) -> Expr raise @types.SqlOptError {
         ColRef(table=Some("with"), name=col)
       } else {
         ColRef(table=None, name="with")
+      }
+    }
+    KwRight => {
+      self.next_token()
+      if self.tok is TokDot {
+        self.next_token()
+        let col = self.expect_ident()
+        ColRef(table=Some("right"), name=col)
+      } else {
+        ColRef(table=None, name="right")
+      }
+    }
+    KwFull => {
+      self.next_token()
+      if self.tok is TokDot {
+        self.next_token()
+        let col = self.expect_ident()
+        ColRef(table=Some("full"), name=col)
+      } else {
+        ColRef(table=None, name="full")
       }
     }
     TokInt => {

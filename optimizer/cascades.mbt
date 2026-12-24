@@ -1840,31 +1840,23 @@ pub fn optimize_cascades(
       let out_sch : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         lr_any.schema
       } else {
-        let comb : Array[@plan.ColMeta] = []
-        for c in lr_any.schema {
-          comb.push(c)
-        }
-        for c in rr_any.schema {
-          comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-        }
-        comb
+        combine_join_schemas_kind(lr_any.schema, rr_any.schema, kind)
+      }
+      let lr_delivered = if kind == Right || kind == Full {
+        []
+      } else {
+        lr_any.delivered_order
       }
       let (best_hj, best_hj_ord) = match
-        enforce_sort_order(
-          hj,
-          out_sch,
-          lr_any.delivered_order,
-          req_order,
-          empty_eq,
-        ) {
+        enforce_sort_order(hj, out_sch, lr_delivered, req_order, empty_eq) {
         Some(x) => x
-        None => (hj, lr_any.delivered_order)
+        None => (hj, lr_delivered)
       }
 
       let (lk_cols, rk_cols, pure_equi) = extract_pure_col_keys(
         lkeys_b, rkeys_b,
       )
-      if pure_equi && !lk_cols.is_empty() {
+      if pure_equi && !lk_cols.is_empty() && kind != Right && kind != Full {
         let req_l : Array[@plan.SortKey] = []
         let req_r : Array[@plan.SortKey] = []
         let key_asc : Array[Bool] = []
@@ -1954,14 +1946,7 @@ pub fn optimize_cascades(
             kind == Anti {
             lr_ord.schema
           } else {
-            let comb : Array[@plan.ColMeta] = []
-            for c in lr_ord.schema {
-              comb.push(c)
-            }
-            for c in rr_ord.schema {
-              comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-            }
-            comb
+            combine_join_schemas_kind(lr_ord.schema, rr_ord.schema, kind)
           }
           match
             enforce_sort_order(

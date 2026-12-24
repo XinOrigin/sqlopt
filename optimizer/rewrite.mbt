@@ -2077,6 +2077,36 @@ fn combine_join_schemas(
 }
 
 ///|
+fn combine_join_schemas_kind(
+  ls : Array[@plan.ColMeta],
+  rs : Array[@plan.ColMeta],
+  kind : @sql.JoinKind,
+) -> Array[@plan.ColMeta] {
+  let left_nullable = kind == Right || kind == Full
+  let right_nullable = kind == Left || kind == Full
+  let comb : Array[@plan.ColMeta] = Array(capacity=ls.length() + rs.length())
+  for c in ls {
+    comb.push(
+      if left_nullable && !c.nullable {
+        { ..c, nullable: true, }
+      } else {
+        c
+      },
+    )
+  }
+  for c in rs {
+    comb.push(
+      if right_nullable && !c.nullable {
+        { ..c, nullable: true, }
+      } else {
+        c
+      },
+    )
+  }
+  comb
+}
+
+///|
 fn pushdown_predicates_fast(
   plan : @plan.LogicalPlan,
   incoming_preds : Array[@plan.BExpr],
@@ -2253,7 +2283,63 @@ fn pushdown_predicates_fast(
       } else {
         Some(build_schema_mask(r_schema, max_cid))
       }
-      if eff_kind == Inner || eff_kind == Cross {
+      if eff_kind == Right || eff_kind == Full {
+        let new_left = pushdown_predicates_fast(
+          left,
+          [],
+          max_cid,
+          already_folded,
+        )
+        let new_right = pushdown_predicates_fast(
+          right,
+          [],
+          max_cid,
+          already_folded,
+        )
+        let new_cond : @plan.BExpr? = match cond {
+          Some(c) => {
+            let fc = if already_folded { c } else { fold_expr(c) }
+            if physical_equal(fc, c) {
+              cond
+            } else {
+              Some(fc)
+            }
+          }
+          None => None
+        }
+        let new_out = if physical_equal(new_left.schema(), l_schema) &&
+          physical_equal(new_right.schema(), r_schema) {
+          out_cols
+        } else {
+          combine_join_schemas_kind(
+            new_left.schema(),
+            new_right.schema(),
+            eff_kind,
+          )
+        }
+        let jnode = if physical_equal(new_left, left) &&
+          physical_equal(new_right, right) &&
+          opt_bexpr_same(new_cond, cond) {
+          plan
+        } else {
+          LJoin(
+            left=new_left,
+            right=new_right,
+            kind=eff_kind,
+            cond=new_cond,
+            out_cols=new_out,
+          )
+        }
+        if incoming_preds.is_empty() {
+          jnode
+        } else {
+          LFilter(
+            input=jnode,
+            pred=@plan.combine_conjuncts(incoming_preds),
+            out_cols=jnode.schema(),
+          )
+        }
+      } else if eff_kind == Inner || eff_kind == Cross {
         let pool : Array[@plan.BExpr] = Array(
           capacity=incoming_preds.length() + 4,
         )
@@ -2807,11 +2893,7 @@ fn prune_columns_bits(
         physical_equal(new_right.schema(), right.schema()) {
         out_cols
       } else {
-        combine_join_schemas(
-          new_left.schema(),
-          new_right.schema(),
-          kind == Left,
-        )
+        combine_join_schemas_kind(new_left.schema(), new_right.schema(), kind)
       }
       LJoin(left=new_left, right=new_right, kind~, cond~, out_cols=new_out)
     }
@@ -2951,11 +3033,7 @@ fn prune_columns_fast(
         physical_equal(new_right.schema(), right.schema()) {
         out_cols
       } else {
-        combine_join_schemas(
-          new_left.schema(),
-          new_right.schema(),
-          kind == Left,
-        )
+        combine_join_schemas_kind(new_left.schema(), new_right.schema(), kind)
       }
       LJoin(left=new_left, right=new_right, kind~, cond~, out_cols=new_out)
     }
@@ -3179,7 +3257,7 @@ fn pushdown_semi_anti_joins_fast(
         physical_equal(r.schema(), right.schema()) {
         out_cols
       } else {
-        combine_join_schemas(l.schema(), r.schema(), kind == Left)
+        combine_join_schemas_kind(l.schema(), r.schema(), kind)
       }
       LJoin(left=l, right=r, kind~, cond~, out_cols=new_out)
     }
