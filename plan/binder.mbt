@@ -1018,6 +1018,106 @@ fn BindCtx::bind_expr_with_windows(
 }
 
 ///|
+/// Collect explicit SELECT-list aliases (first occurrence wins, SQLite semantics)
+/// for `GROUP BY` alias resolution.
+fn collect_projection_aliases(
+  projections : Array[@sql.SelectItem],
+) -> Map[String, @sql.Expr] {
+  let aliases : Map[String, @sql.Expr] = Map([])
+  for item in projections {
+    match item {
+      ExprItem(expr~, item_alias=Some(a)) => {
+        let key = a.to_lower()
+        if !aliases.contains(key) {
+          aliases[key] = expr
+        }
+      }
+      _ => ()
+    }
+  }
+  aliases
+}
+
+///|
+/// Replace unqualified `GROUP BY` identifiers that are not input columns with
+/// their SELECT-list alias expressions (SQLite resolves input columns first).
+fn substitute_group_aliases(
+  expr : @sql.Expr,
+  aliases : Map[String, @sql.Expr],
+  input_cols : Map[String, Bool],
+) -> @sql.Expr {
+  match expr {
+    ColRef(table=None, name~) => {
+      let key = name.to_lower()
+      if !input_cols.contains(key) {
+        match aliases.get(key) {
+          Some(ast) => ast
+          None => expr
+        }
+      } else {
+        expr
+      }
+    }
+    Unary(op~, e) =>
+      Unary(op~, substitute_group_aliases(e, aliases, input_cols))
+    Binary(op~, l, r) =>
+      Binary(
+        op~,
+        substitute_group_aliases(l, aliases, input_cols),
+        substitute_group_aliases(r, aliases, input_cols),
+      )
+    Between(expr=e, negated~, low~, high~) =>
+      Between(
+        expr=substitute_group_aliases(e, aliases, input_cols),
+        negated~,
+        low=substitute_group_aliases(low, aliases, input_cols),
+        high=substitute_group_aliases(high, aliases, input_cols),
+      )
+    InList(expr=e, negated~, list~) => {
+      let nlist : Array[@sql.Expr] = []
+      for item in list {
+        nlist.push(substitute_group_aliases(item, aliases, input_cols))
+      }
+      InList(
+        expr=substitute_group_aliases(e, aliases, input_cols),
+        negated~,
+        list=nlist,
+      )
+    }
+    InSubquery(expr=e, negated~, query~) =>
+      InSubquery(
+        expr=substitute_group_aliases(e, aliases, input_cols),
+        negated~,
+        query~,
+      )
+    CaseWhen(branches~, else_expr~) => {
+      let nbranches : Array[(@sql.Expr, @sql.Expr)] = []
+      for b in branches {
+        nbranches.push(
+          (
+            substitute_group_aliases(b.0, aliases, input_cols),
+            substitute_group_aliases(b.1, aliases, input_cols),
+          ),
+        )
+      }
+      let nelse : @sql.Expr? = match else_expr {
+        Some(el) => Some(substitute_group_aliases(el, aliases, input_cols))
+        None => None
+      }
+      CaseWhen(branches=nbranches, else_expr=nelse)
+    }
+    Coalesce(args) => {
+      let nargs : Array[@sql.Expr] = []
+      for a in args {
+        nargs.push(substitute_group_aliases(a, aliases, input_cols))
+      }
+      Coalesce(nargs)
+    }
+    _ => expr
+  }
+}
+
+///|
 /// Bind an expression in post-aggregation context (`SELECT`, `HAVING`, `ORDER BY`),
 /// lifting `Agg(...)` nodes into `aggs` and matching `GROUP BY` expressions.
 fn BindCtx::bind_agg_expr(
@@ -1640,13 +1740,45 @@ fn BindCtx::bind_select_internal(
     let group_entries : Array[(ColId, BExpr, @sql.Expr)] = []
     let group_keys : Array[(ColId, BExpr)] = []
     let agg_out_cols : Array[ColMeta] = []
+    let group_alias_ast = collect_projection_aliases(sel.projections)
+    let input_col_names : Map[String, Bool] = Map([])
+    for c in base_scope.cols {
+      input_col_names[c.name.to_lower()] = true
+    }
     for ge in sel.group_by {
-      let bge = self.bind_expr(ge, base_scope, col_types)
+      let resolved_ge : @sql.Expr = match ge {
+        Lit(Int(n)) =>
+          if n >= 1 && n <= sel.projections.length() {
+            match sel.projections[n - 1] {
+              Wildcard | TableWildcard(_) =>
+                raise @types.BindError(
+                  "SELECT * is not allowed with GROUP BY / aggregates",
+                )
+              ExprItem(expr~, ..) => expr
+            }
+          } else {
+            raise @types.BindError(
+              "GROUP BY term out of range: " + n.to_string(),
+            )
+          }
+        _ => substitute_group_aliases(ge, group_alias_ast, input_col_names)
+      }
+      if expr_contains_window(resolved_ge) {
+        raise @types.BindError(
+          "Window functions are not allowed in WHERE, JOIN ON, GROUP BY, or HAVING",
+        )
+      }
+      if expr_contains_agg(resolved_ge) {
+        raise @types.BindError(
+          "Aggregate functions are not allowed in GROUP BY",
+        )
+      }
+      let bge = self.bind_expr(resolved_ge, base_scope, col_types)
       let gtype = infer_expr_type(bge, col_types)
-      let gname = ge.format()
+      let gname = resolved_ge.format()
       let gcid = self.alloc_col(-1, gname)
       col_types[gcid] = gtype
-      group_entries.push((gcid, bge, ge))
+      group_entries.push((gcid, bge, resolved_ge))
       group_keys.push((gcid, bge))
       agg_out_cols.push({
         col_id: gcid,

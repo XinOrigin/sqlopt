@@ -494,7 +494,7 @@ pub fn Catalog::create_table(
   for col in columns {
     let cname = col.name.to_lower()
     if seen.contains(cname) {
-      raise BindError("Duplicate column name: " + cname)
+      raise BindError("duplicate column name: " + col.name)
     }
     seen[cname] = true
   }

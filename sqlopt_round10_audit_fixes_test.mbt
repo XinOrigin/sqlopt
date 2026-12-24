@@ -499,7 +499,7 @@ test "Round 10 audit fixes: CREATE TABLE duplicate column names rejection (case-
   let err_dup = r10_af_err(() => {
     let _ = db.exec_script("CREATE TABLE dup (a INT, a INT)")
   })
-  assert_eq(err_dup, "BindError: Duplicate column name: a")
+  assert_eq(err_dup, "BindError: duplicate column name: a")
   assert_eq(db.catalog.schema_epoch, epoch0)
   assert_true(db.catalog.get_table("dup") is None)
 
@@ -511,24 +511,24 @@ test "Round 10 audit fixes: CREATE TABLE duplicate column names rejection (case-
   let err_case = r10_af_err(() => {
     let _ = db.exec_script("CREATE TABLE dup2 (a INT, A INT)")
   })
-  assert_eq(err_case, "BindError: Duplicate column name: a")
+  assert_eq(err_case, "BindError: duplicate column name: a")
 
   let err_quoted = r10_af_err(() => {
     let _ = db.exec_script("CREATE TABLE dup3 (\"a\" INT, a INT)")
   })
-  assert_eq(err_quoted, "BindError: Duplicate column name: a")
+  assert_eq(err_quoted, "BindError: duplicate column name: a")
 
   let err_three = r10_af_err(() => {
     let _ = db.exec_script("CREATE TABLE dup4 (a INT, b INT, a TEXT)")
   })
-  assert_eq(err_three, "BindError: Duplicate column name: a")
+  assert_eq(err_three, "BindError: duplicate column name: a")
 
   let err_script = r10_af_err(() => {
     let _ = db.exec_script(
       "CREATE TABLE dup5 (a INT, a INT); INSERT INTO dup5 VALUES (1);",
     )
   })
-  assert_eq(err_script, "BindError: Duplicate column name: a")
+  assert_eq(err_script, "BindError: duplicate column name: a")
   assert_true(db.catalog.get_table("dup5") is None)
   assert_eq(db.catalog.schema_epoch, epoch0)
 
@@ -541,7 +541,7 @@ test "Round 10 audit fixes: CREATE TABLE duplicate column names rejection (case-
       { name: "A", col_type: TStr, nullable: true, },
     ])
   })
-  assert_eq(err_api, "BindError: Duplicate column name: a")
+  assert_eq(err_api, "BindError: duplicate column name: A")
   assert_eq(cat.schema_epoch, cat_epoch0)
   assert_true(cat.get_table("dup_api") is None)
 
