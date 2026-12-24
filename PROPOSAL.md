@@ -1,4 +1,4 @@
-# 2026 MoonBit 线上开源黑客松（12 月赛季）参赛申报与验收指南（`sqlopt v1.3.0`）
+# 2026 MoonBit 线上开源黑客松（12 月赛季）参赛申报与验收指南（`sqlopt v1.3.0`，mooncakes.io 发布为 `0.13.0`）
 
 本文档提供可直接复制粘贴至 **2026 MoonBit 线上开源黑客松（12 月赛季）飞书初审报名表** 的完整立项文案，以及确保稳拿 **初审 300 元 MoonBit365 Token** + **终审 500 元完赛现金支持** 并冲击 **季度大奖（3,000–12,000 元）** 的逐项验收核对单。
 
@@ -10,10 +10,10 @@
 `sqlopt` — 纯 MoonBit 基于代价的 SQL 查询优化器（Cascades + `DPhyp`）、`ColIndex`/`ClusteredCSR` 列式引擎与全阶段融合推送执行引擎
 
 ### 2. 一句话简介
-零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O7` 八阶优化体系（6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **70/70** 项验证目标（22 个生产直连定理，100% 通过 `prelude_proof_machine_int` 机器整数溢出检查）及 **SQLite 3.45.1** 外部独立差分预言机 **48/48** 全部一致，全量支持 `wasm-gc`（**477 KB / 175 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台。
+零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O7` 八阶优化体系（6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **70/70** 项验证目标（22 个生产直连定理，100% 通过 `prelude_proof_machine_int` 机器整数溢出检查）及 **SQLite 3.45.1** 外部独立差分预言机 **48/48** 全部一致，全量支持 `wasm-gc`（**477 KB / 175 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台；已发布至 mooncakes.io（`XinOrigin/sqlopt@0.13.0`，内容与 GitHub `v1.3.0` 一致）。
 
 ### 3. 生态查重与立项价值说明（防“生态重叠”驳回核心段）
-经对 `mooncakes.io` 全量 **41,646** 个包进行检索核验：现有生态仅有 SQLite C FFI 绑定或简易 SQL 字符串拼接器，**纯 MoonBit 原生实现的 Cost-Based SQL Query Optimizer（Cascades Memo + `DPhyp` 超图枚举 + 直方图代价模型 + `ColIndex`/`ClusteredCSR` / ZoneMap + 全阶段融合推送引擎）生态重叠度为 0**。
+经对 `mooncakes.io` 检索核验：现有 SQL 相关包主要是 SQLite C FFI 绑定或简易 SQL 字符串拼接器，未发现纯 MoonBit 原生实现的 Cost-Based SQL Query Optimizer（Cascades Memo + `DPhyp` 超图枚举 + 直方图代价模型 + `ColIndex`/`ClusteredCSR` / ZoneMap + 全阶段融合推送引擎），**生态重叠度为 0**。
 数据库查询优化器本质上是 **代数 AST 模式匹配重写 + `#valtype` 位集动态规划 + 多属性图搜索 + 形式化边界证明** 的复合编译器问题，天然契合 MoonBit 的代数数据类型模式匹配、`#valtype` 零装箱值类型、`FixedArray` 紧凑内存布局、`wasm-gc` 极小体积以及 `moon prove` 形式化验证能力，为 MoonBit 浏览器端嵌入式 OLAP、边缘数据分析与编译器教学提供基础设施级空白填补。
 
 ### 4. 核心技术亮点与量化指标
