@@ -262,7 +262,7 @@ fn run_genbench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
   let queries = @bench_suite.generic_queries()
   let (s, _) = @bench_suite.evaluate_generic_suite(cat, stats, lv, repeats=10)
   println(
-    "### Generic 20-Query Anti-Overfit Suite (`" +
+    "### Generic 30-Query Anti-Overfit Suite (`" +
     lv.name() +
     "`, scale=" +
     scale.to_string() +
