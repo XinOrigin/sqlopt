@@ -73,15 +73,19 @@ fn Database::execute_select_stmt(
   }
   let bound = @plan.bind_set_op_query(self.catalog, sel)
   let stats = @types.ExecStats::new()
+  let branches : Array[Array[Array[@types.Value]]] = []
+  let ops : Array[@sql.SetOpKind] = []
   let first_res = self.execute_bound_query(bound.first, level)
   merge_exec_stats(stats, first_res.stats)
-  let mut rows = first_res.rows
+  branches.push(first_res.rows)
   for pair in bound.ops {
     let (op, branch) = pair
     let res = self.execute_bound_query(branch, level)
     merge_exec_stats(stats, res.stats)
-    rows = @exec.combine_set_op_rows(rows, res.rows, op, stats)
+    branches.push(res.rows)
+    ops.push(op)
   }
+  let mut rows = @exec.execute_set_op_chain(branches, ops, stats)
   rows = @exec.sort_limit_set_op_rows(
     rows,
     bound.order_by,
@@ -94,13 +98,14 @@ fn Database::execute_select_stmt(
 }
 
 ///|
-fn Database::explain_select(
+fn Database::explain_select_with_stats(
   self : Database,
   sel : @sql.SelectStmt,
   level : @plan.OptLevel,
   analyze : Bool,
-) -> String raise @types.SqlOptError {
+) -> (String, @types.ExecStats) raise @types.SqlOptError {
   let sb = StringBuilder()
+  let mut res_stats = @types.ExecStats::new()
   if sel.set_ops.length() == 0 {
     let bound = @plan.bind_select(self.catalog, sel)
     let opt = @optimizer.optimize_bound(bound, self.catalog, self.stats, level)
@@ -124,6 +129,7 @@ fn Database::explain_select(
         opt.out_names,
         self.catalog,
       )
+      res_stats = res.stats
       sb.write_string("--- Execution Stats ---\n")
       sb.write_string(
         "output_rows=" +
@@ -143,7 +149,7 @@ fn Database::explain_select(
         "\n",
       )
     }
-    return sb.to_string()
+    return (sb.to_string(), res_stats)
   }
   let bound = @plan.bind_set_op_query(self.catalog, sel)
   sb.write_string("Optimization Level: " + level.name() + "\n")
@@ -183,6 +189,7 @@ fn Database::explain_select(
   )
   if analyze {
     let res = self.execute_select_stmt(sel, level)
+    res_stats = res.stats
     sb.write_string("--- Execution Stats ---\n")
     sb.write_string(
       "output_rows=" +
@@ -202,7 +209,18 @@ fn Database::explain_select(
       "\n",
     )
   }
-  sb.to_string()
+  (sb.to_string(), res_stats)
+}
+
+///|
+fn Database::explain_select(
+  self : Database,
+  sel : @sql.SelectStmt,
+  level : @plan.OptLevel,
+  analyze : Bool,
+) -> String raise @types.SqlOptError {
+  let (text, _) = self.explain_select_with_stats(sel, level, analyze)
+  text
 }
 
 ///|
@@ -505,12 +523,11 @@ pub fn Database::exec_script(
             stats: res_stats,
           })
         } else {
-          let text = self.explain_select(sel, self.default_level, analyze)
-          let res_stats = if analyze {
-            self.execute_select_stmt(sel, self.default_level).stats
-          } else {
-            @types.ExecStats::new()
-          }
+          let (text, res_stats) = self.explain_select_with_stats(
+            sel,
+            self.default_level,
+            analyze,
+          )
           last = Some({
             columns: ["plan"],
             rows: [[Str(text)]],

@@ -1495,12 +1495,15 @@ pub fn exec_plan_rows(
       out
     }
     PSetOp(first~, ops~, ..) => {
-      let mut rows = exec_plan_rows(first, outer_env, catalog, stats)
+      let branches : Array[Array[Array[@types.Value]]] = [
+        exec_plan_rows(first, outer_env, catalog, stats),
+      ]
+      let kinds : Array[@sql.SetOpKind] = []
       for pair in ops {
-        let branch_rows = exec_plan_rows(pair.1, outer_env, catalog, stats)
-        rows = combine_set_op_rows(rows, branch_rows, pair.0, stats)
+        branches.push(exec_plan_rows(pair.1, outer_env, catalog, stats))
+        kinds.push(pair.0)
       }
-      rows
+      execute_set_op_chain(branches, kinds, stats)
     }
   }
 }
@@ -1558,6 +1561,113 @@ fn set_op_insert_if_new(
 }
 
 ///|
+/// Execute a left-associative chain of set operations over materialized branch
+/// results. `branches.length() == ops.length() + 1`; `ops[i]` combines the
+/// accumulated result with `branches[i + 1]`. `branches[0]` may be modified in
+/// place (callers pass freshly materialized arrays).
+pub fn execute_set_op_chain(
+  branches : Array[Array[Array[@types.Value]]],
+  ops : Array[@sql.SetOpKind],
+  stats : @types.ExecStats,
+) -> Array[Array[@types.Value]] {
+  if branches.length() == 0 {
+    return []
+  }
+  let mut acc = branches[0]
+  let mut seen_opt : Map[UInt32, Array[Array[@types.Value]]]? = None
+  let n_ops = if ops.length() < branches.length() - 1 {
+    ops.length()
+  } else {
+    branches.length() - 1
+  }
+  let mut i = 0
+  while i < n_ops {
+    match ops[i] {
+      UnionAll => {
+        // Preallocate once for the maximal run of consecutive UNION ALL branches.
+        let mut j = i
+        let mut total = acc.length()
+        while j < n_ops && ops[j] is UnionAll {
+          total += branches[j + 1].length()
+          j += 1
+        }
+        acc.reserve_capacity(total)
+        for k in i..<j {
+          for r in branches[k + 1] {
+            acc.push(r)
+          }
+        }
+        seen_opt = None
+        i = j
+      }
+      Union => {
+        let seen = match seen_opt {
+          Some(s) => s
+          None => {
+            let s : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+            let dedup : Array[Array[@types.Value]] = Array(
+              capacity=acc.length(),
+            )
+            for r in acc {
+              if set_op_insert_if_new(s, r, stats) {
+                dedup.push(r)
+              }
+            }
+            acc = dedup
+            s
+          }
+        }
+        let right = branches[i + 1]
+        for r in right {
+          if set_op_insert_if_new(seen, r, stats) {
+            acc.push(r)
+          }
+        }
+        seen_opt = Some(seen)
+        i += 1
+      }
+      Intersect => {
+        let right = branches[i + 1]
+        let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        for r in right {
+          let _ = set_op_insert_if_new(right_set, r, stats)
+        }
+        let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        let new_acc : Array[Array[@types.Value]] = Array(capacity=acc.length())
+        for r in acc {
+          if set_op_seen_contains(right_set, r, stats) &&
+            set_op_insert_if_new(emitted, r, stats) {
+            new_acc.push(r)
+          }
+        }
+        acc = new_acc
+        seen_opt = None
+        i += 1
+      }
+      Except => {
+        let right = branches[i + 1]
+        let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        for r in right {
+          let _ = set_op_insert_if_new(right_set, r, stats)
+        }
+        let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        let new_acc : Array[Array[@types.Value]] = Array(capacity=acc.length())
+        for r in acc {
+          if !set_op_seen_contains(right_set, r, stats) &&
+            set_op_insert_if_new(emitted, r, stats) {
+            new_acc.push(r)
+          }
+        }
+        acc = new_acc
+        seen_opt = None
+        i += 1
+      }
+    }
+  }
+  acc
+}
+
+///|
 /// Combine two materialized branch results under SQL set-operation semantics.
 /// `NULL` equals `NULL` and cross-type numeric keys compare equal (matching SQLite).
 pub fn combine_set_op_rows(
@@ -1568,7 +1678,9 @@ pub fn combine_set_op_rows(
 ) -> Array[Array[@types.Value]] {
   match op {
     UnionAll => {
-      let out : Array[Array[@types.Value]] = []
+      let out : Array[Array[@types.Value]] = Array(
+        capacity=left.length() + right.length(),
+      )
       for r in left {
         out.push(r)
       }
@@ -1652,24 +1764,15 @@ pub fn sort_limit_set_op_rows(
       0
     })
   }
-  let out : Array[Array[@types.Value]] = []
-  let start = if offset < sorted.length() { offset } else { sorted.length() }
-  let end = match limit {
-    Some(lim) =>
-      if lim <= 0 {
-        start
-      } else {
-        let remaining = sorted.length() - start
-        if lim >= remaining {
-          sorted.length()
-        } else {
-          start + lim
-        }
-      }
-    None => sorted.length()
+  let n = sorted.length()
+  let start = if offset < 0 { 0 } else if offset > n { n } else { offset }
+  let out_len = match limit {
+    Some(lim) => @verified.topk_slice_bounds_safe(n, offset, lim)
+    None => n - start
   }
-  for i in start..<end {
-    out.push(sorted[i])
+  let out : Array[Array[@types.Value]] = Array(capacity=out_len)
+  for i in 0..<out_len {
+    out.push(sorted[start + i])
   }
   out
 }
