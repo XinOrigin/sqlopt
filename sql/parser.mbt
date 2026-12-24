@@ -389,17 +389,93 @@ fn Parser::parse_select_item(
 }
 
 ///|
+/// Position of the next non-whitespace/non-comment code unit after the current token.
+fn Parser::peek_next_token_pos(self : Parser) -> Int32 {
+  let n = self.len
+  let input = self.input
+  let mut p = self.pos
+  while p < n {
+    let c = input.code_unit_at(p).to_int()
+    if c == 32 || c == 10 || c == 9 || c == 13 {
+      p += 1
+      continue
+    }
+    if c == 45 && p + 1 < n && input.code_unit_at(p + 1) == 45 {
+      p += 2
+      while p < n && input.code_unit_at(p) != '\n' {
+        p += 1
+      }
+      continue
+    }
+    if c == 47 && p + 1 < n && input.code_unit_at(p + 1) == 42 {
+      p += 2
+      while p + 1 < n &&
+            !(input.code_unit_at(p) == 42 && input.code_unit_at(p + 1) == 47) {
+        p += 1
+      }
+      p += 2
+      continue
+    }
+    return p
+  }
+  n
+}
+
+///|
+/// Peek the next non-whitespace/non-comment code unit after the current token.
+fn Parser::peek_next_code_unit(self : Parser) -> Int32 {
+  let p = self.peek_next_token_pos()
+  if p >= self.len {
+    -1
+  } else {
+    self.input.code_unit_at(p).to_int()
+  }
+}
+
+///|
+/// True when the next token after the current one is the keyword `AS`.
+fn Parser::peek_next_is_as(self : Parser) -> Bool {
+  let p = self.peek_next_token_pos()
+  let n = self.len
+  let input = self.input
+  if p + 1 >= n {
+    return false
+  }
+  let c0 = input.code_unit_at(p).to_int() | 32
+  let c1 = input.code_unit_at(p + 1).to_int() | 32
+  if c0 != 97 || c1 != 115 {
+    return false
+  }
+  if p + 2 >= n {
+    return true
+  }
+  let c2 = input.code_unit_at(p + 2).to_int()
+  !((c2 >= 97 && c2 <= 122) ||
+  (c2 >= 65 && c2 <= 90) ||
+  (c2 >= 48 && c2 <= 57) ||
+  c2 == 95)
+}
+
+///|
 fn Parser::parse_with_clause(
   self : Parser,
 ) -> Array[CteDef] raise @types.SqlOptError {
   let ctes : Array[CteDef] = []
   if self.tok is KwWith {
     self.next_token()
+    let mut recursive_mode = false
+    if self.tok is TokIdent && self.ident_string() == "recursive" {
+      if self.peek_next_is_as() {
+        // `WITH recursive AS (...)` keeps `recursive` as a CTE name.
+      } else if self.peek_next_code_unit() == 40 {
+        raise @types.ParseError("Recursive CTEs are not supported")
+      } else {
+        self.next_token()
+        recursive_mode = true
+      }
+    }
     while true {
       let name = self.expect_ident()
-      if name == "recursive" && !(self.tok is KwAs) {
-        raise @types.ParseError("Recursive CTEs are not supported")
-      }
       let columns : Array[String] = []
       if self.tok is TokLParen {
         self.next_token()
@@ -419,7 +495,7 @@ fn Parser::parse_with_clause(
       self.expect_lparen()
       let query = self.parse_select()
       self.expect_rparen()
-      ctes.push({ name, columns, query, })
+      ctes.push({ name, columns, query, recursive: recursive_mode, })
       if !self.eat_comma() {
         break
       }

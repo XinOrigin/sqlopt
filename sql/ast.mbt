@@ -147,6 +147,7 @@ pub(all) struct CteDef {
   name : String
   columns : Array[String]
   query : SelectStmt
+  recursive : Bool
 }
 
 ///|

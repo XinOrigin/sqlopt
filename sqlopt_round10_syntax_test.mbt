@@ -1,9 +1,9 @@
 ///|
 /// Round 10 (`R10-W1-08`): syntax closure for `WITH c(x) AS` column aliases,
-/// `WITH RECURSIVE` rejection, `UNION/INTERSECT/EXCEPT DISTINCT` standard
-/// aliases, `SELECT *` without `FROM`, and compound `ORDER BY` leftmost-branch
-/// resolution. Every query is checked for bit-exact `O0 === ... === O8`
-/// equivalence.
+/// `WITH RECURSIVE` linear recursion (A161-A164), `UNION/INTERSECT/EXCEPT
+/// DISTINCT` standard aliases, `SELECT *` without `FROM`, and compound
+/// `ORDER BY` leftmost-branch resolution. Every query is checked for bit-exact
+/// `O0 === ... === O8` equivalence.
 
 ///|
 fn r10_sx_as_int(v : @types.Value) -> Int32 {
@@ -524,33 +524,166 @@ test "Round 10: WITH column aliases with set-op CTE bodies (A156) and O0..O8 equ
 }
 
 ///|
-test "Round 10: WITH RECURSIVE rejection and CTE named recursive compatibility" {
+test "Round 10: WITH RECURSIVE support (A161-A164), limits and CTE named recursive compatibility" {
   let (db0, db7) = r10_sx_setup()
+  let tree_script = "CREATE TABLE r10_tree (id INT NOT NULL, parent INT, name TEXT);" +
+    "INSERT INTO r10_tree VALUES (1,NULL,'root'),(2,1,'a'),(3,1,'b'),(4,2,'a1'),(5,4,'a1i');" +
+    "CREATE TABLE c (x INT); INSERT INTO c VALUES (99);"
+  let _ = db0.exec_script(tree_script)
+  let _ = db7.exec_script(tree_script)
 
-  let err_plain = r10_sx_err(() => {
-    let _ = db7.query("WITH RECURSIVE c AS (SELECT 1 AS x) SELECT * FROM c")
-  })
-  assert_eq(err_plain, "ParseError: Recursive CTEs are not supported")
+  // Parser: WITH RECURSIVE marks CTEs recursive; `WITH recursive AS` stays a CTE name.
+  let parsed_rec = @sql.parse_select_sql(
+    "WITH RECURSIVE c AS (SELECT 1 AS x) SELECT * FROM c",
+  )
+  assert_eq(parsed_rec.ctes.length(), 1)
+  assert_true(parsed_rec.ctes[0].recursive)
+  let parsed_named = @sql.parse_select_sql(
+    "WITH recursive AS (SELECT 1 AS x) SELECT * FROM recursive",
+  )
+  assert_eq(parsed_named.ctes[0].name, "recursive")
+  assert_false(parsed_named.ctes[0].recursive)
 
-  let err_cols = r10_sx_err(() => {
-    let _ = db7.query("WITH RECURSIVE c(x) AS (SELECT 1) SELECT * FROM c")
-  })
-  assert_eq(err_cols, "ParseError: Recursive CTEs are not supported")
+  // Non-recursive bodies under WITH RECURSIVE still execute once.
+  let r_plain = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c AS (SELECT 1 AS x) SELECT * FROM c",
+    ordered=true,
+  )
+  assert_eq(r_plain.rows.length(), 1)
+  assert_eq(r10_sx_as_int(r_plain.rows[0][0]), 1)
 
-  let err_bare = r10_sx_err(() => {
-    let _ = db7.query("WITH RECURSIVE")
-  })
-  assert_eq(err_bare, "ParseError: Recursive CTEs are not supported")
+  let r_cols = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT 1) SELECT * FROM c",
+    ordered=true,
+  )
+  assert_eq(r_cols.columns[0], "x")
+  assert_eq(r10_sx_as_int(r_cols.rows[0][0]), 1)
 
-  let err_lower = r10_sx_err(() => {
-    let _ = db7.query("with recursive c as (select 1 as x) select * from c")
-  })
-  assert_eq(err_lower, "ParseError: Recursive CTEs are not supported")
+  let r_lower = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "with recursive c as (select 1 as x) select * from c",
+    ordered=true,
+  )
+  assert_eq(r10_sx_as_int(r_lower.rows[0][0]), 1)
 
-  let err_recursive_cols = r10_sx_err(() => {
-    let _ = db7.query("WITH recursive(x) AS (SELECT 1) SELECT * FROM recursive")
-  })
-  assert_eq(err_recursive_cols, "ParseError: Recursive CTEs are not supported")
+  let r_non_self = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT 2) SELECT x FROM c ORDER BY x ASC",
+    ordered=true,
+  )
+  assert_eq(r_non_self.rows.length(), 2)
+  assert_eq(r10_sx_as_int(r_non_self.rows[0][0]), 1)
+  assert_eq(r10_sx_as_int(r_non_self.rows[1][0]), 2)
+
+  // A161: linear UNION ALL recursion.
+  let r_a161 = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    (
+      #|WITH RECURSIVE cnt(x) AS (
+      #|  SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5
+      #|)
+      #|SELECT x FROM cnt ORDER BY x ASC
+    ),
+    ordered=true,
+  )
+  assert_eq(r_a161.rows.length(), 5)
+  for i in 0..<5 {
+    assert_eq(r10_sx_as_int(r_a161.rows[i][0]), i + 1)
+  }
+
+  // EXPLAIN / EXPLAIN ANALYZE materialize the recursive CTE then plan the main query.
+  let rec_explain_q = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT x FROM cnt ORDER BY x ASC"
+  let plan_rec = db7.explain(rec_explain_q)
+  assert_true(plan_rec.contains("Optimization Level: O7_HolisticFusion"))
+  assert_true(plan_rec.contains("--- Logical Plan ---"))
+  let plan_rec_analyze = db7.explain(rec_explain_q, analyze=true)
+  assert_true(plan_rec_analyze.contains("--- Execution Stats ---"))
+  assert_true(plan_rec_analyze.contains("output_rows=5"))
+
+  // A162: UNION distinct recursion terminates on cycles.
+  let r_a162 = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    (
+      #|WITH RECURSIVE cnt(x) AS (
+      #|  SELECT 1 UNION SELECT (x % 3) + 1 FROM cnt
+      #|)
+      #|SELECT x FROM cnt ORDER BY x ASC
+    ),
+    ordered=true,
+  )
+  assert_eq(r_a162.rows.length(), 3)
+  assert_eq(r10_sx_as_int(r_a162.rows[0][0]), 1)
+  assert_eq(r10_sx_as_int(r_a162.rows[1][0]), 2)
+  assert_eq(r10_sx_as_int(r_a162.rows[2][0]), 3)
+
+  // A163: hierarchy traversal joining the recursive CTE to a base table.
+  let r_a163 = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    (
+      #|WITH RECURSIVE tree(id, name, depth) AS (
+      #|  SELECT id, name, 0 FROM r10_tree WHERE parent IS NULL
+      #|  UNION ALL
+      #|  SELECT t.id, t.name, tree.depth + 1
+      #|  FROM r10_tree t JOIN tree ON t.parent = tree.id
+      #|)
+      #|SELECT id, name, depth FROM tree ORDER BY depth ASC, id ASC
+    ),
+    ordered=true,
+  )
+  assert_eq(r_a163.rows.length(), 5)
+  assert_eq(r10_sx_as_int(r_a163.rows[0][0]), 1)
+  assert_eq(r10_sx_as_str(r_a163.rows[0][1]), "root")
+  assert_eq(r10_sx_as_int(r_a163.rows[0][2]), 0)
+  assert_eq(r10_sx_as_int(r_a163.rows[4][0]), 5)
+  assert_eq(r10_sx_as_int(r_a163.rows[4][2]), 3)
+
+  // A164: multi-column state (Fibonacci).
+  let r_a164 = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    (
+      #|WITH RECURSIVE fib(n, a, b) AS (
+      #|  SELECT 1, 0, 1
+      #|  UNION ALL
+      #|  SELECT n + 1, b, a + b FROM fib WHERE n < 6
+      #|)
+      #|SELECT n, a FROM fib ORDER BY n ASC
+    ),
+    ordered=true,
+  )
+  assert_eq(r_a164.rows.length(), 6)
+  assert_eq(r10_sx_as_int(r_a164.rows[0][1]), 0)
+  assert_eq(r10_sx_as_int(r_a164.rows[1][1]), 1)
+  assert_eq(r10_sx_as_int(r_a164.rows[2][1]), 1)
+  assert_eq(r10_sx_as_int(r_a164.rows[3][1]), 2)
+  assert_eq(r10_sx_as_int(r_a164.rows[4][1]), 3)
+  assert_eq(r10_sx_as_int(r_a164.rows[5][1]), 5)
+
+  // CTE shadows a base table of the same name and restores it afterwards.
+  let r_shadow = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3) SELECT x FROM c ORDER BY x ASC",
+    ordered=true,
+  )
+  assert_eq(r_shadow.rows.length(), 3)
+  let r_restored = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "SELECT x FROM c",
+    ordered=true,
+  )
+  assert_eq(r_restored.rows.length(), 1)
+  assert_eq(r10_sx_as_int(r_restored.rows[0][0]), 99)
 
   // `WITH recursive AS (...)` remains a legal CTE named `recursive`.
   let r_named = r10_sx_assert_equiv_all(
@@ -562,13 +695,46 @@ test "Round 10: WITH RECURSIVE rejection and CTE named recursive compatibility" 
   assert_eq(r_named.columns[0], "x")
   assert_eq(r10_sx_as_int(r_named.rows[0][0]), 1)
 
-  // Parser-level assertion (not only through the database facade).
-  let parse_err = r10_sx_err(() => {
-    let _ = @sql.parse_select_sql(
-      "WITH RECURSIVE c AS (SELECT 1 AS x) SELECT * FROM c",
+  // `WITH recursive(x)` keeps the legacy rejection message.
+  let err_recursive_cols = r10_sx_err(() => {
+    let _ = db7.query("WITH recursive(x) AS (SELECT 1) SELECT * FROM recursive")
+  })
+  assert_eq(err_recursive_cols, "ParseError: Recursive CTEs are not supported")
+
+  let err_bare = r10_sx_err(() => {
+    let _ = db7.query("WITH RECURSIVE")
+  })
+  assert_eq(err_bare, "ParseError: Expected identifier")
+
+  let err_arity = r10_sx_err(() => {
+    let _ = db7.query(
+      "WITH RECURSIVE c(x, y) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT * FROM c",
     )
   })
-  assert_eq(parse_err, "ParseError: Recursive CTEs are not supported")
+  assert_eq(err_arity, "BindError: table c has 1 values for 2 columns")
+
+  let err_term_arity = r10_sx_err(() => {
+    let _ = db7.query(
+      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x, x FROM c) SELECT * FROM c",
+    )
+  })
+  assert_eq(
+    err_term_arity, "BindError: SELECTs to the left and right of UNION ALL do not have the same number of result columns",
+  )
+
+  let err_iter = r10_sx_err(() => {
+    let _ = db7.query(
+      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT * FROM c",
+    )
+  })
+  assert_eq(err_iter, "ExecError: Recursive CTE iteration limit exceeded: c")
+
+  let err_rows = r10_sx_err(() => {
+    let _ = db7.query(
+      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c UNION ALL SELECT x + 2 FROM c) SELECT COUNT(*) FROM c",
+    )
+  })
+  assert_eq(err_rows, "ExecError: Recursive CTE row limit exceeded: c")
 }
 
 ///|
