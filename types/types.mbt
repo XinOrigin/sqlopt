@@ -375,10 +375,10 @@ pub fn Table::find_column(self : Table, col_name : String) -> Int32? {
 }
 
 ///|
-pub fn Table::insert_row(
+pub fn Table::normalize_row(
   self : Table,
   row : Array[Value],
-) -> Unit raise SqlOptError {
+) -> Array[Value] raise SqlOptError {
   if row.length() != self.columns.length() {
     raise ExecError(
       "Row arity mismatch on table '" +
@@ -419,9 +419,41 @@ pub fn Table::insert_row(
       }
     }
   }
+  normalized
+}
+
+///|
+pub fn Table::insert_row(
+  self : Table,
+  row : Array[Value],
+) -> Unit raise SqlOptError {
+  let normalized = self.normalize_row(row)
   self.col_store = None
   self.col_epoch = 0UL
   self.rows.push(normalized)
+}
+
+///|
+pub fn Table::insert_normalized_rows(
+  self : Table,
+  rows : Array[Array[Value]],
+) -> Unit {
+  if rows.length() > 0 {
+    self.col_store = None
+    self.col_epoch = 0UL
+    for row in rows {
+      self.rows.push(row)
+    }
+  }
+}
+
+///|
+/// Stored view definition (lazily bound at query time).
+#derive(@debug.Debug, Eq)
+pub(all) struct ViewDef {
+  name : String
+  columns : Array[String]
+  query_sql : String
 }
 
 ///|
@@ -431,11 +463,12 @@ pub(all) struct Catalog {
   catalog_id : UInt64
   mut schema_epoch : UInt64
   tables : Map[String, Table]
+  views : Map[String, ViewDef]
 }
 
 ///|
 pub fn Catalog::new() -> Catalog {
-  { catalog_id: alloc_catalog_id(), schema_epoch: 1UL, tables: {}, }
+  { catalog_id: alloc_catalog_id(), schema_epoch: 1UL, tables: {}, views: {}, }
 }
 
 ///|
@@ -463,6 +496,35 @@ pub fn Catalog::create_table(
 ///|
 pub fn Catalog::get_table(self : Catalog, name : String) -> Table? {
   self.tables.get(name.to_lower())
+}
+
+///|
+pub fn Catalog::create_view(
+  self : Catalog,
+  name : String,
+  columns : Array[String],
+  query_sql : String,
+) -> ViewDef raise SqlOptError {
+  let key = name.to_lower()
+  if self.tables.contains(key) {
+    raise BindError("Table already exists: " + key)
+  }
+  if self.views.contains(key) {
+    raise BindError("View already exists: " + key)
+  }
+  let cols : Array[String] = Array(capacity=columns.length())
+  for c in columns {
+    cols.push(c.to_lower())
+  }
+  let vd : ViewDef = { name: key, columns: cols, query_sql, }
+  self.views[key] = vd
+  self.schema_epoch += 1UL
+  vd
+}
+
+///|
+pub fn Catalog::get_view(self : Catalog, name : String) -> ViewDef? {
+  self.views.get(name.to_lower())
 }
 
 ///|

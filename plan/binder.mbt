@@ -755,6 +755,15 @@ fn BindCtx::bind_select_internal(
   outer_scope : Scope?,
   col_types : Map[ColId, @types.DataType],
 ) -> (LogicalPlan, Array[String]) raise @types.SqlOptError {
+  if sel.from.length() == 0 {
+    for item in sel.projections {
+      match item {
+        Wildcard | TableWildcard(_) =>
+          raise @types.BindError("SELECT * requires a FROM clause")
+        _ => ()
+      }
+    }
+  }
   let saved_ctes = self.ctes
   let saved_resolving : Map[String, Bool] = Map([])
   if sel.ctes.length() > 0 {

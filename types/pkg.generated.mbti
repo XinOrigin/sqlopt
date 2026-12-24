@@ -47,9 +47,12 @@ pub(all) struct Catalog {
   catalog_id : UInt64
   mut schema_epoch : UInt64
   tables : Map[String, Table]
+  views : Map[String, ViewDef]
 }
 pub fn Catalog::create_table(Self, String, Array[ColumnDef]) -> Table raise SqlOptError
+pub fn Catalog::create_view(Self, String, Array[String], String) -> ViewDef raise SqlOptError
 pub fn Catalog::get_table(Self, String) -> Table?
+pub fn Catalog::get_view(Self, String) -> ViewDef?
 pub fn Catalog::new() -> Self
 pub fn Catalog::register_table(Self, Table) -> Unit
 pub fn Catalog::table_names(Self) -> Array[String]
@@ -165,8 +168,10 @@ pub(all) struct Table {
 pub fn Table::col_count(Self) -> Int32
 pub fn Table::ensure_col_store(Self) -> ColTable
 pub fn Table::find_column(Self, String) -> Int32?
+pub fn Table::insert_normalized_rows(Self, Array[Array[Value]]) -> Unit
 pub fn Table::insert_row(Self, Array[Value]) -> Unit raise SqlOptError
 pub fn Table::new(String, Array[ColumnDef]) -> Self
+pub fn Table::normalize_row(Self, Array[Value]) -> Array[Value] raise SqlOptError
 pub fn Table::row_count(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
@@ -202,6 +207,13 @@ pub fn Value::as_float(Self) -> Double?
 pub fn Value::data_type(Self) -> DataType
 pub fn Value::format(Self) -> String
 pub fn Value::is_null(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ViewDef {
+  name : String
+  columns : Array[String]
+  query_sql : String
+}
 
 // Type aliases
 

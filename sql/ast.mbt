@@ -150,7 +150,12 @@ pub(all) enum Stmt {
   Select(SelectStmt)
   Explain(analyze~ : Bool, SelectStmt)
   CreateTable(name~ : String, columns~ : Array[@types.ColumnDef])
-  InsertValues(table~ : String, rows~ : Array[Array[Expr]])
+  InsertValues(
+    table~ : String,
+    columns~ : Array[String],
+    rows~ : Array[Array[Expr]],
+  )
+  InsertSelect(table~ : String, columns~ : Array[String], query~ : SelectStmt)
   Analyze(table~ : String?)
 }
 

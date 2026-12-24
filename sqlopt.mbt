@@ -238,6 +238,74 @@ pub fn Database::explain(
 }
 
 ///|
+fn Database::resolve_insert_target(
+  self : Database,
+  table : String,
+) -> @types.Table raise @types.SqlOptError {
+  match self.catalog.get_table(table) {
+    Some(t) => t
+    None =>
+      match self.catalog.get_view(table) {
+        Some(_) =>
+          raise @types.BindError(
+            "cannot modify " + table + " because it is a view",
+          )
+        None => raise @types.BindError("Unknown table in INSERT: " + table)
+      }
+  }
+}
+
+///|
+fn resolve_insert_columns(
+  tbl : @types.Table,
+  columns : Array[String],
+) -> Array[Int32] raise @types.SqlOptError {
+  let indices : Array[Int32] = Array(capacity=columns.length())
+  let seen : Map[String, Bool] = Map([])
+  for cname in columns {
+    match tbl.find_column(cname) {
+      None =>
+        raise @types.BindError(
+          "table " + tbl.name + " has no column named " + cname,
+        )
+      Some(idx) => {
+        let key = cname.to_lower()
+        if seen.contains(key) {
+          raise @types.BindError("duplicate column name in INSERT: " + cname)
+        }
+        seen[key] = true
+        indices.push(idx)
+      }
+    }
+  }
+  indices
+}
+
+///|
+fn build_insert_row(
+  tbl : @types.Table,
+  col_indices : Array[Int32],
+  vals : Array[@types.Value],
+) -> Array[@types.Value] {
+  let full : Array[@types.Value] = Array::make(
+    tbl.columns.length(),
+    @types.Value::Null,
+  )
+  for i in 0..<col_indices.length() {
+    full[col_indices[i]] = vals[i]
+  }
+  full
+}
+
+///|
+fn Database::invalidate_table_stats(
+  self : Database,
+  table_name : String,
+) -> Unit {
+  self.stats.tables.remove(table_name.to_lower())
+}
+
+///|
 /// Execute a semicolon-separated SQL script (`CREATE TABLE`, `INSERT INTO`, `ANALYZE`,
 /// `EXPLAIN`, `SELECT`), returning the result of the final statement (if any).
 pub fn Database::exec_script(
@@ -253,17 +321,17 @@ pub fn Database::exec_script(
       CreateTable(name~, columns~) => {
         let _ = self.catalog.create_table(name, columns)
       }
-      InsertValues(table~, rows~) => {
-        let tbl = match self.catalog.get_table(table) {
-          Some(t) => t
-          None => raise @types.BindError("Unknown table in INSERT: " + table)
-        }
+      InsertValues(table~, columns~, rows~) => {
+        let tbl = self.resolve_insert_target(table)
         let empty_scope_cols : Array[@plan.ColMeta] = []
         let dummy_sub = fn(
           _p : @plan.LogicalPlan,
         ) -> @plan.PhysicalPlan raise @types.SqlOptError {
           raise @types.BindError("Subqueries not allowed in INSERT VALUES")
         }
+        let evaluated : Array[Array[@types.Value]] = Array(
+          capacity=rows.length(),
+        )
         for expr_row in rows {
           let vals : Array[@types.Value] = Array(capacity=expr_row.length())
           for e in expr_row {
@@ -307,7 +375,76 @@ pub fn Database::exec_script(
               }
             }
           }
-          tbl.insert_row(vals)
+          evaluated.push(vals)
+        }
+        let normalized : Array[Array[@types.Value]] = Array(
+          capacity=evaluated.length(),
+        )
+        if columns.length() == 0 {
+          for vals in evaluated {
+            normalized.push(tbl.normalize_row(vals))
+          }
+        } else {
+          for vals in evaluated {
+            if vals.length() != columns.length() {
+              raise @types.BindError(
+                vals.length().to_string() +
+                " values for " +
+                columns.length().to_string() +
+                " columns",
+              )
+            }
+          }
+          let col_indices = resolve_insert_columns(tbl, columns)
+          for vals in evaluated {
+            let full = build_insert_row(tbl, col_indices, vals)
+            normalized.push(tbl.normalize_row(full))
+          }
+        }
+        tbl.insert_normalized_rows(normalized)
+        if normalized.length() > 0 {
+          self.invalidate_table_stats(tbl.name)
+        }
+      }
+      InsertSelect(table~, columns~, query~) => {
+        let tbl = self.resolve_insert_target(table)
+        let res = self.execute_select_stmt(query, self.default_level)
+        let normalized : Array[Array[@types.Value]] = Array(
+          capacity=res.rows.length(),
+        )
+        if columns.length() == 0 {
+          if res.columns.length() != tbl.columns.length() {
+            raise @types.BindError(
+              "table " +
+              tbl.name +
+              " has " +
+              tbl.columns.length().to_string() +
+              " columns but " +
+              res.columns.length().to_string() +
+              " values were supplied",
+            )
+          }
+          for row in res.rows {
+            normalized.push(tbl.normalize_row(row))
+          }
+        } else {
+          if res.columns.length() != columns.length() {
+            raise @types.BindError(
+              res.columns.length().to_string() +
+              " values for " +
+              columns.length().to_string() +
+              " columns",
+            )
+          }
+          let col_indices = resolve_insert_columns(tbl, columns)
+          for row in res.rows {
+            let full = build_insert_row(tbl, col_indices, row)
+            normalized.push(tbl.normalize_row(full))
+          }
+        }
+        tbl.insert_normalized_rows(normalized)
+        if normalized.length() > 0 {
+          self.invalidate_table_stats(tbl.name)
         }
       }
       Analyze(table=Some(tname)) =>
