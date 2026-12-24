@@ -125,6 +125,7 @@ pub fn LogicalPlan::rel_set(self : LogicalPlan) -> RelSet {
 ///|
 /// Verified clustered-column binary-search range metadata (`O4_Cascades`+).
 /// Present ONLY when `ANALYZE` verified `is_sorted_asc && null_count == 0 && ts.row_count == tbl.row_count()`.
+#valtype
 #derive(@debug.Debug)
 pub(all) struct ClusteredScanRange {
   base_col : Int32

@@ -120,6 +120,7 @@ pub(all) struct AggSpec {
 
 ///|
 /// Logical sort key specification.
+#valtype
 #derive(@debug.Debug, Eq, Hash)
 pub(all) struct SortKey {
   col_id : ColId
@@ -161,6 +162,7 @@ pub(all) enum PExpr {
 
 ///|
 /// Physical aggregate specification over compiled tuple slots.
+#valtype
 #derive(@debug.Debug)
 pub(all) struct PAggSpec {
   func : @sql.AggFunc
@@ -170,6 +172,7 @@ pub(all) struct PAggSpec {
 
 ///|
 /// Physical sort item over compiled tuple expressions.
+#valtype
 #derive(@debug.Debug)
 pub(all) struct PSortItem {
   expr : PExpr

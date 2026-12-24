@@ -118,7 +118,46 @@ fn enforce_sort_order_uf(
     est_rows: cc.est_rows,
     total_cost: cc.total_cost + scost,
   })
-  Some((sorted, required.copy()))
+  Some((sorted, required))
+}
+
+///|
+fn fast_pure_hash_join_cost(
+  lphys : @plan.PhysicalPlan,
+  rphys : @plan.PhysicalPlan,
+  est_rows_raw : Double,
+) -> (Double, Double, Bool, Bool) {
+  let lc = lphys.cost()
+  let rc = rphys.cost()
+  let est_rows = if est_rows_raw < 1.0 { 1.0 } else { est_rows_raw }
+  let build_left = lc.est_rows < rc.est_rows
+  let build_rows = if build_left { lc.est_rows } else { rc.est_rows }
+  let probe_rows = if build_left { rc.est_rows } else { lc.est_rows }
+  let probe_is_scan = if build_left {
+    rphys is PSeqScan(..)
+  } else {
+    lphys is PSeqScan(..)
+  }
+  let runtime_filter = probe_is_scan && build_rows < probe_rows * 0.85
+  let rf_discount = if runtime_filter {
+    let ratio = build_rows / (if probe_rows < 1.0 { 1.0 } else { probe_rows })
+    let keep = if ratio < 0.08 {
+      0.08
+    } else if ratio > 0.85 {
+      0.85
+    } else {
+      ratio
+    }
+    probe_rows * (0.20 + 0.85 * keep)
+  } else {
+    probe_rows * 1.05
+  }
+  let total_cost = lc.total_cost +
+    rc.total_cost +
+    build_rows * 1.35 +
+    rf_discount +
+    est_rows * 0.15
+  (total_cost, est_rows, build_left, runtime_filter)
 }
 
 ///|
@@ -146,39 +185,10 @@ fn build_fast_pure_hash_join(
       _ => return None
     }
   }
-  let lc = lphys.cost()
-  let rc = rphys.cost()
-  let est_rows = if est_rows_raw < 1.0 { 1.0 } else { est_rows_raw }
-  let build_left = lc.est_rows < rc.est_rows
-  let build_rows = if build_left { lc.est_rows } else { rc.est_rows }
-  let probe_rows = if build_left { rc.est_rows } else { lc.est_rows }
-  let probe_is_scan = if build_left {
-    rphys is PSeqScan(..)
-  } else {
-    lphys is PSeqScan(..)
-  }
-  let runtime_filter = probe_is_scan && build_rows < probe_rows * 0.85
-  let rf_discount = if runtime_filter {
-    let ratio = build_rows / (if probe_rows < 1.0 { 1.0 } else { probe_rows })
-    let keep = if ratio < 0.08 {
-      0.08
-    } else if ratio > 0.85 {
-      0.85
-    } else {
-      ratio
-    }
-    probe_rows * (0.20 + 0.85 * keep)
-  } else {
-    probe_rows * 1.05
-  }
-  let cost : @plan.PlanCost = {
-    est_rows,
-    total_cost: lc.total_cost +
-    rc.total_cost +
-    build_rows * 1.35 +
-    rf_discount +
-    est_rows * 0.15,
-  }
+  let (total_cost, est_rows, build_left, runtime_filter) = fast_pure_hash_join_cost(
+    lphys, rphys, est_rows_raw,
+  )
+  let cost : @plan.PlanCost = { est_rows, total_cost, }
   Some(
     PHashJoin(
       left=lphys,
@@ -785,11 +795,7 @@ fn optimize_group_holistic(
   }
   if cache_idx < 0 {
     cache_idx = grp.winners.length()
-    grp.winners.push({
-      req_order: req_order.copy(),
-      solved: None,
-      failed_bound: -1.0,
-    })
+    grp.winners.push({ req_order, solved: None, failed_bound: -1.0, })
   }
 
   ctx.tasks_explored += 1
@@ -1033,115 +1039,167 @@ fn optimize_group_holistic(
                       }
                     }
                     if !post_pruned {
-                      let cand : @plan.PhysicalPlan = if is_pure_col_equi &&
-                        !has_residual {
-                        match
-                          build_fast_pure_hash_join(
+                      let mut skip_cand = false
+                      if is_pure_col_equi && !has_residual {
+                        let mut slots_ok = true
+                        for ki in 0..<lkeys_col.length() {
+                          if find_col_slot(lsch, lkeys_col[ki]) is None ||
+                            find_col_slot(rsch, rkeys_col[ki]) is None {
+                            slots_ok = false
+                            break
+                          }
+                        }
+                        if slots_ok {
+                          let (tc, er, bl, _) = fast_pure_hash_join_cost(
                             lp,
                             rp,
-                            lsch,
-                            rsch,
-                            lkeys_col,
-                            rkeys_col,
                             grp.est_rows,
-                          ) {
-                          Some(fast_hj) => fast_hj
-                          None => {
-                            let eff_cond : @plan.BExpr? = match cond {
-                              Some(c) => Some(c)
-                              None =>
-                                if lkeys_col.is_empty() {
-                                  None
-                                } else {
-                                  let eqs : Array[@plan.BExpr] = []
-                                  for ki in 0..<lkeys_col.length() {
-                                    eqs.push(
-                                      Binary(
-                                        op=Eq,
-                                        Col(lkeys_col[ki]),
-                                        Col(rkeys_col[ki]),
-                                      ),
-                                    )
-                                  }
-                                  Some(@plan.combine_conjuncts(eqs))
-                                }
+                          )
+                          let deliv_pre = if bl { r_ord } else { l_ord }
+                          let need_sort_pre = !order_satisfies_uf(
+                            deliv_pre,
+                            req_order,
+                            ctx.col_eq_root,
+                          )
+                          let est_total_pre = tc +
+                            (if need_sort_pre {
+                              approx_sort_cost(er)
+                            } else {
+                              0.0
+                            })
+                          if est_total_pre >= best_cost {
+                            skip_cand = true
+                            if is_holistic {
+                              ctx.branches_pruned += 1
                             }
-                            build_hash_or_nl_join(
+                          }
+                        }
+                      }
+                      if !skip_cand {
+                        let cand : @plan.PhysicalPlan = if is_pure_col_equi &&
+                          !has_residual {
+                          match
+                            build_fast_pure_hash_join(
                               lp,
                               rp,
                               lsch,
                               rsch,
-                              if eff_cond is None {
-                                Cross
-                              } else {
-                                Inner
-                              },
-                              eff_cond,
-                              Some(grp.est_rows),
-                              ctx.rec_sub,
-                              allow_cbo=true,
-                            )
-                          }
-                        }
-                      } else {
-                        let jkind : @sql.JoinKind = if cond is None {
-                          Cross
-                        } else {
-                          Inner
-                        }
-                        build_hash_or_nl_join(
-                          lp,
-                          rp,
-                          lsch,
-                          rsch,
-                          jkind,
-                          cond,
-                          Some(grp.est_rows),
-                          ctx.rec_sub,
-                          allow_cbo=true,
-                        )
-                      }
-                      let deliv_hj = match cand {
-                        PHashJoin(build_left=true, ..) => r_ord
-                        PHashJoin(build_left=false, ..) => l_ord
-                        _ => l_ord
-                      }
-                      let need_sort = !order_satisfies_uf(
-                        deliv_hj,
-                        req_order,
-                        ctx.col_eq_root,
-                      )
-                      let est_total = cand.cost().total_cost +
-                        (if need_sort {
-                          approx_sort_cost(cand.cost().est_rows)
-                        } else {
-                          0.0
-                        })
-                      if !is_holistic || est_total < best_cost {
-                        let comb_sch : Array[@plan.ColMeta] = []
-                        for c in lsch {
-                          comb_sch.push(c)
-                        }
-                        for c in rsch {
-                          comb_sch.push(c)
-                        }
-                        match
-                          enforce_sort_order_uf(
-                            cand,
-                            comb_sch,
-                            deliv_hj,
-                            req_order,
-                            ctx.col_eq_root,
-                          ) {
-                          Some((enforced_p, final_ord)) =>
-                            if enforced_p.cost().total_cost < best_cost {
-                              best_cost = enforced_p.cost().total_cost
-                              best_win = Some((enforced_p, comb_sch, final_ord))
+                              lkeys_col,
+                              rkeys_col,
+                              grp.est_rows,
+                            ) {
+                            Some(fast_hj) => fast_hj
+                            None => {
+                              let eff_cond : @plan.BExpr? = match cond {
+                                Some(c) => Some(c)
+                                None =>
+                                  if lkeys_col.is_empty() {
+                                    None
+                                  } else {
+                                    let eqs : Array[@plan.BExpr] = []
+                                    for ki in 0..<lkeys_col.length() {
+                                      eqs.push(
+                                        Binary(
+                                          op=Eq,
+                                          Col(lkeys_col[ki]),
+                                          Col(rkeys_col[ki]),
+                                        ),
+                                      )
+                                    }
+                                    Some(@plan.combine_conjuncts(eqs))
+                                  }
+                              }
+                              build_hash_or_nl_join(
+                                lp,
+                                rp,
+                                lsch,
+                                rsch,
+                                if eff_cond is None {
+                                  Cross
+                                } else {
+                                  Inner
+                                },
+                                eff_cond,
+                                Some(grp.est_rows),
+                                ctx.rec_sub,
+                                allow_cbo=true,
+                              )
                             }
-                          None => ()
+                          }
+                        } else {
+                          let jkind : @sql.JoinKind = if cond is None {
+                            Cross
+                          } else {
+                            Inner
+                          }
+                          build_hash_or_nl_join(
+                            lp,
+                            rp,
+                            lsch,
+                            rsch,
+                            jkind,
+                            cond,
+                            Some(grp.est_rows),
+                            ctx.rec_sub,
+                            allow_cbo=true,
+                          )
                         }
-                      } else {
-                        ctx.branches_pruned += 1
+                        let deliv_hj = match cand {
+                          PHashJoin(build_left=true, ..) => r_ord
+                          PHashJoin(build_left=false, ..) => l_ord
+                          _ => l_ord
+                        }
+                        let need_sort = !order_satisfies_uf(
+                          deliv_hj,
+                          req_order,
+                          ctx.col_eq_root,
+                        )
+                        let est_total = cand.cost().total_cost +
+                          (if need_sort {
+                            approx_sort_cost(cand.cost().est_rows)
+                          } else {
+                            0.0
+                          })
+                        if !is_holistic || est_total < best_cost {
+                          if need_sort {
+                            let comb_sch : Array[@plan.ColMeta] = []
+                            for c in lsch {
+                              comb_sch.push(c)
+                            }
+                            for c in rsch {
+                              comb_sch.push(c)
+                            }
+                            match
+                              enforce_sort_order_uf(
+                                cand,
+                                comb_sch,
+                                deliv_hj,
+                                req_order,
+                                ctx.col_eq_root,
+                              ) {
+                              Some((enforced_p, final_ord)) =>
+                                if enforced_p.cost().total_cost < best_cost {
+                                  best_cost = enforced_p.cost().total_cost
+                                  best_win = Some(
+                                    (enforced_p, comb_sch, final_ord),
+                                  )
+                                }
+                              None => ()
+                            }
+                          } else if cand.cost().total_cost < best_cost {
+                            let comb_sch : Array[@plan.ColMeta] = []
+                            for c in lsch {
+                              comb_sch.push(c)
+                            }
+                            for c in rsch {
+                              comb_sch.push(c)
+                            }
+                            best_cost = cand.cost().total_cost
+                            best_win = Some((cand, comb_sch, deliv_hj))
+                          }
+                        } else {
+                          ctx.branches_pruned += 1
+                        }
                       }
                     }
                   }
@@ -1222,9 +1280,12 @@ fn optimize_group_holistic(
                     } else {
                       approx_sort_cost(grp.est_rows)
                     }
+                    let mj_total = mj_cost + mj_sort
                     if ctx.enable_pruning &&
                       verified_sort_prune(mj_cost, mj_sort, best_cost) {
                       ctx.branches_pruned += 1
+                    } else if !has_residual && mj_total >= best_cost {
+                      ()
                     } else {
                       let lslots : Array[Int32] = []
                       let rslots : Array[Int32] = []
@@ -1243,24 +1304,41 @@ fn optimize_group_holistic(
                         }
                       }
                       if slots_ok {
-                        let comb_sch : Array[@plan.ColMeta] = []
-                        for c in lsch {
-                          comb_sch.push(c)
-                        }
-                        for c in rsch {
-                          comb_sch.push(c)
+                        let need_sort = mj_sort > 0.0
+                        let mut comb_sch_opt : Array[@plan.ColMeta]? = None
+                        if need_sort {
+                          let cs : Array[@plan.ColMeta] = []
+                          for c in lsch {
+                            cs.push(c)
+                          }
+                          for c in rsch {
+                            cs.push(c)
+                          }
+                          comb_sch_opt = Some(cs)
                         }
                         let res_p : @plan.PExpr? = if !has_residual {
                           None
                         } else {
+                          let cs = match comb_sch_opt {
+                            Some(cs) => cs
+                            None => {
+                              let ncs : Array[@plan.ColMeta] = []
+                              for c in lsch {
+                                ncs.push(c)
+                              }
+                              for c in rsch {
+                                ncs.push(c)
+                              }
+                              comb_sch_opt = Some(ncs)
+                              ncs
+                            }
+                          }
                           let (_, _, res_b) = extract_equi_join_keys(
                             cond, lsch, rsch,
                           )
                           match res_b {
                             Some(rb) =>
-                              Some(
-                                @plan.compile_pexpr(rb, comb_sch, ctx.rec_sub),
-                              )
+                              Some(@plan.compile_pexpr(rb, cs, ctx.rec_sub))
                             None => None
                           }
                         }
@@ -1286,20 +1364,44 @@ fn optimize_group_holistic(
                             res_cpu,
                           },
                         )
-                        match
-                          enforce_sort_order_uf(
-                            mj,
-                            comb_sch,
-                            l_ord,
-                            req_order,
-                            ctx.col_eq_root,
-                          ) {
-                          Some((enforced_p, final_ord)) =>
-                            if enforced_p.cost().total_cost < best_cost {
-                              best_cost = enforced_p.cost().total_cost
-                              best_win = Some((enforced_p, comb_sch, final_ord))
+                        if need_sort {
+                          let comb_sch = match comb_sch_opt {
+                            Some(cs) => cs
+                            None => []
+                          }
+                          match
+                            enforce_sort_order_uf(
+                              mj,
+                              comb_sch,
+                              l_ord,
+                              req_order,
+                              ctx.col_eq_root,
+                            ) {
+                            Some((enforced_p, final_ord)) =>
+                              if enforced_p.cost().total_cost < best_cost {
+                                best_cost = enforced_p.cost().total_cost
+                                best_win = Some(
+                                  (enforced_p, comb_sch, final_ord),
+                                )
+                              }
+                            None => ()
+                          }
+                        } else if mj.cost().total_cost < best_cost {
+                          let comb_sch = match comb_sch_opt {
+                            Some(cs) => cs
+                            None => {
+                              let ncs : Array[@plan.ColMeta] = []
+                              for c in lsch {
+                                ncs.push(c)
+                              }
+                              for c in rsch {
+                                ncs.push(c)
+                              }
+                              ncs
                             }
-                          None => ()
+                          }
+                          best_cost = mj.cost().total_cost
+                          best_win = Some((mj, comb_sch, l_ord))
                         }
                       }
                     }
@@ -1543,9 +1645,11 @@ fn lower_holistic_scan(
     @stats.order_preds_by_selectivity(pushed_preds, stats, sm)
   }
   let mut scan_range : @plan.ClusteredScanRange? = None
-  let residual_preds : Array[@plan.BExpr] = []
-  let range_only_preds : Array[@plan.BExpr] = []
+  let mut residual_preds_opt : Array[@plan.BExpr]? = None
+  let mut range_only_preds_opt : Array[@plan.BExpr]? = None
   if clustered_base_idx >= 0 {
+    let residual_preds : Array[@plan.BExpr] = []
+    let range_only_preds : Array[@plan.BExpr] = []
     let mut lo_b : (@types.Value, Bool)? = None
     let mut hi_b : (@types.Value, Bool)? = None
     for p in ordered_preds {
@@ -1596,16 +1700,21 @@ fn lower_holistic_scan(
         range_only_preds.push(p)
       }
     }
+    residual_preds_opt = Some(residual_preds)
+    range_only_preds_opt = Some(range_only_preds)
     scan_range = Some({ base_col: clustered_base_idx, lo: lo_b, hi: hi_b, })
-  } else {
-    for p in ordered_preds {
-      residual_preds.push(p)
-    }
   }
 
   let ppreds : Array[@plan.PExpr] = []
-  for p in residual_preds {
-    ppreds.push(compile_pexpr_fast(p, out_cols, rec_sub))
+  match residual_preds_opt {
+    Some(residual_preds) =>
+      for p in residual_preds {
+        ppreds.push(compile_pexpr_fast(p, out_cols, rec_sub))
+      }
+    None =>
+      for p in ordered_preds {
+        ppreds.push(compile_pexpr_fast(p, out_cols, rec_sub))
+      }
   }
   match fast_ts_opt {
     Some(ts) if ppreds.length() > 1 => {
@@ -1639,32 +1748,34 @@ fn lower_holistic_scan(
   }
   let (sel, rsel) = match fast_ts_opt {
     Some(ts) =>
-      if range_only_preds.is_empty() {
-        (
-          @stats.estimate_scan_conjuncts_selectivity_fast(
-            ppreds, ts, col_indices,
-          ),
-          1.0,
-        )
-      } else {
-        let all_ppreds : Array[@plan.PExpr] = []
-        let range_ppreds : Array[@plan.PExpr] = []
-        for pp in ppreds {
-          all_ppreds.push(pp)
+      match range_only_preds_opt {
+        Some(range_only_preds) if !range_only_preds.is_empty() => {
+          let all_ppreds : Array[@plan.PExpr] = []
+          let range_ppreds : Array[@plan.PExpr] = []
+          for pp in ppreds {
+            all_ppreds.push(pp)
+          }
+          for rp in range_only_preds {
+            let prp = compile_pexpr_fast(rp, out_cols, rec_sub)
+            all_ppreds.push(prp)
+            range_ppreds.push(prp)
+          }
+          (
+            @stats.estimate_scan_conjuncts_selectivity_fast(
+              all_ppreds, ts, col_indices,
+            ),
+            @stats.estimate_scan_conjuncts_selectivity_fast(
+              range_ppreds, ts, col_indices,
+            ),
+          )
         }
-        for rp in range_only_preds {
-          let prp = compile_pexpr_fast(rp, out_cols, rec_sub)
-          all_ppreds.push(prp)
-          range_ppreds.push(prp)
-        }
-        (
-          @stats.estimate_scan_conjuncts_selectivity_fast(
-            all_ppreds, ts, col_indices,
-          ),
-          @stats.estimate_scan_conjuncts_selectivity_fast(
-            range_ppreds, ts, col_indices,
-          ),
-        )
+        _ =>
+          (
+            @stats.estimate_scan_conjuncts_selectivity_fast(
+              ppreds, ts, col_indices,
+            ),
+            1.0,
+          )
       }
     None => {
       let sm = match schema_map_opt {
@@ -1678,10 +1789,10 @@ fn lower_holistic_scan(
         }
       }
       let s = @stats.estimate_conjuncts_selectivity(ordered_preds, stats, sm)
-      let rs = if !range_only_preds.is_empty() {
-        @stats.estimate_conjuncts_selectivity(range_only_preds, stats, sm)
-      } else {
-        1.0
+      let rs = match range_only_preds_opt {
+        Some(range_only_preds) if !range_only_preds.is_empty() =>
+          @stats.estimate_conjuncts_selectivity(range_only_preds, stats, sm)
+        _ => 1.0
       }
       (s, rs)
     }
@@ -3120,7 +3231,7 @@ fn optimize_holistic_core(
           )
         }
       }
-      let hj = build_hash_or_nl_join(
+      let hj = build_hash_or_nl_join_keys(
         lr_any.physical,
         rr_any.physical,
         lr_any.schema,
@@ -3129,7 +3240,10 @@ fn optimize_holistic_core(
         cond,
         Some(est_rows),
         rec_sub,
-        allow_cbo=true,
+        true,
+        lkeys_b,
+        rkeys_b,
+        res_b,
       )
       let out_sch : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         lr_any.schema
@@ -3228,15 +3342,17 @@ fn optimize_holistic_core(
             }
           }
           if ok_slots {
-            let full_comb : Array[@plan.ColMeta] = []
-            for c in lr_ord.schema {
-              full_comb.push(c)
-            }
-            for c in rr_ord.schema {
-              full_comb.push(c)
-            }
             let res_p : @plan.PExpr? = match res_b {
-              Some(rb) => Some(@plan.compile_pexpr(rb, full_comb, rec_sub))
+              Some(rb) => {
+                let full_comb : Array[@plan.ColMeta] = []
+                for c in lr_ord.schema {
+                  full_comb.push(c)
+                }
+                for c in rr_ord.schema {
+                  full_comb.push(c)
+                }
+                Some(@plan.compile_pexpr(rb, full_comb, rec_sub))
+              }
               None => None
             }
             let merge_local = (
