@@ -4,11 +4,34 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- Non-recursive CTE (`WITH ... AS (...)`): single, chained, self-joined, nested and `EXPLAIN` support.
+- Set operations: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` with compound `ORDER BY` / `LIMIT` / `OFFSET`.
+- `JOIN ... USING (col, ...)` for `INNER` / `LEFT` / chained joins with coalesced output columns.
+- 20-query generalized anti-overfit benchmark (`G01`–`G20`) and `scripts/genbench_gate.py` gate.
+- Chinese README (`README.zh-CN.md`) and quickstart tutorial (`docs/quickstart-zh.md`).
+- 5 new `moon prove` obligations (75 goals total) and 60 new SQLite differential conformance cases (108 total).
+
+### Fixed
+
+- `LIMIT INT32_MAX + OFFSET` overflow in limit/offset slicing (optimizer `sub_limit` saturation + executor/late-materialization `max_groups > 0` guards).
+- `ORDER BY` above `LIMIT` no longer pushed below the limit in `LLimit` (`O4`–`O7` returned wrong rows for `WITH`/`derived table ORDER BY ... LIMIT` + outer `ORDER BY`).
+- Parser recursion depth guard (256) and 256-term chain limit for `NOT`/`-`/parenthesized expressions and binary operator chains (prevents stack overflow on adversarial input).
+- `WITH` is no longer rejected as an identifier in `SELECT with FROM t`-style queries.
+- Single-table `ORDER BY <ordinal>` now resolves to the output column instead of a constant; out-of-range ordinals report `ORDER BY term out of range`.
+- CTE binding expansion limits (`cte_depth > 64` / `cte_expansions > 2000` error) prevent exponential blow-up; nested CTE shadowing no longer reports a false circular reference; duplicate CTE names are rejected.
+- `web_api` `inspect_query_json` now supports set operations (`UNION`/`INTERSECT`/`EXCEPT`) and was rebuilt into `web/sqlopt_engine.wasm`.
+- Nested compound `SELECT` (inside CTE/derived table/`IN`/`EXISTS`) reports a clear `Compound SELECT ... is only supported at the top level` error.
+- `scripts/genbench_gate.py`: wall-clock checks are advisory by default (`--time-tol 0`), baseline scale/level and query-id set are validated, and equivalence must cover all 20 queries.
+- `scripts/sqlite_conformance.py`: float tolerance tightened from `1e-6` to `1e-9` (max observed drift `3.63e-16`).
+- Docs: corrected `moon prove` counts (75/75 goals across 27 theorems; `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout), conformance (108/108), tests (73/73 × 4 targets), WasmGC size (492 KB / 176 KB gz), and regenerated `CONFORMANCE.md`.
+- CI: added the `G01`–`G20` anti-overfit gate and WasmGC smoke assertions for CTE / `USING` / set operations / `LIMIT` overflow; Pages workflow now builds `web_api` to `web/sqlopt_engine.wasm` before deploying and triggers on engine source changes.
+- Packaging: `.moonignore` now keeps docs/scripts/web files linked from `README.mbt.md` in the mooncakes package.
+
 ### Planned for `v1.4.0`
 
-- CTE (`WITH`) support, set operations (`UNION` / `INTERSECT` / `EXCEPT`), `JOIN ... USING`.
 - Interactive CLI REPL with CSV import/export.
-- Expanded SQLite differential conformance suite and Chinese documentation.
 
 ## [0.13.0] — 2026-12-23
 

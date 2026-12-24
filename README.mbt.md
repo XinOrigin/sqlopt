@@ -3,12 +3,12 @@
 [![CI](https://github.com/XinOrigin/sqlopt/actions/workflows/ci.yml/badge.svg)](https://github.com/XinOrigin/sqlopt/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Targets: wasm-gc | wasm | js | native](https://img.shields.io/badge/MoonBit_1.0-wasm--gc_%7C_wasm_%7C_js_%7C_native-10b981)](moon.mod)
-[![Formal Verification: moon prove 70/70 Z3](https://img.shields.io/badge/moon_prove-70%2F70_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
-[![SQLite 3.45.1 Conformance: 48/48](https://img.shields.io/badge/SQLite_3.45.1_Oracle-48%2F48_PASS-0ea5e9)](CONFORMANCE.md)
+[![Formal Verification: moon prove 75/75 Z3](https://img.shields.io/badge/moon_prove-75%2F75_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
+[![SQLite 3.45.1 Conformance: 108/108](https://img.shields.io/badge/SQLite_3.45.1_Oracle-108%2F108_PASS-0ea5e9)](CONFORMANCE.md)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-22c55e.svg)](https://xinorigin.github.io/sqlopt/)
 
-`sqlopt` (`v1.3.0`) is a **zero-dependency, pure-MoonBit** analytical SQL query optimizer and columnar vectorized execution engine built for embedded browser OLAP (**`477 KB`** `wasm-gc` / **`175 KB`** gzipped, loaded directly via WasmGC `js-string` builtins with zero JS glue), edge analytics, and database compiler research.
+`sqlopt` (`v1.3.0`) is a **zero-dependency, pure-MoonBit** analytical SQL query optimizer and columnar vectorized execution engine built for embedded browser OLAP (**`492 KB`** `wasm-gc` / **`176 KB`** gzipped, loaded directly via WasmGC `js-string` builtins with zero JS glue), edge analytics, and database compiler research.
 
 ## Install
 
@@ -20,13 +20,13 @@ Import `"XinOrigin/sqlopt"` (and optionally `"XinOrigin/sqlopt/plan"` or `"XinOr
 
 > **Version note**: mooncakes.io only accepts `0.x` versions before MoonBit 1.0 GA, so the registry package is published as **`0.13.0`** — the same content as GitHub release **`v1.3.0`**.
 
-It implements a complete **8-tier optimization hierarchy (`O0_Baseline` → `O7_HolisticFusion`)** combining **6-state `NullAbs` algebraic rewrites**, **correlated subquery unnesting**, **zero-sorting columnar `ANALYZE` (Top-K MCV + 16-bucket equi-depth histograms)**, **Moerkotte-Neumann `DPhyp` hypergraph bushy join enumeration**, **Columbia/Cascades top-down property-driven `Memo` search**, **64-bit SWAR validity-bitmap columnar execution**, **64-row ZoneMaps + $O(1)$ `ClusteredCSR` / `ColIndex` (`DenseIdentityPK`, `UniqueDirect`, `MultiCSR`) / lazy `UnclusteredCSR` + sorted `StrCol` dictionaries**, **data-free `HolisticProgram` Whole-Stage Push Fusion**, **`moon prove` (`Why3` + `Z3`) formally verified invariants (`70/70` goals across `22` live-wired theorems, 100% `prelude_proof_machine_int` overflow-checked)**, and **independent `SQLite 3.45.1` differential conformance (`48/48` passed)**.
+It implements a complete **8-tier optimization hierarchy (`O0_Baseline` → `O7_HolisticFusion`)** combining **6-state `NullAbs` algebraic rewrites**, **correlated subquery unnesting**, **zero-sorting columnar `ANALYZE` (Top-K MCV + 16-bucket equi-depth histograms)**, **Moerkotte-Neumann `DPhyp` hypergraph bushy join enumeration**, **Columbia/Cascades top-down property-driven `Memo` search**, **64-bit SWAR validity-bitmap columnar execution**, **64-row ZoneMaps + $O(1)$ `ClusteredCSR` / `ColIndex` (`DenseIdentityPK`, `UniqueDirect`, `MultiCSR`) / lazy `UnclusteredCSR` + sorted `StrCol` dictionaries**, **data-free `HolisticProgram` Whole-Stage Push Fusion**, **`moon prove` (`Why3` + `Z3`) formally verified invariants (`75/75` goals across `27` live-wired theorems, 0 timeouts; `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout)**, and **independent `SQLite 3.45.1` differential conformance (`108/108` passed)**.
 
 ---
 
 ## Verified 8-Tier Optimization Progression (Every Round ≥ 30% Faster)
 
-Measured on the 12-query skewed TPC-H analytical suite (`scale=1`: `1,040` rows for `moon bench` 10-batch `mean ± σ`; `scale=2`: `2,050` rows for `Work` & `Logical Work`; bit-exact equivalence verified against `O0_Baseline` across `49/49` tests × `4` backends = `196/196` executions plus `48/48` external `SQLite 3.45.1` oracle queries):
+Measured on the 12-query skewed TPC-H analytical suite (`scale=1`: `1,040` rows for `moon bench` 10-batch `mean ± σ`; `scale=2`: `2,050` rows for `Work` & `Logical Work`; bit-exact equivalence verified against `O0_Baseline` across `73/73` tests × `4` backends = `292/292` executions plus `108/108` external `SQLite 3.45.1` oracle queries):
 
 | Round | Level | Core Optimization Added | `native` (`moon bench`) | Round Δ (`native`) | `wasm-gc` (`moon bench`) | Round Δ (`wasm-gc`) | `scale=2` Work |
 | :---: | :--- | :--- | ---: | :---: | ---: | :---: | ---: |
@@ -94,7 +94,7 @@ flowchart LR
   Cascades --> Arena["O5/O6: #valtype Arena + ZoneMaps + ColIndex"]
   Arena --> Fusion["O7: Bitmask Opt + HolisticProgram Push IR + LProbePK/UCSR"]
   Fusion --> Result["Bit-Exact QueryResult"]
-  Prove["verified/: moon prove (70/70 Z3 Goals, 22 Theorems)"] -.-> Rewrite
+  Prove["verified/: moon prove (75/75 Z3 Goals, 27 Theorems)"] -.-> Rewrite
   Prove -.-> DPhyp
   Prove -.-> Cascades
   Prove -.-> Arena
@@ -109,9 +109,9 @@ flowchart LR
 | [`stats/`](stats/) | Zero-sorting columnar `ANALYZE` (`ndv`, `is_sorted_asc`, Top-K `mcv`, 16-bucket equi-depth `histogram`), interval-fused range selectivity, and Z3-bounded join cardinality (`containment_join_card`, `semi_join_card_bound`). |
 | [`optimizer/`](optimizer/) | Eight progressive optimizer tiers (`O0_Baseline` → `O7_HolisticFusion`): 6-state `NullAbs` & `UInt64` bitmask rewrite (`rewrite.mbt`), `DPhyp` hypergraph bushy joins (`dphyp.mbt`), Columbia/Cascades `Memo` (`cascades.mbt`), and `#valtype` flat-array arena + holistic optimization (`vectorized.mbt`). |
 | [`exec/`](exec/) | Reference row executor (`executor.mbt`), 64-bit SWAR columnar engine (`columnar.mbt`), late-materialization `ClusteredCSR` + `FAffineMul` engine (`latemat.mbt`), and fused push pipeline with `LProbePK`, `LProbeUnclusteredCSR`, `BPStrCmp`, and unboxed `HAVING`/Top-K (`holistic.mbt`). |
-| [`verified/`](verified/) | 22 live-wired optimizer, 6-state `NullAbs`, 6-op `IntZoneMap`, loop-invariant binary search, `DenseIdentityPK`, `ClusteredCSR`, sorted-dict, and Top-K theorems across `invariants.mbt` + `specs.mbtp` (**`70/70` goals proved** via `moon prove --deny-warn verified`, including `prelude_proof_machine_int` 32-bit overflow safety). |
+| [`verified/`](verified/) | 27 live-wired optimizer, 6-state `NullAbs`, 6-op `IntZoneMap`, loop-invariant binary search, `DenseIdentityPK`, `ClusteredCSR`, sorted-dict, and Top-K theorems across `invariants.mbt` + `specs.mbtp` (**`75/75` goals proved** via `moon prove --deny-warn verified`, `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout). |
 | [`bench_suite/`](bench_suite/) | Deterministic skewed 7-table TPC-H workload (`Q01`–`Q12`, `30 + 1,010 * s` rows) + 315-row adversarial SQL generator (`diff_fuzzer.mbt`) for QuickCheck differential fuzzing. |
-| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` foreign-library bridge (**`477 KB`** `.wasm` / **`175 KB`** gz, zero JS glue) + self-contained browser SQL plan explorer (`web/index.html`). |
+| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` foreign-library bridge (**`492 KB`** `.wasm` / **`176 KB`** gz, zero JS glue) + self-contained browser SQL plan explorer (`web/index.html`). |
 
 ---
 
@@ -122,10 +122,10 @@ flowchart LR
 moon fmt --check
 moon check --deny-warn --target all
 
-# 2. Run all 49 unit tests, Catalan optimality proofs, README doctests & 315-row QuickCheck fuzz queries
+# 2. Run all 73 unit tests, Catalan optimality proofs, README doctests & 315-row QuickCheck fuzz queries
 moon test --deny-warn --target all
 
-# 3. Formally verify all 22 live-wired invariants (70/70 Z3 goals) via Why3 + Z3
+# 3. Formally verify all 27 live-wired invariants (75/75 Z3 goals) via Why3 + Z3
 moon prove --deny-warn verified
 
 # 4. Run full 8-level TPC-H progression CLI & statistical benchmarks (SF=1, SF=20, SF=50, E2E)
@@ -133,7 +133,7 @@ moon run cmd/main --target native --release
 moon bench --target native --release
 moon bench --target wasm-gc --release
 
-# 5. Run independent external differential conformance against SQLite 3.45.1 (48/48 queries)
+# 5. Run independent external differential conformance against SQLite 3.45.1 (108/108 queries)
 moon build cmd/main --target native --release
 python3 scripts/sqlite_conformance.py
 
@@ -143,9 +143,10 @@ python3 -m http.server 8080 -d web
 
 ## Documentation
 
+- [`README.zh-CN.md`](README.zh-CN.md) — 简体中文 README (installation, quickstart, 8-tier optimization table, verification commands, live demo, and documentation index).
 - [`BENCHMARK.md`](BENCHMARK.md) — Full `O0..O7` `native` & `wasm-gc` `moon bench` progression, `SF=20`/`SF=50` scaling, E2E latency, 3-stage planner throughput, and per-query `scale=2` tables.
-- [`CONFORMANCE.md`](CONFORMANCE.md) — Automated `SQLite 3.45.1` differential conformance report (`48/48` PASS across 12 TPC-H + 36 adversarial 3VL/NULL queries).
-- [`DESIGN.md`](DESIGN.md) — Deep dive into 6-state `NullAbs`, `DPhyp`, Cascades `Memo`, SWAR, `ColIndex`/`ClusteredCSR`/`UnclusteredCSR`, `HolisticProgram` push fusion, `70/70` Z3 goals, and `Audit-0`..`Audit-8`.
+- [`CONFORMANCE.md`](CONFORMANCE.md) — Automated `SQLite 3.45.1` differential conformance report (`108/108` PASS across 12 TPC-H + 96 adversarial 3VL/NULL queries).
+- [`DESIGN.md`](DESIGN.md) — Deep dive into 6-state `NullAbs`, `DPhyp`, Cascades `Memo`, SWAR, `ColIndex`/`ClusteredCSR`/`UnclusteredCSR`, `HolisticProgram` push fusion, `75/75` Z3 goals, and `Audit-0`..`Audit-8`.
 - [`SKILL.md`](SKILL.md) — MoonBit AI agent integration guide.
 - [`ROADMAP.md`](ROADMAP.md) — `v1.4.0` / `v1.5.0` development roadmap and open work items.
 - [`PROPOSAL.md`](PROPOSAL.md) — 2026-12 MoonBit Open-Source Hackathon submission & acceptance checklist.

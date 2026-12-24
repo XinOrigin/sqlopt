@@ -9,6 +9,11 @@ priv struct BindCtx {
   mut next_rel_id : Int32
   col_names : Map[ColId, String]
   col_to_rel : Map[ColId, Int32]
+  hidden_cols : Map[ColId, Bool]
+  mut ctes : Map[String, @sql.SelectStmt]
+  resolving : Map[String, Bool]
+  mut cte_depth : Int32
+  mut cte_expansions : Int32
 }
 
 ///|
@@ -36,6 +41,7 @@ fn BindCtx::alloc_rel(self : BindCtx) -> Int32 {
 ///|
 priv struct Scope {
   cols : Array[ColMeta]
+  qualified_cols : Array[ColMeta]
   outer : Scope?
   aliases : Map[String, BExpr]
 }
@@ -52,7 +58,7 @@ fn Scope::resolve_col(
   match table {
     Some(tbl) => {
       let target_tbl = tbl.to_lower()
-      for c in self.cols {
+      for c in self.qualified_cols {
         if c.table_alias == target_tbl && c.name == target_col {
           matches.push(c)
         }
@@ -157,6 +163,37 @@ fn register_schema_types(
 }
 
 ///|
+fn BindCtx::wrap_derived(
+  self : BindCtx,
+  sub_bound : (LogicalPlan, Array[String]),
+  eff_alias : String,
+  col_types : Map[ColId, @types.DataType],
+) -> LogicalPlan {
+  let rel_id = self.alloc_rel()
+  let sub_schema = sub_bound.0.schema()
+  let exprs : Array[(ColId, BExpr)] = []
+  let out_cols : Array[ColMeta] = []
+  for i in 0..<sub_schema.length() {
+    let sc = sub_schema[i]
+    let out_name = sub_bound.1[i].to_lower()
+    let new_cid = self.alloc_col(rel_id, eff_alias + "." + out_name)
+    col_types[new_cid] = sc.col_type
+    exprs.push((new_cid, Col(sc.col_id)))
+    out_cols.push({
+      col_id: new_cid,
+      rel_id,
+      table_alias: eff_alias,
+      base_table: "",
+      base_col: "",
+      name: out_name,
+      col_type: sc.col_type,
+      nullable: sc.nullable,
+    })
+  }
+  LProject(input=sub_bound.0, exprs~, out_cols~)
+}
+
+///|
 fn BindCtx::bind_table_ref(
   self : BindCtx,
   tref : @sql.TableRef,
@@ -165,67 +202,76 @@ fn BindCtx::bind_table_ref(
 ) -> LogicalPlan raise @types.SqlOptError {
   match tref {
     BaseTable(name~, tbl_alias~) => {
-      let tbl = match self.catalog.get_table(name) {
-        Some(t) => t
-        None => raise @types.BindError("Unknown table: " + name)
-      }
-      let rel_id = self.alloc_rel()
-      let eff_alias = match tbl_alias {
-        Some(a) => a.to_lower()
-        None => tbl.name
-      }
-      let out_cols : Array[ColMeta] = []
-      for c in tbl.columns {
-        let cname = c.name.to_lower()
-        let cid = self.alloc_col(rel_id, eff_alias + "." + cname)
-        let meta : ColMeta = {
-          col_id: cid,
-          rel_id,
-          table_alias: eff_alias,
-          base_table: tbl.name,
-          base_col: cname,
-          name: cname,
-          col_type: c.col_type,
-          nullable: c.nullable,
+      let lname = name.to_lower()
+      match self.ctes.get(lname) {
+        Some(cte_query) => {
+          match self.resolving.get(lname) {
+            Some(true) =>
+              raise @types.BindError("Circular CTE reference: " + name)
+            _ => ()
+          }
+          self.cte_depth += 1
+          if self.cte_depth > 64 {
+            self.cte_depth -= 1
+            raise @types.BindError("CTE nesting too deep: " + name)
+          }
+          self.cte_expansions += 1
+          if self.cte_expansions > 2000 {
+            self.cte_depth -= 1
+            raise @types.BindError("CTE expansion limit exceeded: " + name)
+          }
+          self.resolving[lname] = true
+          let sub_bound = self.bind_select_internal(cte_query, None, col_types)
+          self.resolving[lname] = false
+          self.cte_depth -= 1
+          let eff_alias = match tbl_alias {
+            Some(a) => a.to_lower()
+            None => lname
+          }
+          self.wrap_derived(sub_bound, eff_alias, col_types)
         }
-        col_types[cid] = c.col_type
-        out_cols.push(meta)
+        None => {
+          let tbl = match self.catalog.get_table(name) {
+            Some(t) => t
+            None => raise @types.BindError("Unknown table: " + name)
+          }
+          let rel_id = self.alloc_rel()
+          let eff_alias = match tbl_alias {
+            Some(a) => a.to_lower()
+            None => tbl.name
+          }
+          let out_cols : Array[ColMeta] = []
+          for c in tbl.columns {
+            let cname = c.name.to_lower()
+            let cid = self.alloc_col(rel_id, eff_alias + "." + cname)
+            let meta : ColMeta = {
+              col_id: cid,
+              rel_id,
+              table_alias: eff_alias,
+              base_table: tbl.name,
+              base_col: cname,
+              name: cname,
+              col_type: c.col_type,
+              nullable: c.nullable,
+            }
+            col_types[cid] = c.col_type
+            out_cols.push(meta)
+          }
+          LScan(
+            rel_id~,
+            table_name=tbl.name,
+            table_alias=eff_alias,
+            pushed_preds=[],
+            out_cols~,
+          )
+        }
       }
-      LScan(
-        rel_id~,
-        table_name=tbl.name,
-        table_alias=eff_alias,
-        pushed_preds=[],
-        out_cols~,
-      )
     }
     SubqueryTable(query~, tbl_alias~) => {
       let sub_bound = self.bind_select_internal(query, outer_scope, col_types)
-      let rel_id = self.alloc_rel()
-      let eff_alias = tbl_alias.to_lower()
-      let sub_schema = sub_bound.0.schema()
-      let exprs : Array[(ColId, BExpr)] = []
-      let out_cols : Array[ColMeta] = []
-      for i in 0..<sub_schema.length() {
-        let sc = sub_schema[i]
-        let out_name = sub_bound.1[i].to_lower()
-        let new_cid = self.alloc_col(rel_id, eff_alias + "." + out_name)
-        col_types[new_cid] = sc.col_type
-        exprs.push((new_cid, Col(sc.col_id)))
-        out_cols.push({
-          col_id: new_cid,
-          rel_id,
-          table_alias: eff_alias,
-          base_table: "",
-          base_col: "",
-          name: out_name,
-          col_type: sc.col_type,
-          nullable: sc.nullable,
-        })
-      }
-      LProject(input=sub_bound.0, exprs~, out_cols~)
+      self.wrap_derived(sub_bound, tbl_alias.to_lower(), col_types)
     }
-    JoinTable(left~, kind~, right~, on_cond~) => {
+    JoinTable(left~, kind~, right~, on_cond~, using_cols~) => {
       let lplan = self.bind_table_ref(left, outer_scope, col_types)
       let rplan = self.bind_table_ref(right, outer_scope, col_types)
       let combined_cols : Array[ColMeta] = []
@@ -240,14 +286,77 @@ fn BindCtx::bind_table_ref(
         }
         combined_cols.push(adjusted)
       }
+      let mut bound_cond : BExpr? = None
+      if using_cols.length() > 0 {
+        let l_schema = lplan.schema()
+        let r_schema = rplan.schema()
+        let seen_using : Map[String, Bool] = Map([])
+        for raw_name in using_cols {
+          let lname = raw_name.to_lower()
+          if seen_using.contains(lname) {
+            continue
+          }
+          seen_using[lname] = true
+          let mut lmatch : ColMeta? = None
+          for c in l_schema {
+            if lmatch is None &&
+              c.name == lname &&
+              !self.hidden_cols.contains(c.col_id) {
+              lmatch = Some(c)
+            }
+          }
+          let mut rmatch : ColMeta? = None
+          for c in r_schema {
+            if rmatch is None &&
+              c.name == lname &&
+              !self.hidden_cols.contains(c.col_id) {
+              rmatch = Some(c)
+            }
+          }
+          match (lmatch, rmatch) {
+            (Some(lc), Some(rc)) => {
+              self.hidden_cols[rc.col_id] = true
+              let eq = Binary(op=Eq, Col(lc.col_id), Col(rc.col_id))
+              bound_cond = match bound_cond {
+                Some(prev) => Some(Binary(op=And, prev, eq))
+                None => Some(eq)
+              }
+            }
+            _ =>
+              raise @types.BindError(
+                "cannot join using column " +
+                raw_name +
+                " - column not present in both tables",
+              )
+          }
+        }
+      }
+      let visible_combined : Array[ColMeta] = if self.hidden_cols.is_empty() {
+        combined_cols
+      } else {
+        let vc : Array[ColMeta] = []
+        for c in combined_cols {
+          if !self.hidden_cols.contains(c.col_id) {
+            vc.push(c)
+          }
+        }
+        vc
+      }
       let join_scope : Scope = {
-        cols: combined_cols,
+        cols: visible_combined,
+        qualified_cols: combined_cols,
         outer: outer_scope,
         aliases: {},
       }
-      let bound_cond : BExpr? = match on_cond {
-        Some(e) => Some(self.bind_expr(e, join_scope, col_types))
-        None => None
+      match on_cond {
+        Some(e) => {
+          let bc = self.bind_expr(e, join_scope, col_types)
+          bound_cond = match bound_cond {
+            Some(prev) => Some(Binary(op=And, prev, bc))
+            None => Some(bc)
+          }
+        }
+        None => ()
       }
       let out_cols : Array[ColMeta] = if kind == Semi || kind == Anti {
         lplan.schema().copy()
@@ -646,6 +755,34 @@ fn BindCtx::bind_select_internal(
   outer_scope : Scope?,
   col_types : Map[ColId, @types.DataType],
 ) -> (LogicalPlan, Array[String]) raise @types.SqlOptError {
+  let saved_ctes = self.ctes
+  let saved_resolving : Map[String, Bool] = Map([])
+  if sel.ctes.length() > 0 {
+    let next_ctes : Map[String, @sql.SelectStmt] = Map([])
+    for k, v in self.ctes {
+      next_ctes[k] = v
+    }
+    let seen_ctes : Map[String, Bool] = Map([])
+    for cte in sel.ctes {
+      let ln = cte.name.to_lower()
+      if seen_ctes.contains(ln) {
+        raise @types.BindError("duplicate WITH table name: " + cte.name)
+      }
+      seen_ctes[ln] = true
+      match self.resolving.get(ln) {
+        Some(v) => saved_resolving[ln] = v
+        None => ()
+      }
+      self.resolving[ln] = false
+      next_ctes[ln] = cte.query
+    }
+    self.ctes = next_ctes
+  }
+  if sel.set_ops.length() > 0 {
+    raise @types.BindError(
+      "Compound SELECT (UNION/INTERSECT/EXCEPT) is only supported at the top level",
+    )
+  }
   // 1. Bind FROM clause (comma-separated tables become explicit Cross/Inner joins)
   let mut plan : LogicalPlan = if sel.from.length() == 0 {
     LSingleRow(out_cols=[])
@@ -665,8 +802,20 @@ fn BindCtx::bind_select_internal(
     acc
   }
   register_schema_types(plan.schema(), col_types)
+  let visible_plan_cols : Array[ColMeta] = if self.hidden_cols.is_empty() {
+    plan.schema()
+  } else {
+    let vc : Array[ColMeta] = []
+    for c in plan.schema() {
+      if !self.hidden_cols.contains(c.col_id) {
+        vc.push(c)
+      }
+    }
+    vc
+  }
   let base_scope : Scope = {
-    cols: plan.schema(),
+    cols: visible_plan_cols,
+    qualified_cols: plan.schema(),
     outer: outer_scope,
     aliases: {},
   }
@@ -771,15 +920,26 @@ fn BindCtx::bind_select_internal(
     }
     let bound_orders : Array[BoundSortItem] = []
     for ob in sel.order_by {
-      let boe = self.bind_agg_expr(
-        ob.expr,
-        base_scope,
-        group_entries,
-        aggs,
-        agg_out_cols,
-        select_aliases,
-        col_types,
-      )
+      let boe = match ob.expr {
+        Lit(Int(n)) =>
+          if n >= 1 && n <= bound_proj_items.length() {
+            bound_proj_items[n - 1].0
+          } else {
+            raise @types.BindError(
+              "ORDER BY term out of range: " + n.to_string(),
+            )
+          }
+        _ =>
+          self.bind_agg_expr(
+            ob.expr,
+            base_scope,
+            group_entries,
+            aggs,
+            agg_out_cols,
+            select_aliases,
+            col_types,
+          )
+      }
       bound_orders.push({ expr: boe, asc: ob.asc, })
     }
     plan = LAggregate(
@@ -833,7 +993,9 @@ fn BindCtx::bind_select_internal(
       match item {
         Wildcard =>
           for c in plan.schema() {
-            raw_projs.push((Col(c.col_id), c.name, c.rel_id))
+            if !self.hidden_cols.contains(c.col_id) {
+              raw_projs.push((Col(c.col_id), c.name, c.rel_id))
+            }
           }
         TableWildcard(tname) => {
           let target = tname.to_lower()
@@ -877,7 +1039,17 @@ fn BindCtx::bind_select_internal(
       let order_scope : Scope = { ..base_scope, aliases: select_aliases, }
       let bound_orders : Array[BoundSortItem] = []
       for ob in sel.order_by {
-        let boe = self.bind_expr(ob.expr, order_scope, col_types)
+        let boe = match ob.expr {
+          Lit(Int(n)) =>
+            if n >= 1 && n <= raw_projs.length() {
+              raw_projs[n - 1].0
+            } else {
+              raise @types.BindError(
+                "ORDER BY term out of range: " + n.to_string(),
+              )
+            }
+          _ => self.bind_expr(ob.expr, order_scope, col_types)
+        }
         bound_orders.push({ expr: boe, asc: ob.asc, })
       }
       plan = LSort(
@@ -951,6 +1123,12 @@ fn BindCtx::bind_select_internal(
       out_cols=plan.schema().copy(),
     )
   }
+  if sel.ctes.length() > 0 {
+    self.ctes = saved_ctes
+    for k, v in saved_resolving {
+      self.resolving[k] = v
+    }
+  }
   (plan, out_names)
 }
 
@@ -966,6 +1144,11 @@ pub fn bind_select(
     next_rel_id: 0,
     col_names: {},
     col_to_rel: {},
+    hidden_cols: {},
+    ctes: {},
+    resolving: {},
+    cte_depth: 0,
+    cte_expansions: 0,
   }
   let col_types : Map[ColId, @types.DataType] = Map([])
   let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)
@@ -977,5 +1160,91 @@ pub fn bind_select(
     col_to_rel: ctx.col_to_rel,
     next_col_id: ctx.next_col_id,
     next_rel_id: ctx.next_rel_id,
+  }
+}
+
+///|
+fn resolve_set_op_order_col(
+  expr : @sql.Expr,
+  out_names : Array[String],
+) -> Int32 raise @types.SqlOptError {
+  match expr {
+    Lit(Int(n)) =>
+      if n >= 1 && n <= out_names.length() {
+        n - 1
+      } else {
+        raise @types.BindError("ORDER BY term out of range: " + n.to_string())
+      }
+    ColRef(table=None, name~) => {
+      let target = name.to_lower()
+      for i in 0..<out_names.length() {
+        if out_names[i].to_lower() == target {
+          return i
+        }
+      }
+      raise @types.BindError(
+        "ORDER BY term does not match any column in the result set: " + name,
+      )
+    }
+    _ =>
+      raise @types.BindError(
+        "ORDER BY term does not match any column in the result set",
+      )
+  }
+}
+
+///|
+/// Bind a compound `SELECT` (`UNION [ALL]` / `INTERSECT` / `EXCEPT`) query.
+/// Each branch is bound independently and the compound `ORDER BY` is resolved
+/// against the leftmost branch's output column names (SQLite semantics).
+pub fn bind_set_op_query(
+  catalog : @types.Catalog,
+  sel : @sql.SelectStmt,
+) -> BoundSetOpQuery raise @types.SqlOptError {
+  let first_core : @sql.SelectStmt = {
+    ..sel,
+    order_by: [],
+    limit: None,
+    offset: None,
+    set_ops: [],
+  }
+  let first = bind_select(catalog, first_core)
+  let arity = first.out_names.length()
+  let ops : Array[(@sql.SetOpKind, BoundQuery)] = []
+  for branch in sel.set_ops {
+    let branch_core : @sql.SelectStmt = {
+      ..branch.select,
+      ctes: sel.ctes,
+      order_by: [],
+      limit: None,
+      offset: None,
+      set_ops: [],
+    }
+    let bq = bind_select(catalog, branch_core)
+    if bq.out_names.length() != arity {
+      raise @types.BindError(
+        "SELECTs to the left and right of " +
+        branch.op.label() +
+        " do not have the same number of result columns",
+      )
+    }
+    ops.push((branch.op, bq))
+  }
+  let order_by : Array[SetOpOrderItem] = []
+  for ob in sel.order_by {
+    let col_idx = resolve_set_op_order_col(ob.expr, first.out_names)
+    order_by.push({ col_idx, asc: ob.asc, })
+  }
+  let off = match sel.offset {
+    Some(o) => if o < 0 { 0 } else { o }
+    None => 0
+  }
+  {
+    first,
+    ops,
+    out_names: first.out_names,
+    order_by,
+    limit: sel.limit,
+    offset: off,
   }
 }

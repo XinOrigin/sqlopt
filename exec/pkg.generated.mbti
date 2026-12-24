@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub fn combine_set_op_rows(Array[Array[@types.Value]], Array[Array[@types.Value]], @sql.SetOpKind, @types.ExecStats) -> Array[Array[@types.Value]]
+
 pub fn eval_binary_values(@sql.BinOp, @types.Value, @types.Value) -> @types.Value raise @types.SqlOptError
 
 pub fn eval_pexpr(@plan.PExpr, Array[@types.Value], Map[@plan.ColId, @types.Value], @types.Catalog, @types.ExecStats) -> @types.Value raise @types.SqlOptError
@@ -27,6 +29,8 @@ pub fn execute_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @t
 pub fn match_like(String, String) -> Bool
 
 pub fn plan_uses_columnar(@plan.PhysicalPlan) -> Bool
+
+pub fn sort_limit_set_op_rows(Array[Array[@types.Value]], Array[@plan.SetOpOrderItem], Int32?, Int32, @types.ExecStats) -> Array[Array[@types.Value]]
 
 pub fn tribool_to_value(@types.TriBool) -> @types.Value
 

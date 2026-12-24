@@ -504,16 +504,16 @@ pub fn canonical_queries() -> Array[BenchmarkQuery] {
 }
 
 ///|
-/// Run all 12 benchmark queries at `level`, optionally verifying semantic result
-/// equivalence against `reference_results` (e.g. `O0_Baseline` oracle).
-pub fn evaluate_suite(
+/// Run an arbitrary benchmark query list at `level`, optionally verifying semantic
+/// result equivalence against `reference_results` (e.g. `O0_Baseline` oracle).
+pub fn evaluate_queries(
   catalog : @types.Catalog,
   stats : @stats.StatsCatalog,
+  queries : Array[BenchmarkQuery],
   level : @plan.OptLevel,
   repeats~ : Int32 = 3,
   reference~ : Array[@types.QueryResult]? = None,
 ) -> (SuiteSummary, Array[@types.QueryResult]) raise @types.SqlOptError {
-  let queries = canonical_queries()
   let reports : Array[QueryEvalReport] = []
   let results : Array[@types.QueryResult] = []
   let reps = if repeats < 1 { 1 } else { repeats }
@@ -600,6 +600,26 @@ pub fn evaluate_suite(
     total_exec_time_us: sum_exec_us,
   }
   (summary, results)
+}
+
+///|
+/// Run all 12 canonical benchmark queries at `level`, optionally verifying semantic
+/// result equivalence against `reference_results` (e.g. `O0_Baseline` oracle).
+pub fn evaluate_suite(
+  catalog : @types.Catalog,
+  stats : @stats.StatsCatalog,
+  level : @plan.OptLevel,
+  repeats~ : Int32 = 3,
+  reference~ : Array[@types.QueryResult]? = None,
+) -> (SuiteSummary, Array[@types.QueryResult]) raise @types.SqlOptError {
+  evaluate_queries(
+    catalog,
+    stats,
+    canonical_queries(),
+    level,
+    repeats~,
+    reference~,
+  )
 }
 
 ///|

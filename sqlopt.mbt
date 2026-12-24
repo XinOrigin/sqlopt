@@ -34,55 +34,155 @@ pub fn Database::analyze_all(self : Database) -> Unit {
 }
 
 ///|
-/// Execute a `SELECT` query at a specific `OptLevel`.
-pub fn Database::query_with_level(
+fn merge_exec_stats(dst : @types.ExecStats, src : @types.ExecStats) -> Unit {
+  dst.rows_scanned += src.rows_scanned
+  dst.tuples_evaluated += src.tuples_evaluated
+  dst.predicate_evals += src.predicate_evals
+  dst.join_comparisons += src.join_comparisons
+  dst.hash_builds += src.hash_builds
+  dst.hash_probes += src.hash_probes
+  dst.sort_comparisons += src.sort_comparisons
+  dst.subquery_evals += src.subquery_evals
+  dst.output_rows += src.output_rows
+  dst.logical_rows_scanned += src.logical_rows_scanned
+  dst.logical_join_cmps += src.logical_join_cmps
+  dst.logical_hash_builds += src.logical_hash_builds
+  dst.logical_hash_probes += src.logical_hash_probes
+  dst.logical_sort_cmps += src.logical_sort_cmps
+}
+
+///|
+fn Database::execute_bound_query(
   self : Database,
-  sql_text : String,
+  bound : @plan.BoundQuery,
   level : @plan.OptLevel,
 ) -> @types.QueryResult raise @types.SqlOptError {
-  let sel = @sql.parse_select_sql(sql_text)
-  let bound = @plan.bind_select(self.catalog, sel)
   let opt = @optimizer.optimize_bound(bound, self.catalog, self.stats, level)
   @exec.execute_physical(opt.physical, opt.out_names, self.catalog)
 }
 
 ///|
-/// Execute a `SELECT` query using `self.default_level`.
-pub fn Database::query(
+fn Database::execute_select_stmt(
   self : Database,
-  sql_text : String,
+  sel : @sql.SelectStmt,
+  level : @plan.OptLevel,
 ) -> @types.QueryResult raise @types.SqlOptError {
-  self.query_with_level(sql_text, self.default_level)
+  if sel.set_ops.length() == 0 {
+    let bound = @plan.bind_select(self.catalog, sel)
+    return self.execute_bound_query(bound, level)
+  }
+  let bound = @plan.bind_set_op_query(self.catalog, sel)
+  let stats = @types.ExecStats::new()
+  let first_res = self.execute_bound_query(bound.first, level)
+  merge_exec_stats(stats, first_res.stats)
+  let mut rows = first_res.rows
+  for pair in bound.ops {
+    let (op, branch) = pair
+    let res = self.execute_bound_query(branch, level)
+    merge_exec_stats(stats, res.stats)
+    rows = @exec.combine_set_op_rows(rows, res.rows, op, stats)
+  }
+  rows = @exec.sort_limit_set_op_rows(
+    rows,
+    bound.order_by,
+    bound.limit,
+    bound.offset,
+    stats,
+  )
+  stats.output_rows = rows.length()
+  { columns: bound.out_names, rows, stats, }
 }
 
 ///|
-/// Generate a human-readable `EXPLAIN` (or `EXPLAIN ANALYZE`) report for `sql_text`.
-pub fn Database::explain(
+fn Database::explain_select(
   self : Database,
-  sql_text : String,
-  level~ : @plan.OptLevel = self.default_level,
-  analyze~ : Bool = false,
+  sel : @sql.SelectStmt,
+  level : @plan.OptLevel,
+  analyze : Bool,
 ) -> String raise @types.SqlOptError {
-  let sel = @sql.parse_select_sql(sql_text)
-  let bound = @plan.bind_select(self.catalog, sel)
-  let opt = @optimizer.optimize_bound(bound, self.catalog, self.stats, level)
   let sb = StringBuilder()
-  sb.write_string("Optimization Level: " + level.name() + "\n")
-  if opt.memo_groups > 0 {
-    sb.write_string(
-      "Cascades Memo: " +
-      opt.memo_groups.to_string() +
-      " groups, " +
-      opt.memo_exprs.to_string() +
-      " expressions\n",
-    )
+  if sel.set_ops.length() == 0 {
+    let bound = @plan.bind_select(self.catalog, sel)
+    let opt = @optimizer.optimize_bound(bound, self.catalog, self.stats, level)
+    sb.write_string("Optimization Level: " + level.name() + "\n")
+    if opt.memo_groups > 0 {
+      sb.write_string(
+        "Cascades Memo: " +
+        opt.memo_groups.to_string() +
+        " groups, " +
+        opt.memo_exprs.to_string() +
+        " expressions\n",
+      )
+    }
+    sb.write_string("--- Logical Plan ---\n")
+    sb.write_string(@plan.format_logical_plan(opt.logical, opt.col_names))
+    sb.write_string("--- Physical Plan ---\n")
+    sb.write_string(@plan.format_physical_plan(opt.physical))
+    if analyze {
+      let res = @exec.execute_physical(
+        opt.physical,
+        opt.out_names,
+        self.catalog,
+      )
+      sb.write_string("--- Execution Stats ---\n")
+      sb.write_string(
+        "output_rows=" +
+        res.stats.output_rows.to_string() +
+        ", rows_scanned=" +
+        res.stats.rows_scanned.to_string() +
+        ", join_cmps=" +
+        res.stats.join_comparisons.to_string() +
+        ", hash_probes=" +
+        res.stats.hash_probes.to_string() +
+        ", subq_evals=" +
+        res.stats.subquery_evals.to_string() +
+        ", total_work=" +
+        res.stats.total_work().to_string() +
+        ", logical_work=" +
+        res.stats.logical_work().to_string() +
+        "\n",
+      )
+    }
+    return sb.to_string()
   }
-  sb.write_string("--- Logical Plan ---\n")
-  sb.write_string(@plan.format_logical_plan(opt.logical, opt.col_names))
-  sb.write_string("--- Physical Plan ---\n")
-  sb.write_string(@plan.format_physical_plan(opt.physical))
+  let bound = @plan.bind_set_op_query(self.catalog, sel)
+  sb.write_string("Optimization Level: " + level.name() + "\n")
+  sb.write_string("--- Set Operation Plan ---\n")
+  let first_opt = @optimizer.optimize_bound(
+    bound.first,
+    self.catalog,
+    self.stats,
+    level,
+  )
+  sb.write_string("Branch 0:\n")
+  sb.write_string(
+    @plan.format_logical_plan(first_opt.logical, first_opt.col_names),
+  )
+  sb.write_string(@plan.format_physical_plan(first_opt.physical))
+  for i in 0..<bound.ops.length() {
+    let (op, branch) = bound.ops[i]
+    let opt = @optimizer.optimize_bound(branch, self.catalog, self.stats, level)
+    sb.write_string("--- " + op.label() + " ---\n")
+    sb.write_string("Branch " + (i + 1).to_string() + ":\n")
+    sb.write_string(@plan.format_logical_plan(opt.logical, opt.col_names))
+    sb.write_string(@plan.format_physical_plan(opt.physical))
+  }
+  let limit_str = match bound.limit {
+    Some(n) => n.to_string()
+    None => "ALL"
+  }
+  sb.write_string(
+    "--- Compound Tail ---\n" +
+    "order_by=" +
+    bound.order_by.length().to_string() +
+    ", limit=" +
+    limit_str +
+    ", offset=" +
+    bound.offset.to_string() +
+    "\n",
+  )
   if analyze {
-    let res = @exec.execute_physical(opt.physical, opt.out_names, self.catalog)
+    let res = self.execute_select_stmt(sel, level)
     sb.write_string("--- Execution Stats ---\n")
     sb.write_string(
       "output_rows=" +
@@ -103,6 +203,38 @@ pub fn Database::explain(
     )
   }
   sb.to_string()
+}
+
+///|
+/// Execute a `SELECT` query at a specific `OptLevel`.
+pub fn Database::query_with_level(
+  self : Database,
+  sql_text : String,
+  level : @plan.OptLevel,
+) -> @types.QueryResult raise @types.SqlOptError {
+  let sel = @sql.parse_select_sql(sql_text)
+  self.execute_select_stmt(sel, level)
+}
+
+///|
+/// Execute a `SELECT` query using `self.default_level`.
+pub fn Database::query(
+  self : Database,
+  sql_text : String,
+) -> @types.QueryResult raise @types.SqlOptError {
+  self.query_with_level(sql_text, self.default_level)
+}
+
+///|
+/// Generate a human-readable `EXPLAIN` (or `EXPLAIN ANALYZE`) report for `sql_text`.
+pub fn Database::explain(
+  self : Database,
+  sql_text : String,
+  level~ : @plan.OptLevel = self.default_level,
+  analyze~ : Bool = false,
+) -> String raise @types.SqlOptError {
+  let sel = @sql.parse_select_sql(sql_text)
+  self.explain_select(sel, level, analyze)
 }
 
 ///|
@@ -139,6 +271,7 @@ pub fn Database::exec_script(
               Lit(v) => vals.push(v)
               _ => {
                 let sel_wrap : @sql.SelectStmt = {
+                  ctes: [],
                   distinct: false,
                   projections: [ExprItem(expr=e, item_alias=None)],
                   from: [],
@@ -148,6 +281,7 @@ pub fn Database::exec_script(
                   order_by: [],
                   limit: None,
                   offset: None,
+                  set_ops: [],
                 }
                 let bound = @plan.bind_select(self.catalog, sel_wrap)
                 match bound.logical {
@@ -182,60 +316,63 @@ pub fn Database::exec_script(
           None => raise @types.BindError("Unknown table in ANALYZE: " + tname)
         }
       Analyze(table=None) => self.analyze_all()
-      Explain(analyze~, sel) => {
-        let bound = @plan.bind_select(self.catalog, sel)
-        let opt = @optimizer.optimize_bound(
-          bound,
-          self.catalog,
-          self.stats,
-          self.default_level,
-        )
-        let mut text = @plan.format_physical_plan(opt.physical)
-        let res_stats = if analyze {
-          let res = @exec.execute_physical(
-            opt.physical,
-            opt.out_names,
+      Explain(analyze~, sel) =>
+        if sel.set_ops.length() == 0 {
+          let bound = @plan.bind_select(self.catalog, sel)
+          let opt = @optimizer.optimize_bound(
+            bound,
             self.catalog,
+            self.stats,
+            self.default_level,
           )
-          text = text +
-            "--- Execution Stats ---\n" +
-            "output_rows=" +
-            res.stats.output_rows.to_string() +
-            ", rows_scanned=" +
-            res.stats.rows_scanned.to_string() +
-            ", join_cmps=" +
-            res.stats.join_comparisons.to_string() +
-            ", hash_probes=" +
-            res.stats.hash_probes.to_string() +
-            ", subq_evals=" +
-            res.stats.subquery_evals.to_string() +
-            ", total_work=" +
-            res.stats.total_work().to_string() +
-            ", logical_work=" +
-            res.stats.logical_work().to_string() +
-            "\n"
-          res.stats
+          let mut text = @plan.format_physical_plan(opt.physical)
+          let res_stats = if analyze {
+            let res = @exec.execute_physical(
+              opt.physical,
+              opt.out_names,
+              self.catalog,
+            )
+            text = text +
+              "--- Execution Stats ---\n" +
+              "output_rows=" +
+              res.stats.output_rows.to_string() +
+              ", rows_scanned=" +
+              res.stats.rows_scanned.to_string() +
+              ", join_cmps=" +
+              res.stats.join_comparisons.to_string() +
+              ", hash_probes=" +
+              res.stats.hash_probes.to_string() +
+              ", subq_evals=" +
+              res.stats.subquery_evals.to_string() +
+              ", total_work=" +
+              res.stats.total_work().to_string() +
+              ", logical_work=" +
+              res.stats.logical_work().to_string() +
+              "\n"
+            res.stats
+          } else {
+            @types.ExecStats::new()
+          }
+          last = Some({
+            columns: ["plan"],
+            rows: [[Str(text)]],
+            stats: res_stats,
+          })
         } else {
-          @types.ExecStats::new()
+          let text = self.explain_select(sel, self.default_level, analyze)
+          let res_stats = if analyze {
+            self.execute_select_stmt(sel, self.default_level).stats
+          } else {
+            @types.ExecStats::new()
+          }
+          last = Some({
+            columns: ["plan"],
+            rows: [[Str(text)]],
+            stats: res_stats,
+          })
         }
-        last = Some({
-          columns: ["plan"],
-          rows: [[Str(text)]],
-          stats: res_stats,
-        })
-      }
-      Select(sel) => {
-        let bound = @plan.bind_select(self.catalog, sel)
-        let opt = @optimizer.optimize_bound(
-          bound,
-          self.catalog,
-          self.stats,
-          self.default_level,
-        )
-        last = Some(
-          @exec.execute_physical(opt.physical, opt.out_names, self.catalog),
-        )
-      }
+      Select(sel) =>
+        last = Some(self.execute_select_stmt(sel, self.default_level))
     }
   }
   last

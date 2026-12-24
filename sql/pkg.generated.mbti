@@ -49,6 +49,12 @@ pub(all) enum BinOp {
 pub fn BinOp::symbol(Self) -> String
 
 #derive(@debug.Debug)
+pub(all) struct CteDef {
+  name : String
+  query : SelectStmt
+}
+
+#derive(@debug.Debug)
 pub(all) enum Expr {
   Lit(@types.Value)
   ColRef(table~ : String?, name~ : String)
@@ -89,6 +95,7 @@ pub(all) enum SelectItem {
 
 #derive(@debug.Debug)
 pub(all) struct SelectStmt {
+  ctes : Array[CteDef]
   distinct : Bool
   projections : Array[SelectItem]
   from : Array[TableRef]
@@ -98,7 +105,23 @@ pub(all) struct SelectStmt {
   order_by : Array[OrderByItem]
   limit : Int32?
   offset : Int32?
+  set_ops : Array[SetOpBranch]
 }
+
+#derive(@debug.Debug)
+pub(all) struct SetOpBranch {
+  op : SetOpKind
+  select : SelectStmt
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum SetOpKind {
+  Union
+  UnionAll
+  Intersect
+  Except
+}
+pub fn SetOpKind::label(Self) -> String
 
 #derive(@debug.Debug)
 pub(all) enum Stmt {
@@ -113,7 +136,7 @@ pub(all) enum Stmt {
 pub(all) enum TableRef {
   BaseTable(name~ : String, tbl_alias~ : String?)
   SubqueryTable(query~ : SelectStmt, tbl_alias~ : String)
-  JoinTable(left~ : TableRef, kind~ : JoinKind, right~ : TableRef, on_cond~ : Expr?)
+  JoinTable(left~ : TableRef, kind~ : JoinKind, right~ : TableRef, on_cond~ : Expr?, using_cols~ : Array[String])
 }
 
 #derive(Eq, @debug.Debug)

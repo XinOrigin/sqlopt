@@ -19,11 +19,17 @@ pub fn check_fuzz_query_equiv(@types.Catalog, @stats.StatsCatalog, String, @plan
 
 pub fn compiles_to_holistic_program(@types.Catalog, @stats.StatsCatalog, String) -> Bool raise @types.SqlOptError
 
+pub fn evaluate_generic_suite(@types.Catalog, @stats.StatsCatalog, @plan.OptLevel, repeats? : Int32, reference? : Array[@types.QueryResult]?) -> (SuiteSummary, Array[@types.QueryResult]) raise @types.SqlOptError
+
+pub fn evaluate_queries(@types.Catalog, @stats.StatsCatalog, Array[BenchmarkQuery], @plan.OptLevel, repeats? : Int32, reference? : Array[@types.QueryResult]?) -> (SuiteSummary, Array[@types.QueryResult]) raise @types.SqlOptError
+
 pub fn evaluate_suite(@types.Catalog, @stats.StatsCatalog, @plan.OptLevel, repeats? : Int32, reference? : Array[@types.QueryResult]?) -> (SuiteSummary, Array[@types.QueryResult]) raise @types.SqlOptError
 
 pub fn format_suite_summary(SuiteSummary) -> String
 
 pub fn gen_fuzz_sql(UInt64) -> String
+
+pub fn generic_queries() -> Array[BenchmarkQuery]
 
 // Errors
 

@@ -6,19 +6,19 @@ This roadmap tracks the work planned for the 2026–2027 MoonBit Open-Source Hac
 
 - Pure-MoonBit cost-based SQL optimizer with 8 progressive tiers (`O0_Baseline` → `O7_HolisticFusion`).
 - 6-state `NullAbs` rewrite, subquery unnesting, `DPhyp` hypergraph joins, Cascades `Memo`, `#valtype` arena, 64-bit SWAR columnar execution, `ColIndex` / `ClusteredCSR` / `UnclusteredCSR`, `HolisticProgram` whole-stage push fusion.
-- `moon prove` (Why3 + Z3) formal invariants, SQLite differential conformance (`48/48`), 4-target CI, zero-glue WasmGC browser workbench.
+- `moon prove` (Why3 + Z3) formal invariants, SQLite differential conformance (`108/108`), 4-target CI, zero-glue WasmGC browser workbench.
 
 ## `v1.4.0` — SQL Surface & Developer Experience (December 2026 season)
 
 Goal: close the most visible SQL feature gaps and make `sqlopt` usable as a standalone CLI tool, with every feature verified against SQLite and covered across all 4 backends.
 
-- [ ] **CTE (`WITH`)** — non-recursive `WITH name AS (SELECT ...)`, multiple CTEs, CTE references in `FROM`, and `EXPLAIN` support.
-- [ ] **Set operations** — `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` with compound `ORDER BY` / `LIMIT` / `OFFSET`.
-- [ ] **`JOIN ... USING (col)`** — desugared to an equi-join with coalesced output column.
+- [x] **CTE (`WITH`)** — non-recursive `WITH name AS (SELECT ...)`, multiple CTEs, CTE references in `FROM`, and `EXPLAIN` support.
+- [x] **Set operations** — `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` with compound `ORDER BY` / `LIMIT` / `OFFSET`.
+- [x] **`JOIN ... USING (col)`** — desugared to an equi-join with coalesced output column.
 - [ ] **CLI REPL & CSV** — `sqlopt repl` with `.tables`, `.schema`, `.read`, `.import`, `.mode csv`, `.quit`; non-interactive `--csv` output.
-- [ ] **Conformance expansion** — add CTE / set-op / `USING` / CSV cases to `scripts/sqlite_conformance.py` (target ≥ 60 differential queries).
-- [ ] **Docs** — Chinese README (`README.zh-CN.md`) and a step-by-step quickstart tutorial.
-- [ ] **Release** — publish `XinOrigin/sqlopt@1.4.0` to mooncakes.io, tag `v1.4.0`, update the browser workbench presets.
+- [x] **Conformance expansion** — add CTE / set-op / `USING` / CSV cases to `scripts/sqlite_conformance.py` (target ≥ 60 differential queries).
+- [x] **Docs** — Chinese README (`README.zh-CN.md`) and a step-by-step quickstart tutorial.
+- [ ] **Release** — publish `XinOrigin/sqlopt@0.14.0` to mooncakes.io, tag `v1.4.0`, update the browser workbench presets.
 
 ## `v1.5.0` — Query Power & Community (January 2027 quarterly review)
 

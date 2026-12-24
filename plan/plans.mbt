@@ -242,6 +242,26 @@ pub(all) struct BoundQuery {
 }
 
 ///|
+/// Resolved compound-query `ORDER BY` term over the final output columns.
+#derive(@debug.Debug)
+pub(all) struct SetOpOrderItem {
+  col_idx : Int32
+  asc : Bool
+}
+
+///|
+/// Bound compound `SELECT` (`UNION [ALL]` / `INTERSECT` / `EXCEPT`) query.
+#derive(@debug.Debug)
+pub(all) struct BoundSetOpQuery {
+  first : BoundQuery
+  ops : Array[(@sql.SetOpKind, BoundQuery)]
+  out_names : Array[String]
+  order_by : Array[SetOpOrderItem]
+  limit : Int32?
+  offset : Int32
+}
+
+///|
 /// Compile a `BExpr` against a schema `Array[ColMeta]` into a fast slot-indexed `PExpr`.
 pub fn compile_pexpr(
   expr : BExpr,

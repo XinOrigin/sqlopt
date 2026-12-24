@@ -5,6 +5,15 @@ on:
     branches: [main]
     paths:
       - 'web/**'
+      - 'web_api/**'
+      - 'sql/**'
+      - 'plan/**'
+      - 'optimizer/**'
+      - 'exec/**'
+      - 'types/**'
+      - 'stats/**'
+      - 'bench_suite/**'
+      - 'moon.mod'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -19,7 +28,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy web/ to GitHub Pages
+    name: Build WasmGC engine & deploy web/ to GitHub Pages
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -27,6 +36,34 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Build web_api (wasm-gc --release) & optimize with moon-wasm-opt
+        run: |
+          moon build web_api --target wasm-gc --release
+          WASM_RAW="_build/wasm-gc/release/build/web_api/web_api.wasm"
+          test -s "$WASM_RAW"
+          WASM_OPT_BIN=""
+          if command -v moon-wasm-opt >/dev/null 2>&1; then
+            WASM_OPT_BIN="$(command -v moon-wasm-opt)"
+          elif [ -x "$HOME/.moon/bin/moon-wasm-opt" ]; then
+            WASM_OPT_BIN="$HOME/.moon/bin/moon-wasm-opt"
+          fi
+          if [ -n "$WASM_OPT_BIN" ]; then
+            echo "Optimizing WasmGC binary with $WASM_OPT_BIN..."
+            "$WASM_OPT_BIN" \
+              --enable-gc --enable-reference-types --enable-multivalue \
+              --enable-bulk-memory --enable-sign-ext \
+              --enable-nontrapping-float-to-int --enable-mutable-globals \
+              -Oz --strip-debug --strip-producers \
+              "$WASM_RAW" -o web/sqlopt_engine.wasm
+          else
+            echo "moon-wasm-opt not available; copying release web_api.wasm."
+            cp "$WASM_RAW" web/sqlopt_engine.wasm
+          fi
+          ls -lh "$WASM_RAW" web/sqlopt_engine.wasm
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

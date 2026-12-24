@@ -1,8 +1,10 @@
 ///|
 /// Formally Verified Optimizer & Columnar Engine Invariants (`moon prove` + Why3 + Z3).
 /// Logic-side predicates live in `verified/specs.mbtp`.
-/// Mechanically proved with 0 timeouts under BOTH `prelude_proof` (unbounded Int) AND
-/// `prelude_proof_machine_int` (strict signed 32-bit overflow-checked machine Int).
+/// Mechanically proved with 0 timeouts under the default `prelude_proof` (unbounded Int):
+/// 75/75 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
+/// machine Int), 99/108 goals are proved and 9 nonlinear-arithmetic goals time out
+/// (`and_selectivity_bp`, `containment_join_card`, `semi_join_card_bound`).
 
 ///|
 /// 1. Basis-Point Selectivity Clamping (`0 .. 10_000` <=> `[0.00% .. 100.00%]`).
@@ -613,4 +615,117 @@ pub fn topk_slice_bounds_safe(
   proof_assert ∀ i : Int32,
     0 <= i && i < out_len → 0 <= s_lo + i && s_lo + i < ng
   out_len
+}
+
+///|
+/// 23. Bounded Top-K Heap/Window Candidate Acceptance & Capacity Invariant.
+pub fn topk_heap_accept(
+  heap_len : Int32,
+  cap : Int32,
+  beats_worst : Bool,
+) -> Bool where {
+  proof_require: 0 <= heap_len && heap_len <= cap,
+  proof_ensure: accept => {
+    (heap_len < cap → accept) &&
+    (heap_len == cap && !beats_worst → !accept) &&
+    (!accept → heap_len == cap && !beats_worst) &&
+    (accept → heap_len < cap || beats_worst)
+  },
+} {
+  heap_len < cap || beats_worst
+}
+
+///|
+/// 24. Clustered CSR Probe Window Intersection Run-Length Bounds.
+pub fn csr_probe_run_len(
+  off_lo : Int32,
+  off_hi : Int32,
+  s0 : Int32,
+  e0 : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: 0 <= s0 &&
+  s0 <= e0 &&
+  e0 <= nrows &&
+  0 <= off_lo &&
+  off_lo <= off_hi &&
+  off_hi <= nrows,
+  proof_ensure: len => csr_probe_run_ok(off_lo, off_hi, s0, e0, nrows, len),
+} {
+  let lo = if off_lo < s0 { s0 } else { off_lo }
+  let hi = if off_hi > e0 { e0 } else { off_hi }
+  proof_assert 0 <= lo && lo <= nrows
+  proof_assert 0 <= hi && hi <= nrows
+  if lo >= hi {
+    0
+  } else {
+    hi - lo
+  }
+}
+
+///|
+/// 25. Clustered CSR Range-Scan Endpoint Clamp (`s > e` collapses to empty `[s, s)`).
+pub fn csr_scan_clamp_end(
+  s : Int32,
+  e : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: 0 <= s && s <= nrows && 0 <= e && e <= nrows,
+  proof_ensure: hi => 0 <= hi && hi <= nrows && hi >= s && hi >= e,
+} {
+  if s > e {
+    s
+  } else {
+    e
+  }
+}
+
+///|
+/// 26. 64-Row SWAR Predicate Bitmap Word Bit-Range Decomposition (`[lo_bit, hi_bit) ⊆ [0, 64]`).
+pub fn swar_word_bit_range(
+  base : Int32,
+  start_idx : Int32,
+  end_idx : Int32,
+) -> Int32 where {
+  proof_require: 0 <= base &&
+  base <= 2147483583 &&
+  base <= end_idx &&
+  start_idx <= end_idx &&
+  start_idx < base + 64,
+  proof_ensure: hi_bit => {
+    hi_bit == (if end_idx - base < 64 { end_idx - base } else { 64 }) &&
+    0 <= hi_bit &&
+    hi_bit <= 64 &&
+    (∀ lo_bit : Int32,
+      lo_bit == (if start_idx > base { start_idx - base } else { 0 }) →
+      swar_word_range_ok(base, start_idx, end_idx, lo_bit, hi_bit))
+  },
+} {
+  if end_idx - base < 64 {
+    end_idx - base
+  } else {
+    64
+  }
+}
+
+///|
+/// 27. Chained Hash Probe Strict-Progress Termination (`next_eid[eid] == -1` or `eid < next_eid[eid] < count`).
+pub fn hash_chain_step_terminates(
+  eid : Int32,
+  next_eid : FixedArray[Int32],
+  count : Int32,
+) -> Int32 where {
+  proof_require: 0 <= eid &&
+  eid < count &&
+  next_eid.length() == count &&
+  (∀ i : Int32,
+    0 <= i && i < count →
+    next_eid[i] == -1 || (i < next_eid[i] && next_eid[i] < count)),
+  proof_ensure: nxt => {
+    nxt == next_eid[eid] && hash_chain_step_ok(eid, count, nxt)
+  },
+} {
+  proof_assert next_eid[eid] == -1 ||
+    (eid < next_eid[eid] && next_eid[eid] < count)
+  next_eid[eid]
 }

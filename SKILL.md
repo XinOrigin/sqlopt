@@ -1,11 +1,11 @@
 ---
 name: sqlopt
-description: Use the pure-MoonBit `XinOrigin/sqlopt` Cost-Based SQL Query Optimizer (Cascades Memo, DPhyp hypergraph bushy join enumeration, MCV + equi-depth histograms, ColIndex PK/UnclusteredCSR, 64-row ZoneMaps, ClusteredCSR, Whole-Stage Push Fusion, 70/70 Z3 moon prove goals, and 64-bit SWAR columnar vectorized engine) to embed analytical SQL, inspect multi-level query plans (`O0_Baseline` through `O7_HolisticFusion`), run differential SQL testing, or extend optimizer rules.
+description: Use the pure-MoonBit `XinOrigin/sqlopt` Cost-Based SQL Query Optimizer (Cascades Memo, DPhyp hypergraph bushy join enumeration, MCV + equi-depth histograms, ColIndex PK/UnclusteredCSR, 64-row ZoneMaps, ClusteredCSR, Whole-Stage Push Fusion, 75/75 Z3 moon prove goals, and 64-bit SWAR columnar vectorized engine) to embed analytical SQL, inspect multi-level query plans (`O0_Baseline` through `O7_HolisticFusion`), run differential SQL testing, or extend optimizer rules.
 ---
 
 # `XinOrigin/sqlopt` — MoonBit Agent Skill Guide (`v1.3.0`)
 
-`XinOrigin/sqlopt` is a zero-dependency, pure-MoonBit analytical SQL query optimizer and vectorized execution engine supporting all 4 MoonBit backends (`wasm-gc`, `wasm`, `js`, `native`), `moon prove` formal verification (**`70/70` Z3 goals across `22` live-wired theorems**, 100% `prelude_proof_machine_int`), and independent `SQLite 3.45.1` differential conformance (**`48/48` PASS**).
+`XinOrigin/sqlopt` is a zero-dependency, pure-MoonBit analytical SQL query optimizer and vectorized execution engine supporting all 4 MoonBit backends (`wasm-gc`, `wasm`, `js`, `native`), `moon prove` formal verification (**`75/75` Z3 goals across `27` live-wired theorems**, `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout), and independent `SQLite 3.45.1` differential conformance (**`108/108` PASS**).
 
 ## Installation
 
@@ -84,4 +84,4 @@ moon build cmd/main --target native --release && python3 scripts/sqlite_conforma
   - `O6_LateMat` (`vectorized.mbt`): Selection-vector late materialization, 64-row ZoneMap pruning, `ClusteredCSR` $O(1)$ index joins, `FAffineMul`, and direct-address hashing.
   - `O7_HolisticFusion` (`rewrite.mbt`, `vectorized.mbt`): Structural-sharing `UInt64` bitmask pushdown, zero-boxing Cascades arena, and data-free `HolisticProgram` pipeline IR compilation (`LProbePK`, adaptive `UnclusteredCSR`, sorted-dict `PStrCmp`).
 - `XinOrigin/sqlopt/exec`: Reference row executor (`executor.mbt`), 64-bit SWAR columnar engine (`columnar.mbt`), selection-vector late-materialization engine (`latemat.mbt`), and compiled Whole-Stage Push Fusion engine (`holistic.mbt`).
-- `XinOrigin/sqlopt/verified`: 22 live-wired formally proved optimizer, 6-state `NullAbs`, 6-op `IntZoneMap`, loop-invariant `lower_bound`/`upper_bound`, `DenseIdentityPK`, `ClusteredCSR`, sorted-dict, Top-K, and SWAR theorems across `invariants.mbt` + `specs.mbtp` (**`70/70` goals proved** via `moon prove` + Z3, including `prelude_proof_machine_int` overflow safety).
+- `XinOrigin/sqlopt/verified`: 27 live-wired formally proved optimizer, 6-state `NullAbs`, 6-op `IntZoneMap`, loop-invariant `lower_bound`/`upper_bound`, `DenseIdentityPK`, `ClusteredCSR`, sorted-dict, Top-K, and SWAR theorems across `invariants.mbt` + `specs.mbtp` (**`75/75` goals proved** via `moon prove` + Z3, `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout).

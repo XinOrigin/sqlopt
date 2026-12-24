@@ -1134,11 +1134,8 @@ fn compute_csr_scan_bounds(
         Some(_) => return compute_col_scan_bounds(tbl, ct, scan_range)
         None => ()
       }
-      if s > e {
-        (s, s)
-      } else {
-        (s, e)
-      }
+      let e_clamped = @verified.csr_scan_clamp_end(s, e, ct.nrows)
+      (s, e_clamped)
     }
     _ => compute_col_scan_bounds(tbl, ct, scan_range)
   }
@@ -1458,7 +1455,7 @@ fn exec_latemat_scan_range(
 
     stats.rows_scanned += 1
     let lo_bit = if start_idx > base { start_idx - base } else { 0 }
-    let hi_bit = if end_idx - base < 64 { end_idx - base } else { 64 }
+    let hi_bit = @verified.swar_word_bit_range(base, start_idx, end_idx)
     stats.logical_rows_scanned += hi_bit - lo_bit
     let mut mask : UInt64 = if lo_bit == 0 && hi_bit == 64 {
       0xffffffffffffffffUL
@@ -1903,7 +1900,7 @@ fn exec_latemat_bloom_range(
 
     stats.rows_scanned += 1
     let lo_bit = if start_idx > base { start_idx - base } else { 0 }
-    let hi_bit = if end_idx - base < 64 { end_idx - base } else { 64 }
+    let hi_bit = @verified.swar_word_bit_range(base, start_idx, end_idx)
     stats.logical_rows_scanned += hi_bit - lo_bit
     let mut mask : UInt64 = if lo_bit == 0 && hi_bit == 64 {
       0xffffffffffffffffUL
@@ -3820,7 +3817,7 @@ fn exec_latemat_plan(
       limit=Some(lim),
       offset~,
       cost=lc,
-    ) if lim >= 0 && offset >= 0 && offset + lim <= 64 => {
+    ) if lim >= 0 && offset >= 0 && lim <= 64 && offset <= 64 - lim => {
       let mut proj_all_slots = true
       for pe in exprs {
         if !(pe is PSlot(_)) {
@@ -3866,7 +3863,7 @@ fn exec_latemat_plan(
       limit=Some(lim),
       offset~,
       ..
-    ) if lim >= 0 && offset >= 0 && offset + lim <= 64 => {
+    ) if lim >= 0 && offset >= 0 && lim <= 64 && offset <= 64 - lim => {
       let in_arity = physical_arity(sort_child)
       let child_needed = clone_or_all_needed(needed, in_arity)
       for it in items {
@@ -3998,27 +3995,20 @@ fn exec_latemat_plan(
       if sb.len == 0 {
         return sb
       }
-      let start = if offset < sb.len { offset } else { sb.len }
-      let end = match limit {
-        Some(lim) => {
-          let e = start + (if lim < 0 { 0 } else { lim })
-          if e < sb.len {
-            e
-          } else {
-            sb.len
-          }
-        }
-        None => sb.len
+      let ng = sb.len
+      let start = if offset < 0 { 0 } else if offset > ng { ng } else { offset }
+      let out_len = match limit {
+        Some(lim) => @verified.topk_slice_bounds_safe(ng, offset, lim)
+        None => ng - start
       }
-      if start == 0 && end == sb.len {
+      if start == 0 && out_len == ng {
         return sb
       }
-      let out_n = end - start
-      let out_sel = FixedArray::make(out_n, 0)
-      for i in 0..<out_n {
+      let out_sel = FixedArray::make(out_len, 0)
+      for i in 0..<out_len {
         out_sel[i] = phys_idx(sb.sel, start + i)
       }
-      { len: out_n, sel: Some(out_sel), cols: sb.cols, }
+      { len: out_len, sel: Some(out_sel), cols: sb.cols, }
     }
     _ => {
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
@@ -4235,7 +4225,7 @@ fn exec_latemat_merge_join(
         match max_groups {
           Some(mg) =>
             if !has_last_em || last_em_k != lkv {
-              if emitted_groups >= mg {
+              if mg > 0 && emitted_groups >= mg {
                 break
               }
               emitted_groups += 1
@@ -4376,7 +4366,7 @@ fn exec_latemat_merge_join(
       match max_groups {
         Some(mg) =>
           if !has_last_em || last_em_k != lkv {
-            if emitted_groups >= mg {
+            if mg > 0 && emitted_groups >= mg {
               break
             }
             emitted_groups += 1
@@ -4395,7 +4385,7 @@ fn exec_latemat_merge_join(
       match max_groups {
         Some(mg) =>
           if !has_last_em || last_em_k != lkv {
-            if emitted_groups >= mg {
+            if mg > 0 && emitted_groups >= mg {
               break
             }
             emitted_groups += 1
@@ -4882,7 +4872,7 @@ fn exec_latemat_stream_agg(
     let kv = gdata[pr]
     if kv != cur_k {
       match max_groups {
-        Some(mg) if cur_g + 1 >= mg => {
+        Some(mg) if mg > 0 && cur_g + 1 >= mg => {
           active_rows = r
           break
         }
