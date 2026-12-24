@@ -490,6 +490,14 @@ pub fn Catalog::create_table(
   if self.views.contains(key) {
     raise BindError("View already exists: " + key)
   }
+  let seen : Map[String, Bool] = Map([])
+  for col in columns {
+    let cname = col.name.to_lower()
+    if seen.contains(cname) {
+      raise BindError("duplicate column name: " + col.name)
+    }
+    seen[cname] = true
+  }
   let tbl = Table::new(key, columns)
   self.tables[key] = tbl
   self.schema_epoch += 1UL
