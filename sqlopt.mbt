@@ -198,7 +198,12 @@ fn rec_value_key(v : @types.Value) -> String {
     Bool(true) => "B1"
     Bool(false) => "B0"
     Int(i) => "I" + i.to_string()
-    Float(f) => "F" + f.to_string()
+    Float(f) =>
+      if f == f.floor() && f >= -2147483648.0 && f <= 2147483647.0 {
+        "I" + f.to_int().to_string()
+      } else {
+        "F" + f.to_string()
+      }
     Str(s) => "S" + s.length().to_string() + ":" + s
   }
 }
@@ -336,11 +341,67 @@ fn Database::materialize_recursive_ctes(
   let saved_tables : Array[(String, @types.Table?)] = []
   let saved_views : Array[(String, @types.ViewDef?)] = []
   let saved_stats : Array[(String, @stats.TableStats?)] = []
+  errdefer self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
   let total_stats = @types.ExecStats::new()
   for cte in rec_ctes {
     let lname = cte.name.to_lower()
     let q = cte.query
-    let is_distinct = match q.set_ops[0].op {
+    let n_branches = q.set_ops.length()
+    let mut rec_start = -1
+    for i in 0..<n_branches {
+      if rec_start < 0 && rec_select_refs_table(q.set_ops[i].select, lname) {
+        rec_start = i
+      }
+    }
+    let orig_tbl = self.catalog.tables.get(lname)
+    let orig_view = self.catalog.views.get(lname)
+    let orig_stats = self.stats.tables.get(lname)
+    saved_tables.push((lname, orig_tbl))
+    saved_views.push((lname, orig_view))
+    saved_stats.push((lname, orig_stats))
+    self.catalog.views.remove(lname)
+    self.catalog.tables.remove(lname)
+    self.stats.tables.remove(lname)
+    if rec_start < 0 {
+      let first_only : @sql.SelectStmt = { ..q, set_ops: [], }
+      if rec_select_refs_table(first_only, lname) {
+        raise @types.BindError("Circular CTE reference: " + cte.name)
+      }
+      let full_res = self.execute_select_stmt(
+        { ..q, ctes: rec_merge_ctes(remaining_ctes, q.ctes), },
+        level,
+      )
+      merge_exec_stats(total_stats, full_res.stats)
+      let col_names : Array[String] = if cte.columns.length() > 0 {
+        if full_res.columns.length() != cte.columns.length() {
+          raise @types.BindError(
+            "table " +
+            cte.name +
+            " has " +
+            full_res.columns.length().to_string() +
+            " values for " +
+            cte.columns.length().to_string() +
+            " columns",
+          )
+        }
+        cte.columns
+      } else {
+        full_res.columns
+      }
+      let tbl = rec_build_table(lname, col_names, full_res.rows)
+      self.catalog.tables[lname] = tbl
+      self.catalog.schema_epoch += 1UL
+      self.stats.tables.remove(lname)
+      continue
+    }
+    for i in rec_start..<n_branches {
+      if !rec_select_refs_table(q.set_ops[i].select, lname) {
+        raise @types.BindError(
+          "Recursive CTE term must reference the recursive table: " + cte.name,
+        )
+      }
+    }
+    let is_distinct = match q.set_ops[rec_start].op {
       @sql.SetOpKind::Union => true
       @sql.SetOpKind::UnionAll => false
       _ =>
@@ -348,14 +409,20 @@ fn Database::materialize_recursive_ctes(
           "Recursive CTE only supports UNION and UNION ALL: " + cte.name,
         )
     }
-    for branch in q.set_ops {
-      match branch.op {
-        @sql.SetOpKind::Union | @sql.SetOpKind::UnionAll => ()
+    let rec_next = rec_start + 1
+    for i in rec_next..<n_branches {
+      match q.set_ops[i].op {
+        @sql.SetOpKind::UnionAll => ()
         _ =>
           raise @types.BindError(
-            "Recursive CTE only supports UNION and UNION ALL: " + cte.name,
+            "Recursive CTE only supports UNION ALL between recursive terms: " +
+            cte.name,
           )
       }
+    }
+    let base_ops : Array[@sql.SetOpBranch] = Array(capacity=rec_start)
+    for i in 0..<rec_start {
+      base_ops.push(q.set_ops[i])
     }
     let base_stmt : @sql.SelectStmt = {
       ..q,
@@ -363,7 +430,10 @@ fn Database::materialize_recursive_ctes(
       order_by: [],
       limit: None,
       offset: None,
-      set_ops: [],
+      set_ops: base_ops,
+    }
+    if rec_select_refs_table(base_stmt, lname) {
+      raise @types.BindError("Circular CTE reference: " + cte.name)
     }
     let base_res = self.execute_select_stmt(base_stmt, level)
     merge_exec_stats(total_stats, base_res.stats)
@@ -384,30 +454,23 @@ fn Database::materialize_recursive_ctes(
       base_res.columns
     }
     let arity = col_names.length()
-    let orig_tbl = self.catalog.tables.get(lname)
-    let orig_view = self.catalog.views.get(lname)
-    let orig_stats = self.stats.tables.get(lname)
-    saved_tables.push((lname, orig_tbl))
-    saved_views.push((lname, orig_view))
-    saved_stats.push((lname, orig_stats))
-    self.catalog.views.remove(lname)
-    let mut self_ref = false
-    for branch in q.set_ops {
-      if rec_select_refs_table(branch.select, lname) {
-        self_ref = true
-      }
+    let rec_branches : Array[@sql.SetOpBranch] = Array(
+      capacity=n_branches - rec_start,
+    )
+    for i in rec_start..<n_branches {
+      rec_branches.push(q.set_ops[i])
     }
-    if !self_ref {
-      let full_res = self.execute_select_stmt(
-        { ..q, ctes: rec_merge_ctes(remaining_ctes, q.ctes), },
-        level,
-      )
-      merge_exec_stats(total_stats, full_res.stats)
-      let tbl = rec_build_table(lname, col_names, full_res.rows)
-      self.catalog.tables[lname] = tbl
-      self.catalog.schema_epoch += 1UL
-      self.stats.tables.remove(lname)
-      continue
+    let lim : Int32? = match q.limit {
+      Some(n) => if n < 0 { None } else { Some(n) }
+      None => None
+    }
+    let off = match q.offset {
+      Some(o) => if o < 0 { 0 } else { o }
+      None => 0
+    }
+    let cap : Int64 = match lim {
+      Some(n) => off.to_int64() + n.to_int64()
+      None => -1L
     }
     let all_rows : Array[Array[@types.Value]] = []
     let working : Array[Array[@types.Value]] = []
@@ -426,7 +489,8 @@ fn Database::materialize_recursive_ctes(
       }
     }
     let mut iter = 0
-    while working.length() > 0 {
+    let mut capped = cap >= 0L && all_rows.length().to_int64() >= cap
+    while working.length() > 0 && !capped {
       iter += 1
       if iter > 1000 {
         raise @types.ExecError(
@@ -438,7 +502,7 @@ fn Database::materialize_recursive_ctes(
       self.catalog.schema_epoch += 1UL
       self.stats.tables.remove(lname)
       let next_working : Array[Array[@types.Value]] = []
-      for branch in q.set_ops {
+      for branch in rec_branches {
         let rec_branch = branch.select
         let rec_stmt : @sql.SelectStmt = {
           ..rec_branch,
@@ -469,17 +533,44 @@ fn Database::materialize_recursive_ctes(
             all_rows.push(row)
             next_working.push(row)
           }
+          if cap >= 0L && all_rows.length().to_int64() >= cap {
+            capped = true
+            break
+          }
+        }
+        if capped {
+          break
         }
       }
       if all_rows.length() > 100000 {
         raise @types.ExecError("Recursive CTE row limit exceeded: " + cte.name)
+      }
+      if capped {
+        break
       }
       working.clear()
       for row in next_working {
         working.push(row)
       }
     }
-    let final_tbl = rec_build_table(lname, col_names, all_rows)
+    let total = all_rows.length()
+    let start = if off > total { total } else { off }
+    let end = match lim {
+      Some(n) => {
+        let e64 = start.to_int64() + n.to_int64()
+        if e64 > total.to_int64() {
+          total
+        } else {
+          e64.to_int()
+        }
+      }
+      None => total
+    }
+    let final_rows : Array[Array[@types.Value]] = Array(capacity=end - start)
+    for i in start..<end {
+      final_rows.push(all_rows[i])
+    }
+    let final_tbl = rec_build_table(lname, col_names, final_rows)
     self.catalog.tables[lname] = final_tbl
     self.catalog.schema_epoch += 1UL
     self.stats.tables.remove(lname)
@@ -967,7 +1058,7 @@ pub fn Database::exec_script(
         }
       Analyze(table=None) => self.analyze_all()
       Explain(analyze~, sel) =>
-        if sel.set_ops.length() == 0 {
+        if sel.set_ops.length() == 0 && !has_recursive_cte(sel) {
           let bound = @plan.bind_select(self.catalog, sel)
           let opt = @optimizer.optimize_bound(
             bound,

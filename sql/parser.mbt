@@ -143,6 +143,9 @@ fn Parser::parse_opt_alias(self : Parser) -> String? raise @types.SqlOptError {
   } else if self.tok is KwWith {
     self.next_token()
     Some("with")
+  } else if self.tok is KwView {
+    self.next_token()
+    Some("view")
   } else {
     None
   }
