@@ -3,7 +3,7 @@
 
 Verifies bit/tolerance-exact semantic equivalence across:
   1. All 12 canonical skewed TPC-H / JOB analytical queries (Q01-Q12) at scale=2.
-  2. 59 adversarial SQL edge-case queries (A01-A59) covering ANSI three-valued
+  2. 72 adversarial SQL edge-case queries (A01-A72) covering ANSI three-valued
      logic (3VL), NOT IN with NULLs vs non-nulls vs empty subqueries, correlated
      EXISTS / NOT EXISTS, LEFT JOIN ON vs WHERE predicates, NULL = NULL join
      non-matching, COALESCE, searched CASE WHEN fallthrough, HAVING over NULL
@@ -12,9 +12,10 @@ Verifies bit/tolerance-exact semantic equivalence across:
      and case-sensitive LIKE, MIN/MAX on strings, SELECT DISTINCT and
      COUNT/SUM(DISTINCT) with NULLs, empty-result scalar vs grouped aggregation,
      negative integer arithmetic/division/modulo, Kleene 3VL predicates,
-     JOIN ... USING (single/multi/chained/LEFT/CROSS), and non-recursive CTE
+     JOIN ... USING (single/multi/chained/LEFT/CROSS), non-recursive CTE
      (WITH ... AS (...)) queries (single, chained, self-join, ORDER BY/LIMIT,
-     NULL/3VL, and nested WITH in subqueries).
+     NULL/3VL, nested WITH in subqueries), and compound set operations
+     (UNION [ALL] / INTERSECT / EXCEPT with compound ORDER BY/LIMIT/OFFSET).
 
 CLI protocol expected from `cmd/main/main.exe`:
   - `main.exe --dump-tpch <scale>`
@@ -954,6 +955,103 @@ ORDER BY a.e_id ASC""",
         sql="""SELECT e_id FROM adv_emp
 WHERE d_id IN (WITH d AS (SELECT d_id FROM adv_dept WHERE budget > 0) SELECT d_id FROM d)
 ORDER BY e_id ASC""",
+    ),
+    # --- Set operations: UNION [ALL] / INTERSECT / EXCEPT ---
+    QueryCase(
+        qid="A60",
+        suite="Adversarial",
+        category="Set Op: UNION NULL Dedup",
+        title="UNION deduplicates rows and treats NULL as equal to NULL",
+        sql="SELECT k FROM adv_null_list UNION SELECT k FROM adv_null_list ORDER BY 1 ASC",
+        sqlite_sql="SELECT k FROM adv_null_list UNION SELECT k FROM adv_null_list ORDER BY 1 ASC NULLS LAST",
+    ),
+    QueryCase(
+        qid="A61",
+        suite="Adversarial",
+        category="Set Op: UNION ALL Bag",
+        title="UNION ALL preserves duplicate rows and NULL multiplicities",
+        sql="SELECT k FROM adv_null_list UNION ALL SELECT k FROM adv_null_list ORDER BY 1 ASC",
+        sqlite_sql="SELECT k FROM adv_null_list UNION ALL SELECT k FROM adv_null_list ORDER BY 1 ASC NULLS LAST",
+    ),
+    QueryCase(
+        qid="A62",
+        suite="Adversarial",
+        category="Set Op: INTERSECT NULL Equality",
+        title="INTERSECT matches NULL with NULL and removes duplicates",
+        sql="SELECT k FROM adv_null_list INTERSECT SELECT k FROM adv_null_list ORDER BY 1 ASC",
+        sqlite_sql="SELECT k FROM adv_null_list INTERSECT SELECT k FROM adv_null_list ORDER BY 1 ASC NULLS LAST",
+    ),
+    QueryCase(
+        qid="A63",
+        suite="Adversarial",
+        category="Set Op: EXCEPT Keeps NULL",
+        title="EXCEPT removes matching non-null keys while preserving unmatched NULL",
+        sql="SELECT k FROM adv_null_list EXCEPT SELECT k FROM adv_nonnull_list ORDER BY 1 ASC",
+        sqlite_sql="SELECT k FROM adv_null_list EXCEPT SELECT k FROM adv_nonnull_list ORDER BY 1 ASC NULLS LAST",
+    ),
+    QueryCase(
+        qid="A64",
+        suite="Adversarial",
+        category="Set Op: EXCEPT Empty Result",
+        title="EXCEPT returns zero rows when left is a subset of right",
+        sql="SELECT k FROM adv_nonnull_list EXCEPT SELECT k FROM adv_null_list ORDER BY 1 ASC",
+    ),
+    QueryCase(
+        qid="A65",
+        suite="Adversarial",
+        category="Set Op: UNION Column Names",
+        title="UNION takes output column names from the leftmost SELECT",
+        sql="SELECT d_id AS x FROM adv_dept UNION SELECT e_id AS y FROM adv_emp ORDER BY x ASC",
+    ),
+    QueryCase(
+        qid="A66",
+        suite="Adversarial",
+        category="Set Op: Compound ORDER/LIMIT/OFFSET",
+        title="UNION with compound ORDER BY DESC, LIMIT and OFFSET",
+        sql="SELECT d_id AS x FROM adv_dept UNION SELECT e_id FROM adv_emp ORDER BY x DESC LIMIT 3 OFFSET 1",
+    ),
+    QueryCase(
+        qid="A67",
+        suite="Adversarial",
+        category="Set Op: UNION ALL Tail Slice",
+        title="UNION ALL with compound ORDER BY ASC, LIMIT and OFFSET",
+        sql="SELECT d_id AS x FROM adv_dept UNION ALL SELECT d_id FROM adv_dept ORDER BY x ASC LIMIT 5 OFFSET 2",
+    ),
+    QueryCase(
+        qid="A68",
+        suite="Adversarial",
+        category="Set Op: Left-Associative Chain",
+        title="Compound operators evaluate left-to-right (UNION then INTERSECT)",
+        sql="SELECT 1 AS x UNION SELECT 2 INTERSECT SELECT 2 ORDER BY x ASC",
+    ),
+    QueryCase(
+        qid="A69",
+        suite="Adversarial",
+        category="Set Op: EXCEPT then UNION",
+        title="Chained EXCEPT followed by UNION preserves distinct semantics",
+        sql="SELECT d_id FROM adv_dept EXCEPT SELECT d_id FROM adv_emp UNION SELECT 99 ORDER BY 1 ASC",
+    ),
+    QueryCase(
+        qid="A70",
+        suite="Adversarial",
+        category="Set Op: Aggregates in Branches",
+        title="UNION ALL combines scalar aggregate branches with compound ORDER BY",
+        sql="SELECT COUNT(*) AS c FROM adv_emp WHERE salary IS NOT NULL UNION ALL SELECT COUNT(*) FROM adv_dept WHERE budget IS NOT NULL ORDER BY c ASC",
+    ),
+    QueryCase(
+        qid="A71",
+        suite="Adversarial",
+        category="Set Op: INTERSECT Dedup Left",
+        title="INTERSECT removes duplicate left rows before emitting matches",
+        sql="SELECT d_id FROM adv_emp INTERSECT SELECT d_id FROM adv_dept ORDER BY 1 ASC",
+    ),
+    QueryCase(
+        qid="A72",
+        suite="Adversarial",
+        category="Set Op: EXCEPT Dedup Left",
+        title="EXCEPT emits unmatched NULL once despite duplicate left rows",
+        sql="SELECT d_id FROM adv_emp EXCEPT SELECT d_id FROM adv_dept ORDER BY 1 ASC",
+        sqlite_sql="SELECT d_id FROM adv_emp EXCEPT SELECT d_id FROM adv_dept ORDER BY 1 ASC NULLS LAST",
     ),
 ]
 

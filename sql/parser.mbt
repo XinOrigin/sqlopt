@@ -348,9 +348,9 @@ fn Parser::parse_with_clause(
 }
 
 ///|
-fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
-  self.enter_depth()
-  let ctes = self.parse_with_clause()
+fn Parser::parse_select_core(
+  self : Parser,
+) -> SelectStmt raise @types.SqlOptError {
   if self.tok is KwSelect {
     self.next_token()
   } else {
@@ -427,6 +427,62 @@ fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
   } else {
     None
   }
+  {
+    ctes: [],
+    distinct,
+    projections,
+    from,
+    where_clause,
+    group_by,
+    having,
+    order_by: [],
+    limit: None,
+    offset: None,
+    set_ops: [],
+  }
+}
+
+///|
+fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
+  self.enter_depth()
+  let ctes = self.parse_with_clause()
+  let first = self.parse_select_core()
+  let set_ops : Array[SetOpBranch] = []
+  while true {
+    let op : SetOpKind? = match self.tok {
+      KwUnion => {
+        self.next_token()
+        if self.tok is KwAll {
+          self.next_token()
+          Some(UnionAll)
+        } else if self.tok is KwDistinct {
+          self.next_token()
+          Some(Union)
+        } else {
+          Some(Union)
+        }
+      }
+      KwIntersect => {
+        self.next_token()
+        Some(Intersect)
+      }
+      KwExcept => {
+        self.next_token()
+        Some(Except)
+      }
+      _ => None
+    }
+    match op {
+      Some(kind) => {
+        if !(self.tok is KwSelect) {
+          raise @types.ParseError("Expected keyword SELECT after set operator")
+        }
+        let branch = self.parse_select_core()
+        set_ops.push({ op: kind, select: branch, })
+      }
+      None => break
+    }
+  }
   let order_by : Array[OrderByItem] = if self.tok is KwOrder {
     self.next_token()
     self.expect_by()
@@ -492,18 +548,7 @@ fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
     None
   }
   self.leave_depth()
-  {
-    ctes,
-    distinct,
-    projections,
-    from,
-    where_clause,
-    group_by,
-    having,
-    order_by,
-    limit,
-    offset,
-  }
+  { ..first, ctes, order_by, limit, offset, set_ops, }
 }
 
 ///|

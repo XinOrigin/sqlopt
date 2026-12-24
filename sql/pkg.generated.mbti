@@ -105,7 +105,23 @@ pub(all) struct SelectStmt {
   order_by : Array[OrderByItem]
   limit : Int32?
   offset : Int32?
+  set_ops : Array[SetOpBranch]
 }
+
+#derive(@debug.Debug)
+pub(all) struct SetOpBranch {
+  op : SetOpKind
+  select : SelectStmt
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum SetOpKind {
+  Union
+  UnionAll
+  Intersect
+  Except
+}
+pub fn SetOpKind::label(Self) -> String
 
 #derive(@debug.Debug)
 pub(all) enum Stmt {

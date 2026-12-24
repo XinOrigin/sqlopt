@@ -12,6 +12,8 @@ pub fn bexpr_eq(BExpr, BExpr) -> Bool
 
 pub fn bind_select(@types.Catalog, @sql.SelectStmt) -> BoundQuery raise @types.SqlOptError
 
+pub fn bind_set_op_query(@types.Catalog, @sql.SelectStmt) -> BoundSetOpQuery raise @types.SqlOptError
+
 pub fn collect_col_ids(BExpr, Map[ColId, Bool]) -> Unit
 
 pub fn collect_outer_cols_in_expr(BExpr, Map[ColId, Bool]) -> Unit
@@ -80,6 +82,16 @@ pub(all) struct BoundQuery {
   col_to_rel : Map[ColId, Int32]
   next_col_id : Int32
   next_rel_id : Int32
+}
+
+#derive(@debug.Debug)
+pub(all) struct BoundSetOpQuery {
+  first : BoundQuery
+  ops : Array[(@sql.SetOpKind, BoundQuery)]
+  out_names : Array[String]
+  order_by : Array[SetOpOrderItem]
+  limit : Int32?
+  offset : Int32
 }
 
 #derive(@debug.Debug)
@@ -295,6 +307,12 @@ pub fn RelSet::is_subset_of(Self, Self) -> Bool
 pub fn RelSet::overlaps(Self, Self) -> Bool
 pub fn RelSet::singleton(Int32) -> Self
 pub fn RelSet::union(Self, Self) -> Self
+
+#derive(@debug.Debug)
+pub(all) struct SetOpOrderItem {
+  col_idx : Int32
+  asc : Bool
+}
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct SortKey {

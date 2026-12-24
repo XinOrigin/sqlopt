@@ -19,32 +19,6 @@ fn r9_as_int(v : @types.Value) -> Int32 {
 }
 
 ///|
-fn r9_assert_equiv_all(
-  db0 : @sqlopt.Database,
-  db7 : @sqlopt.Database,
-  sql_text : String,
-  ordered~ : Bool,
-) -> @types.QueryResult raise {
-  let r0 = db0.query(sql_text)
-  let r7 = db7.query(sql_text)
-  assert_true(@types.results_equiv(r0, r7, ordered~))
-  for
-    lv in [
-      @plan.OptLevel::O1_Rewrite,
-      O2_Physical,
-      O3_DPhypCBO,
-      O4_Cascades,
-      O5_Vectorized,
-      O6_LateMat,
-    ] {
-    assert_true(
-      @types.results_equiv(r0, db7.query_with_level(sql_text, lv), ordered~),
-    )
-  }
-  r7
-}
-
-///|
 fn r9_setup_dbs() -> (@sqlopt.Database, @sqlopt.Database) raise {
   let db0 = @sqlopt.Database::new(level=O0_Baseline)
   let db7 = @sqlopt.Database::new(level=O7_HolisticFusion)

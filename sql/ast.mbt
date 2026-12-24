@@ -96,6 +96,32 @@ pub(all) struct OrderByItem {
 }
 
 ///|
+#derive(@debug.Debug, Eq, Hash)
+pub(all) enum SetOpKind {
+  Union
+  UnionAll
+  Intersect
+  Except
+}
+
+///|
+pub fn SetOpKind::label(self : SetOpKind) -> String {
+  match self {
+    Union => "UNION"
+    UnionAll => "UNION ALL"
+    Intersect => "INTERSECT"
+    Except => "EXCEPT"
+  }
+}
+
+///|
+#derive(@debug.Debug)
+pub(all) struct SetOpBranch {
+  op : SetOpKind
+  select : SelectStmt
+}
+
+///|
 #derive(@debug.Debug)
 pub(all) struct CteDef {
   name : String
@@ -115,6 +141,7 @@ pub(all) struct SelectStmt {
   order_by : Array[OrderByItem]
   limit : Int32?
   offset : Int32?
+  set_ops : Array[SetOpBranch]
 }
 
 ///|

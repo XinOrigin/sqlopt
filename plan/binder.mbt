@@ -753,6 +753,11 @@ fn BindCtx::bind_select_internal(
     }
     self.ctes = next_ctes
   }
+  if sel.set_ops.length() > 0 {
+    raise @types.BindError(
+      "Compound SELECT must be bound with bind_set_op_query",
+    )
+  }
   // 1. Bind FROM clause (comma-separated tables become explicit Cross/Inner joins)
   let mut plan : LogicalPlan = if sel.from.length() == 0 {
     LSingleRow(out_cols=[])
@@ -1104,5 +1109,91 @@ pub fn bind_select(
     col_to_rel: ctx.col_to_rel,
     next_col_id: ctx.next_col_id,
     next_rel_id: ctx.next_rel_id,
+  }
+}
+
+///|
+fn resolve_set_op_order_col(
+  expr : @sql.Expr,
+  out_names : Array[String],
+) -> Int32 raise @types.SqlOptError {
+  match expr {
+    Lit(Int(n)) =>
+      if n >= 1 && n <= out_names.length() {
+        n - 1
+      } else {
+        raise @types.BindError("ORDER BY term out of range: " + n.to_string())
+      }
+    ColRef(table=None, name~) => {
+      let target = name.to_lower()
+      for i in 0..<out_names.length() {
+        if out_names[i].to_lower() == target {
+          return i
+        }
+      }
+      raise @types.BindError(
+        "ORDER BY term does not match any column in the result set: " + name,
+      )
+    }
+    _ =>
+      raise @types.BindError(
+        "ORDER BY term does not match any column in the result set",
+      )
+  }
+}
+
+///|
+/// Bind a compound `SELECT` (`UNION [ALL]` / `INTERSECT` / `EXCEPT`) query.
+/// Each branch is bound independently and the compound `ORDER BY` is resolved
+/// against the leftmost branch's output column names (SQLite semantics).
+pub fn bind_set_op_query(
+  catalog : @types.Catalog,
+  sel : @sql.SelectStmt,
+) -> BoundSetOpQuery raise @types.SqlOptError {
+  let first_core : @sql.SelectStmt = {
+    ..sel,
+    order_by: [],
+    limit: None,
+    offset: None,
+    set_ops: [],
+  }
+  let first = bind_select(catalog, first_core)
+  let arity = first.out_names.length()
+  let ops : Array[(@sql.SetOpKind, BoundQuery)] = []
+  for branch in sel.set_ops {
+    let branch_core : @sql.SelectStmt = {
+      ..branch.select,
+      ctes: sel.ctes,
+      order_by: [],
+      limit: None,
+      offset: None,
+      set_ops: [],
+    }
+    let bq = bind_select(catalog, branch_core)
+    if bq.out_names.length() != arity {
+      raise @types.BindError(
+        "SELECTs to the left and right of " +
+        branch.op.label() +
+        " do not have the same number of result columns",
+      )
+    }
+    ops.push((branch.op, bq))
+  }
+  let order_by : Array[SetOpOrderItem] = []
+  for ob in sel.order_by {
+    let col_idx = resolve_set_op_order_col(ob.expr, first.out_names)
+    order_by.push({ col_idx, asc: ob.asc, })
+  }
+  let off = match sel.offset {
+    Some(o) => if o < 0 { 0 } else { o }
+    None => 0
+  }
+  {
+    first,
+    ops,
+    out_names: first.out_names,
+    order_by,
+    limit: sel.limit,
+    offset: off,
   }
 }
