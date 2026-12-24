@@ -735,7 +735,6 @@ test "Round 10: window functions in ORDER BY alias/direct expression and EXPLAIN
 test "Round 10: window function errors (WHERE/GROUP BY/aggregates/nested/DISTINCT/arity)" {
   let db = r10w_setup()
   let not_allowed = "BindError: Window functions are not allowed in WHERE, JOIN ON, GROUP BY, or HAVING"
-  let no_agg = "BindError: Window functions are not supported with GROUP BY or aggregates"
   let nested = "BindError: Window functions cannot be nested"
 
   assert_eq(
@@ -758,16 +757,20 @@ test "Round 10: window function errors (WHERE/GROUP BY/aggregates/nested/DISTINC
     ),
     not_allowed,
   )
-  assert_eq(
-    r10w_query_err(
-      db, "SELECT grp, ROW_NUMBER() OVER () FROM adv_win GROUP BY grp",
-    ),
-    no_agg,
+  // A132: windows over GROUP BY aggregate results are supported.
+  let gb_rn = db.query_with_level(
+    "SELECT grp, ROW_NUMBER() OVER () AS rn FROM adv_win GROUP BY grp ORDER BY COALESCE(grp, 'zzz') ASC",
+    @plan.OptLevel::O0_Baseline,
   )
-  assert_eq(
-    r10w_query_err(db, "SELECT SUM(v), ROW_NUMBER() OVER () FROM adv_win"),
-    no_agg,
+  assert_eq(gb_rn.rows.length(), 3)
+  assert_eq(r10w_as_int(gb_rn.rows[0][1]), 1)
+  assert_eq(r10w_as_int(gb_rn.rows[2][1]), 3)
+  let agg_rn = db.query_with_level(
+    "SELECT SUM(v), ROW_NUMBER() OVER () AS rn FROM adv_win",
+    @plan.OptLevel::O0_Baseline,
   )
+  assert_eq(agg_rn.rows.length(), 1)
+  assert_eq(r10w_as_int(agg_rn.rows[0][1]), 1)
   assert_eq(
     r10w_query_err(
       db, "SELECT ROW_NUMBER() OVER (ORDER BY ROW_NUMBER() OVER ()) FROM adv_win",
@@ -780,16 +783,18 @@ test "Round 10: window function errors (WHERE/GROUP BY/aggregates/nested/DISTINC
     ),
     nested,
   )
-  assert_eq(
-    r10w_query_err(db, "SELECT SUM(SUM(v)) OVER () FROM adv_win"),
-    no_agg,
+  let grand = db.query_with_level(
+    "SELECT SUM(SUM(v)) OVER () AS grand FROM adv_win",
+    @plan.OptLevel::O0_Baseline,
   )
-  assert_eq(
-    r10w_query_err(
-      db, "SELECT ROW_NUMBER() OVER (ORDER BY SUM(v)) FROM adv_win",
-    ),
-    no_agg,
+  assert_eq(grand.rows.length(), 1)
+  assert_eq(r10w_as_int(grand.rows[0][0]), 318)
+  let ord_sum = db.query_with_level(
+    "SELECT ROW_NUMBER() OVER (ORDER BY SUM(v)) AS rn FROM adv_win",
+    @plan.OptLevel::O0_Baseline,
   )
+  assert_eq(ord_sum.rows.length(), 1)
+  assert_eq(r10w_as_int(ord_sum.rows[0][0]), 1)
 
   // Parser-level errors surfaced through the query API.
   assert_eq(

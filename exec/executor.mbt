@@ -124,11 +124,11 @@ fn AggState::finalize(self : AggState) -> @types.Value {
 ///|
 fn window_func_to_agg(func : @sql.WindowFunc) -> @sql.AggFunc {
   match func {
-    RowNumber | Rank => CountStar
     Sum => Sum
     Avg => Avg
     Count => Count
     CountStar => CountStar
+    RowNumber | Rank => CountStar
   }
 }
 

@@ -80,11 +80,6 @@ pub(all) enum LogicalPlan {
     items~ : Array[BoundSortItem],
     out_cols~ : Array[ColMeta],
   )
-  LWindow(
-    input~ : LogicalPlan,
-    specs~ : Array[WindowSpec],
-    out_cols~ : Array[ColMeta],
-  )
   LDistinct(input~ : LogicalPlan, out_cols~ : Array[ColMeta])
   LLimit(
     input~ : LogicalPlan,
@@ -95,6 +90,11 @@ pub(all) enum LogicalPlan {
   LSetOp(
     first~ : LogicalPlan,
     ops~ : Array[(@sql.SetOpKind, LogicalPlan)],
+    out_cols~ : Array[ColMeta],
+  )
+  LWindow(
+    input~ : LogicalPlan,
+    specs~ : Array[WindowSpec],
     out_cols~ : Array[ColMeta],
   )
 }
@@ -109,10 +109,10 @@ pub fn LogicalPlan::schema(self : LogicalPlan) -> Array[ColMeta] {
     | LJoin(out_cols~, ..)
     | LAggregate(out_cols~, ..)
     | LSort(out_cols~, ..)
-    | LWindow(out_cols~, ..)
     | LDistinct(out_cols~, ..)
     | LLimit(out_cols~, ..)
-    | LSetOp(out_cols~, ..) => out_cols
+    | LSetOp(out_cols~, ..)
+    | LWindow(out_cols~, ..) => out_cols
   }
 }
 
@@ -126,9 +126,9 @@ pub fn LogicalPlan::rel_set(self : LogicalPlan) -> RelSet {
     | LProject(input~, ..)
     | LAggregate(input~, ..)
     | LSort(input~, ..)
-    | LWindow(input~, ..)
     | LDistinct(input~, ..)
-    | LLimit(input~, ..) => input.rel_set()
+    | LLimit(input~, ..)
+    | LWindow(input~, ..) => input.rel_set()
     LJoin(left~, right~, ..) => left.rel_set().union(right.rel_set())
     LSetOp(first~, ops~, ..) => {
       let mut rs = first.rel_set()
@@ -217,7 +217,6 @@ pub(all) enum PhysicalPlan {
     cost~ : PlanCost,
   )
   PSort(input~ : PhysicalPlan, items~ : Array[PSortItem], cost~ : PlanCost)
-  PWindow(input~ : PhysicalPlan, specs~ : Array[PWindowSpec], cost~ : PlanCost)
   PDistinct(input~ : PhysicalPlan, arity~ : Int32, cost~ : PlanCost)
   PLimit(
     input~ : PhysicalPlan,
@@ -237,6 +236,7 @@ pub(all) enum PhysicalPlan {
     cost~ : PlanCost,
     prog~ : HolisticProgram?,
   )
+  PWindow(input~ : PhysicalPlan, specs~ : Array[PWindowSpec], cost~ : PlanCost)
 }
 
 ///|
@@ -252,11 +252,11 @@ pub fn PhysicalPlan::cost(self : PhysicalPlan) -> PlanCost {
     | PHashAggregate(cost~, ..)
     | PStreamAggregate(cost~, ..)
     | PSort(cost~, ..)
-    | PWindow(cost~, ..)
     | PDistinct(cost~, ..)
     | PLimit(cost~, ..)
     | PSetOp(cost~, ..)
-    | PVectorTier(cost~, ..) => cost
+    | PVectorTier(cost~, ..)
+    | PWindow(cost~, ..) => cost
   }
 }
 
@@ -474,10 +474,6 @@ fn format_logical_rec(
       sb.write_string("Sort(keys=" + items.length().to_string() + ")\n")
       format_logical_rec(input, col_names, depth + 1, sb)
     }
-    LWindow(input~, specs~, ..) => {
-      sb.write_string("Window(specs=" + specs.length().to_string() + ")\n")
-      format_logical_rec(input, col_names, depth + 1, sb)
-    }
     LDistinct(input~, ..) => {
       sb.write_string("Distinct\n")
       format_logical_rec(input, col_names, depth + 1, sb)
@@ -503,6 +499,10 @@ fn format_logical_rec(
       for pair in ops {
         format_logical_rec(pair.1, col_names, depth + 1, sb)
       }
+    }
+    LWindow(input~, specs~, ..) => {
+      sb.write_string("Window(specs=" + specs.length().to_string() + ")\n")
+      format_logical_rec(input, col_names, depth + 1, sb)
     }
   }
 }
@@ -663,16 +663,6 @@ fn format_physical_rec(
       )
       format_physical_rec(input, depth + 1, sb)
     }
-    PWindow(input~, specs~, cost~) => {
-      sb.write_string(
-        "WindowExec(specs=" +
-        specs.length().to_string() +
-        ")" +
-        fmt_cost(cost) +
-        "\n",
-      )
-      format_physical_rec(input, depth + 1, sb)
-    }
     PDistinct(input~, cost~, ..) => {
       sb.write_string("DistinctExec" + fmt_cost(cost) + "\n")
       format_physical_rec(input, depth + 1, sb)
@@ -714,6 +704,16 @@ fn format_physical_rec(
         "HolisticPushPipeline(tier=O7)"
       }
       sb.write_string(label + fmt_cost(cost) + "\n")
+      format_physical_rec(input, depth + 1, sb)
+    }
+    PWindow(input~, specs~, cost~) => {
+      sb.write_string(
+        "WindowExec(specs=" +
+        specs.length().to_string() +
+        ")" +
+        fmt_cost(cost) +
+        "\n",
+      )
       format_physical_rec(input, depth + 1, sb)
     }
   }

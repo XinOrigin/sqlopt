@@ -578,31 +578,31 @@ fn Parser::parse_over_clause(
   let partition_by : Array[Expr] = []
   if self.tok is TokIdent && self.ident_string() == "partition" {
     self.next_token()
-    if self.tok is KwBy {
-      self.next_token()
-    } else {
+    if !(self.tok is KwBy) {
       raise @types.ParseError("Expected keyword BY after PARTITION")
     }
+    self.next_token()
     partition_by.push(self.parse_expr())
     while self.eat_comma() {
       partition_by.push(self.parse_expr())
     }
   }
+  let mut saw_order = false
   let order_by : Array[OrderByItem] = if self.tok is KwOrder {
+    saw_order = true
     self.next_token()
     self.expect_by()
     self.parse_order_by_items()
   } else {
     []
   }
-  if !(self.tok is TokRParen) {
-    match self.tok {
-      TokIdent | KwOrder =>
-        raise @types.ParseError(
-          "Expected keyword PARTITION or ORDER in OVER clause",
-        )
-      _ => self.expect_rparen()
+  if !saw_order && !(self.tok is TokRParen) {
+    if self.tok is TokEof {
+      self.expect_rparen()
     }
+    raise @types.ParseError(
+      "Expected keyword PARTITION or ORDER in OVER clause",
+    )
   }
   self.expect_rparen()
   Window(func~, arg~, partition_by~, order_by~)
@@ -1116,15 +1116,14 @@ fn Parser::parse_agg_or_ident(
     let arg = self.parse_expr()
     self.expect_rparen()
     if self.tok is TokIdent && self.ident_string() == "over" {
+      if func == Min || func == Max {
+        raise @types.ParseError("Unsupported window function: " + func.label())
+      }
       let wfunc : WindowFunc = match func {
-        CountStar => CountStar
         Count => Count
         Sum => Sum
         Avg => Avg
-        Min | Max =>
-          raise @types.ParseError(
-            "Unsupported window function: " + func.label(),
-          )
+        _ => CountStar
       }
       return self.parse_over_clause(wfunc, Some(arg), distinct)
     }

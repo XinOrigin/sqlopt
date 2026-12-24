@@ -644,8 +644,8 @@ fn outer_plan_col_bits(plan : @plan.LogicalPlan) -> UInt64 {
         for p in spec.partition_by {
           b = b | outer_expr_col_bits(p)
         }
-        for o in spec.order_by {
-          b = b | outer_expr_col_bits(o.expr)
+        for it in spec.order_by {
+          b = b | outer_expr_col_bits(it.expr)
         }
       }
       b
@@ -1365,8 +1365,8 @@ fn plan_has_subquery_fast(plan : @plan.LogicalPlan) -> Bool {
             return true
           }
         }
-        for o in spec.order_by {
-          if @plan.contains_subquery(o.expr) {
+        for it in spec.order_by {
+          if @plan.contains_subquery(it.expr) {
             return true
           }
         }
@@ -1499,8 +1499,8 @@ fn scan_max_col_id_plan(plan : @plan.LogicalPlan, cur : Int32) -> Int32 {
         for p in spec.partition_by {
           m = scan_max_col_id_expr(p, m)
         }
-        for o in spec.order_by {
-          m = scan_max_col_id_expr(o.expr, m)
+        for it in spec.order_by {
+          m = scan_max_col_id_expr(it.expr, m)
         }
       }
       scan_max_col_id_plan(input, m)
@@ -1654,8 +1654,8 @@ fn mark_outer_cols_in_plan_mask(
         for p in spec.partition_by {
           mark_outer_cols_in_expr_mask(p, mask)
         }
-        for o in spec.order_by {
-          mark_outer_cols_in_expr_mask(o.expr, mask)
+        for it in spec.order_by {
+          mark_outer_cols_in_expr_mask(it.expr, mask)
         }
       }
       mark_outer_cols_in_plan_mask(input, mask)
@@ -1739,8 +1739,8 @@ fn outer_cols_covered_by_mask(
             return false
           }
         }
-        for o in spec.order_by {
-          if !outer_expr_covered_by_mask(o.expr, avail) {
+        for it in spec.order_by {
+          if !outer_expr_covered_by_mask(it.expr, avail) {
             return false
           }
         }

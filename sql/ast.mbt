@@ -304,13 +304,16 @@ pub fn Expr::format(self : Expr) -> String {
       let buf = StringBuilder()
       buf.write_string(func.label())
       buf.write_string("(")
-      match (func, arg) {
-        (CountStar, _) => buf.write_string("*")
-        (_, Some(a)) => buf.write_string(a.format())
-        (_, None) => ()
+      match func {
+        CountStar => buf.write_string("*")
+        _ =>
+          match arg {
+            Some(a) => buf.write_string(a.format())
+            None => ()
+          }
       }
       buf.write_string(") OVER (")
-      let mut first = true
+      let mut wrote = false
       if partition_by.length() > 0 {
         buf.write_string("PARTITION BY ")
         for i in 0..<partition_by.length() {
@@ -319,10 +322,10 @@ pub fn Expr::format(self : Expr) -> String {
           }
           buf.write_string(partition_by[i].format())
         }
-        first = false
+        wrote = true
       }
       if order_by.length() > 0 {
-        if !first {
+        if wrote {
           buf.write_string(" ")
         }
         buf.write_string("ORDER BY ")

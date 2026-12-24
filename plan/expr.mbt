@@ -136,7 +136,7 @@ pub(all) struct BoundSortItem {
 }
 
 ///|
-/// Bound window function specification.
+/// Bound window function specification over logical expressions.
 #derive(@debug.Debug)
 pub(all) struct WindowSpec {
   out_col : ColId
@@ -396,8 +396,8 @@ pub fn collect_outer_cols_in_plan(
         for p in spec.partition_by {
           collect_outer_cols_in_expr(p, out)
         }
-        for o in spec.order_by {
-          collect_outer_cols_in_expr(o.expr, out)
+        for it in spec.order_by {
+          collect_outer_cols_in_expr(it.expr, out)
         }
       }
     }
