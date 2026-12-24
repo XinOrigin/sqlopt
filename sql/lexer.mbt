@@ -108,6 +108,7 @@ priv enum TokKind {
   KwMax
   KwCreate
   KwTable
+  KwView
   KwInsert
   KwInto
   KwValues
@@ -357,6 +358,12 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             0x68656e => KwThen
             0x657874 => KwText
             _ => TokIdent
+          }
+        118 =>
+          if pack3_lo(input, start + 1) == 0x696577 {
+            KwView
+          } else {
+            TokIdent
           }
         119 =>
           match pack3_lo(input, start + 1) {
@@ -1253,6 +1260,7 @@ fn Parser::to_public_token(self : Parser) -> Token {
     KwMax => Kw("MAX")
     KwCreate => Kw("CREATE")
     KwTable => Kw("TABLE")
+    KwView => Kw("VIEW")
     KwInsert => Kw("INSERT")
     KwInto => Kw("INTO")
     KwValues => Kw("VALUES")

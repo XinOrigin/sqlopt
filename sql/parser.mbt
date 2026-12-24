@@ -114,6 +114,10 @@ fn Parser::expect_ident(self : Parser) -> String raise @types.SqlOptError {
       self.next_token()
       "natural"
     }
+    KwView => {
+      self.next_token()
+      "view"
+    }
     _ => raise @types.ParseError("Expected identifier")
   }
 }
@@ -165,31 +169,64 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise @types.SqlOptError {
       self.next_token()
       if self.tok is KwTable {
         self.next_token()
+        let name = self.expect_ident()
+        self.expect_lparen()
+        let cols : Array[@types.ColumnDef] = Array(capacity=4)
+        while true {
+          let col_name = self.expect_ident()
+          let col_type = self.parse_data_type()
+          let mut nullable = true
+          if self.tok is KwNot {
+            self.next_token()
+            self.expect_null()
+            nullable = false
+          } else if self.tok is KwNull {
+            self.next_token()
+            nullable = true
+          }
+          cols.push({ name: col_name, col_type, nullable, })
+          if !self.eat_comma() {
+            break
+          }
+        }
+        self.expect_rparen()
+        CreateTable(name~, columns=cols)
+      } else if self.tok is KwView {
+        self.next_token()
+        let name = self.expect_ident()
+        let columns : Array[String] = []
+        if self.tok is TokLParen {
+          self.next_token()
+          while true {
+            columns.push(self.expect_ident())
+            if !self.eat_comma() {
+              break
+            }
+          }
+          self.expect_rparen()
+        }
+        if self.tok is KwAs {
+          self.next_token()
+        } else {
+          raise @types.ParseError("Expected keyword AS in CREATE VIEW")
+        }
+        let body_start = self.tok_start
+        let query = self.parse_select()
+        let body_end = if self.tok is TokEof {
+          self.len
+        } else if self.tok is TokSemi {
+          self.pos - 1
+        } else {
+          self.tok_start
+        }
+        let query_sql = self.input.unsafe_substring(
+          start=body_start,
+          end=body_end,
+        )
+        CreateView(name~, columns~, query~, query_sql~)
       } else {
-        raise @types.ParseError("Expected keyword TABLE")
+        raise @types.ParseError("Expected keyword TABLE or VIEW")
       }
-      let name = self.expect_ident()
-      self.expect_lparen()
-      let cols : Array[@types.ColumnDef] = Array(capacity=4)
-      while true {
-        let col_name = self.expect_ident()
-        let col_type = self.parse_data_type()
-        let mut nullable = true
-        if self.tok is KwNot {
-          self.next_token()
-          self.expect_null()
-          nullable = false
-        } else if self.tok is KwNull {
-          self.next_token()
-          nullable = true
-        }
-        cols.push({ name: col_name, col_type, nullable, })
-        if !self.eat_comma() {
-          break
-        }
-      }
-      self.expect_rparen()
-      CreateTable(name~, columns=cols)
     }
     KwInsert => {
       self.next_token()
@@ -1013,6 +1050,16 @@ fn Parser::parse_primary(self : Parser) -> Expr raise @types.SqlOptError {
         ColRef(table=Some("natural"), name=col)
       } else {
         ColRef(table=None, name="natural")
+      }
+    }
+    KwView => {
+      self.next_token()
+      if self.tok is TokDot {
+        self.next_token()
+        let col = self.expect_ident()
+        ColRef(table=Some("view"), name=col)
+      } else {
+        ColRef(table=None, name="view")
       }
     }
     TokInt => {

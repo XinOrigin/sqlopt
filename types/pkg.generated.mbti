@@ -47,12 +47,16 @@ pub(all) struct Catalog {
   catalog_id : UInt64
   mut schema_epoch : UInt64
   tables : Map[String, Table]
+  views : Map[String, ViewDef]
 }
 pub fn Catalog::create_table(Self, String, Array[ColumnDef]) -> Table raise SqlOptError
+pub fn Catalog::create_view(Self, String, Array[String], String) -> ViewDef raise SqlOptError
 pub fn Catalog::get_table(Self, String) -> Table?
+pub fn Catalog::get_view(Self, String) -> ViewDef?
 pub fn Catalog::new() -> Self
 pub fn Catalog::register_table(Self, Table) -> Unit
 pub fn Catalog::table_names(Self) -> Array[String]
+pub fn Catalog::view_names(Self) -> Array[String]
 
 #derive(@debug.Debug)
 pub(all) struct ClusteredCSR {
@@ -202,6 +206,13 @@ pub fn Value::as_float(Self) -> Double?
 pub fn Value::data_type(Self) -> DataType
 pub fn Value::format(Self) -> String
 pub fn Value::is_null(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ViewDef {
+  name : String
+  columns : Array[String]
+  query_sql : String
+}
 
 // Type aliases
 

@@ -14,6 +14,9 @@ priv struct BindCtx {
   resolving : Map[String, Bool]
   mut cte_depth : Int32
   mut cte_expansions : Int32
+  resolving_views : Map[String, Bool]
+  mut view_depth : Int32
+  mut view_expansions : Int32
 }
 
 ///|
@@ -230,41 +233,93 @@ fn BindCtx::bind_table_ref(
           }
           self.wrap_derived(sub_bound, eff_alias, col_types)
         }
-        None => {
-          let tbl = match self.catalog.get_table(name) {
-            Some(t) => t
-            None => raise @types.BindError("Unknown table: " + name)
-          }
-          let rel_id = self.alloc_rel()
-          let eff_alias = match tbl_alias {
-            Some(a) => a.to_lower()
-            None => tbl.name
-          }
-          let out_cols : Array[ColMeta] = []
-          for c in tbl.columns {
-            let cname = c.name.to_lower()
-            let cid = self.alloc_col(rel_id, eff_alias + "." + cname)
-            let meta : ColMeta = {
-              col_id: cid,
-              rel_id,
-              table_alias: eff_alias,
-              base_table: tbl.name,
-              base_col: cname,
-              name: cname,
-              col_type: c.col_type,
-              nullable: c.nullable,
+        None =>
+          match self.catalog.get_view(lname) {
+            Some(view) => {
+              match self.resolving_views.get(lname) {
+                Some(true) =>
+                  raise @types.BindError("Circular view reference: " + name)
+                _ => ()
+              }
+              self.view_depth += 1
+              if self.view_depth > 64 {
+                self.view_depth -= 1
+                raise @types.BindError("View nesting too deep: " + name)
+              }
+              self.view_expansions += 1
+              if self.view_expansions > 2000 {
+                self.view_depth -= 1
+                raise @types.BindError("View expansion limit exceeded: " + name)
+              }
+              let view_query = @sql.parse_select_sql(view.query_sql)
+              let saved_ctes = self.ctes
+              self.ctes = {}
+              self.resolving_views[lname] = true
+              let sub_bound = self.bind_select_internal(
+                view_query,
+                None,
+                col_types,
+              )
+              self.resolving_views[lname] = false
+              self.ctes = saved_ctes
+              self.view_depth -= 1
+              let out_names = if view.columns.length() > 0 {
+                if sub_bound.1.length() != view.columns.length() {
+                  raise @types.BindError(
+                    "expected " +
+                    view.columns.length().to_string() +
+                    " columns for '" +
+                    lname +
+                    "' but got " +
+                    sub_bound.1.length().to_string(),
+                  )
+                }
+                view.columns
+              } else {
+                sub_bound.1
+              }
+              let eff_alias = match tbl_alias {
+                Some(a) => a.to_lower()
+                None => lname
+              }
+              self.wrap_derived((sub_bound.0, out_names), eff_alias, col_types)
             }
-            col_types[cid] = c.col_type
-            out_cols.push(meta)
+            None => {
+              let tbl = match self.catalog.get_table(name) {
+                Some(t) => t
+                None => raise @types.BindError("Unknown table: " + name)
+              }
+              let rel_id = self.alloc_rel()
+              let eff_alias = match tbl_alias {
+                Some(a) => a.to_lower()
+                None => tbl.name
+              }
+              let out_cols : Array[ColMeta] = []
+              for c in tbl.columns {
+                let cname = c.name.to_lower()
+                let cid = self.alloc_col(rel_id, eff_alias + "." + cname)
+                let meta : ColMeta = {
+                  col_id: cid,
+                  rel_id,
+                  table_alias: eff_alias,
+                  base_table: tbl.name,
+                  base_col: cname,
+                  name: cname,
+                  col_type: c.col_type,
+                  nullable: c.nullable,
+                }
+                col_types[cid] = c.col_type
+                out_cols.push(meta)
+              }
+              LScan(
+                rel_id~,
+                table_name=tbl.name,
+                table_alias=eff_alias,
+                pushed_preds=[],
+                out_cols~,
+              )
+            }
           }
-          LScan(
-            rel_id~,
-            table_name=tbl.name,
-            table_alias=eff_alias,
-            pushed_preds=[],
-            out_cols~,
-          )
-        }
       }
     }
     SubqueryTable(query~, tbl_alias~) => {
@@ -785,6 +840,15 @@ fn BindCtx::bind_select_internal(
   outer_scope : Scope?,
   col_types : Map[ColId, @types.DataType],
 ) -> (LogicalPlan, Array[String]) raise @types.SqlOptError {
+  if sel.from.length() == 0 {
+    for item in sel.projections {
+      match item {
+        Wildcard | TableWildcard(_) =>
+          raise @types.BindError("SELECT * requires a FROM clause")
+        _ => ()
+      }
+    }
+  }
   let saved_ctes = self.ctes
   let saved_resolving : Map[String, Bool] = Map([])
   if sel.ctes.length() > 0 {
@@ -1179,6 +1243,9 @@ pub fn bind_select(
     resolving: {},
     cte_depth: 0,
     cte_expansions: 0,
+    resolving_views: {},
+    view_depth: 0,
+    view_expansions: 0,
   }
   let col_types : Map[ColId, @types.DataType] = Map([])
   let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)

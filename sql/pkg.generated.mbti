@@ -128,6 +128,7 @@ pub(all) enum Stmt {
   Select(SelectStmt)
   Explain(analyze~ : Bool, SelectStmt)
   CreateTable(name~ : String, columns~ : Array[@types.ColumnDef])
+  CreateView(name~ : String, columns~ : Array[String], query~ : SelectStmt, query_sql~ : String)
   InsertValues(table~ : String, rows~ : Array[Array[Expr]])
   Analyze(table~ : String?)
 }
