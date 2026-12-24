@@ -1097,7 +1097,7 @@ pub fn bind_select(
     col_to_rel: {},
     hidden_cols: {},
     ctes: {},
-    resolving: {}
+    resolving: {},
   }
   let col_types : Map[ColId, @types.DataType] = Map([])
   let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)
