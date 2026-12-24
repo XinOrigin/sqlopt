@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="sqlopt v1.4.0 interactive browser SQL query optimizer workbench — pure-MoonBit Cascades + DPhyp CBO, ClusteredCSR, 64-bit SWAR columnar execution, and Whole-Stage Holistic Push Fusion compiled directly to WasmGC." />
-  <title>sqlopt v1.4.0 — Pure-MoonBit Cascades + DPhyp &amp; Holistic Push Optimizer Workbench</title>
+  <meta name="description" content="sqlopt v1.5.0 interactive browser SQL query optimizer workbench — pure-MoonBit 9-tier O0..O8 Cascades + DPhyp CBO, ClusteredCSR, 64-bit SWAR columnar execution, Whole-Stage Holistic Push Fusion, RIGHT/FULL/NATURAL JOIN, window functions, and Round 10 optimizer rules compiled directly to WasmGC." />
+  <title>sqlopt v1.5.0 — Pure-MoonBit Cascades + DPhyp &amp; Holistic Push Optimizer Workbench</title>
   <style>
     :root {
       --bg-canvas: #070b11;
@@ -835,7 +835,7 @@
   <header class="site-header">
     <div class="header-inner">
       <div class="brand-group">
-        <span class="badge badge-emerald">sqlopt v1.4.0 · MoonBit 1.0</span>
+        <span class="badge badge-emerald">sqlopt v1.5.0 · MoonBit 1.0</span>
         <h1 class="brand-title">Cascades + DPhyp CBO, ClusteredCSR &amp; Holistic Push Workbench</h1>
       </div>
       <div class="badge-row">
@@ -851,7 +851,7 @@
     <section class="top-grid" aria-label="SQL Workload &amp; Interactive Query Editor">
       <div class="panel">
         <div class="panel-header">
-          <h2 class="section-eyebrow">12 Canonical TPC-H Queries</h2>
+          <h2 class="section-eyebrow">12 Canonical TPC-H Queries + Round 10 Feature Presets</h2>
           <div class="scale-control">
             <label for="scale-select">Scale:</label>
             <select id="scale-select" class="select-input">
@@ -880,7 +880,7 @@
         <div id="error-banner" class="error-banner hidden" role="alert"></div>
 
         <details id="ddl-drawer" class="ddl-drawer">
-          <summary>Custom Schema / DDL &amp; ANALYZE Scratchpad (CREATE TABLE · INSERT · ANALYZE)</summary>
+          <summary>Custom Schema / DDL &amp; ANALYZE Scratchpad (CREATE TABLE · CREATE VIEW · INSERT · INSERT ... SELECT · ANALYZE)</summary>
           <div class="ddl-body">
             <textarea id="ddl-input" class="ddl-textarea" rows="3" spellcheck="false" aria-label="DDL and DML script input">CREATE TABLE demo_items (id INT NOT NULL, tag TEXT, price FLOAT);
 INSERT INTO demo_items VALUES (1, 'alpha', 42.5), (2, 'beta', 19.0), (3, 'alpha', 88.0);
@@ -938,8 +938,75 @@ ANALYZE;</textarea>
   </main>
 
   <script type="module">
-    const WASM_SIZE_BADGE = 'wasm-gc: 515 KB (183 KB gz)';
-    const PROVE_BADGE = 'moon prove: 75/75 Z3 Goals (27 Theorems)';
+    const WASM_SIZE_BADGE = 'wasm-gc: 585,761 B (206,110 B gz)';
+    const PROVE_BADGE = 'moon prove: 92/92 Z3 Goals (44 Theorems)';
+
+    /**
+     * Round 10 feature presets appended to the 12 canonical TPC-H presets
+     * returned by the WasmGC bridge (`get_presets_json`).
+     */
+    const ROUND10_PRESETS = [
+      {
+        id: 'R10-01',
+        title: 'RIGHT JOIN + Nullable Aggregates',
+        category: 'RIGHT JOIN',
+        sql: 'SELECT c.c_custkey, c.c_name, COUNT(o.o_orderkey) AS orders FROM orders o RIGHT JOIN customer c ON o.o_custkey = c.c_custkey WHERE c.c_custkey <= 10 GROUP BY c.c_custkey, c.c_name ORDER BY c.c_custkey ASC',
+      },
+      {
+        id: 'R10-02',
+        title: 'FULL OUTER JOIN + COALESCE',
+        category: 'FULL OUTER JOIN',
+        sql: 'SELECT c.c_custkey, o.o_orderkey FROM customer c FULL OUTER JOIN orders o ON c.c_custkey = o.o_custkey WHERE c.c_custkey <= 3 OR o.o_orderkey <= 3 ORDER BY c.c_custkey ASC, o.o_orderkey ASC',
+      },
+      {
+        id: 'R10-03',
+        title: 'ROW_NUMBER / RANK OVER Partition',
+        category: 'Window Ranking',
+        sql: 'SELECT c.c_mktsegment, c.c_custkey, c.c_acctbal, ROW_NUMBER() OVER (PARTITION BY c.c_mktsegment ORDER BY c.c_acctbal DESC) AS rn, RANK() OVER (PARTITION BY c.c_mktsegment ORDER BY c.c_acctbal DESC) AS rk FROM customer c WHERE c.c_custkey <= 20 ORDER BY c.c_mktsegment ASC, rn ASC',
+      },
+      {
+        id: 'R10-04',
+        title: 'SUM / AVG OVER Window',
+        category: 'Window Aggregates',
+        sql: 'SELECT p.p_brand, p.p_partkey, p.p_retailprice, SUM(p.p_retailprice) OVER (PARTITION BY p.p_brand ORDER BY p.p_partkey ASC) AS running_sum, AVG(p.p_retailprice) OVER (PARTITION BY p.p_brand) AS brand_avg FROM part p WHERE p.p_partkey <= 12 ORDER BY p.p_brand ASC, p.p_partkey ASC',
+      },
+      {
+        id: 'R10-05',
+        title: 'IN-List Hash Set (16 items)',
+        category: 'IN-List Hash Set',
+        sql: 'SELECT p.p_partkey, p.p_brand, p.p_retailprice FROM part p WHERE p.p_partkey IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) ORDER BY p.p_partkey ASC',
+      },
+      {
+        id: 'R10-06',
+        title: 'LIKE Prefix Range Rewrite',
+        category: 'LIKE Prefix Range',
+        sql: "SELECT p.p_partkey, p.p_name, p.p_brand FROM part p WHERE p.p_name LIKE 'Part_1%' ORDER BY p.p_partkey ASC LIMIT 10",
+      },
+      {
+        id: 'R10-07',
+        title: 'IS NULL Valid-Bitmap Probe',
+        category: 'IS NULL Probe',
+        sql: 'SELECT o.o_orderkey, o.o_custkey, o.o_totalprice FROM orders o WHERE o.o_comment IS NULL ORDER BY o.o_orderkey ASC LIMIT 10',
+      },
+      {
+        id: 'R10-08',
+        title: 'Top-K Heap + OFFSET',
+        category: 'Top-K Heap',
+        sql: 'SELECT o.o_orderkey, o.o_totalprice FROM orders o ORDER BY o.o_totalprice DESC, o.o_orderkey ASC LIMIT 10 OFFSET 2',
+      },
+      {
+        id: 'R10-09',
+        title: 'CTE Column Aliases + NATURAL JOIN',
+        category: 'NATURAL JOIN',
+        sql: 'WITH a(k, v) AS (SELECT p_partkey, p_brand FROM part WHERE p_partkey <= 5), b(k, w) AS (SELECT p_partkey, p_type FROM part WHERE p_partkey <= 5) SELECT a.k, a.v, b.w FROM a NATURAL JOIN b ORDER BY a.k ASC',
+      },
+      {
+        id: 'R10-10',
+        title: 'CTE Column Aliases + UNION DISTINCT',
+        category: 'UNION DISTINCT',
+        sql: 'WITH t(k) AS (SELECT p_partkey FROM part WHERE p_partkey <= 5) SELECT k FROM t UNION DISTINCT SELECT p_partkey FROM part WHERE p_partkey = 3 ORDER BY k ASC',
+      },
+    ];
 
     document.getElementById('wasm-size-badge').textContent = WASM_SIZE_BADGE;
     document.getElementById('prove-badge').textContent = PROVE_BADGE;
@@ -1421,7 +1488,7 @@ ANALYZE;</textarea>
         badge.className = 'badge badge-emerald';
         runBtn.disabled = false;
 
-        const presets = JSON.parse(api.get_presets_json());
+        const presets = JSON.parse(api.get_presets_json()).concat(ROUND10_PRESETS);
         presets.forEach((q, i) => {
           const btn = document.createElement('button');
           btn.type = 'button';

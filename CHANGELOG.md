@@ -2,6 +2,69 @@
 
 All notable changes to `sqlopt` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.15.0] — 2026-12-24
+
+### Note
+
+- Round 10 release. The registry does not accept major versions greater than `0` before MoonBit 1.0 GA, so the `v1.5.0` content is published as `0.15.0`; the GitHub release is `v1.5.0`.
+
+### Added
+
+- **SQL surface (Round 10)**:
+  - `RIGHT [OUTER] JOIN` and `FULL [OUTER] JOIN` with ANSI 3VL semantics, `USING` coalescing, empty-table boundaries, and bit-exact `O0..O8` equivalence.
+  - `NATURAL [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN` with common-column coalescing and `USING` convergence; `NATURAL JOIN ... USING` is rejected.
+  - `CREATE VIEW name [(col, ...)] AS SELECT ...` with nested views, live re-evaluation, column-list validation, circular/duplicate/name-conflict errors, and view expansion limits (depth 64 / 2,000 expansions).
+  - `INSERT INTO table [(col, ...)] SELECT ...` with column lists, NULL defaults, self-insert snapshot materialization, aggregate/GROUP BY/UNION ALL sources, 0-row no-op, atomicity on constraint violations, and view-target rejection.
+  - Window functions: `ROW_NUMBER()`, `RANK()`, `SUM`/`AVG`/`COUNT`/`COUNT(*) OVER (PARTITION BY ... ORDER BY ...)`; default `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` frame (peers included); `ASC NULLS LAST` / `DESC NULLS FIRST` ordering; placement restrictions (SELECT/ORDER BY only; rejected in WHERE/JOIN ON/GROUP BY/HAVING; no GROUP BY/aggregates/nested/DISTINCT windows).
+  - `WITH name(c1, ...) AS (...)` column aliases, `UNION DISTINCT` alias, and `WITH RECURSIVE` (linear `UNION`/`UNION ALL`, dedup termination, multi-column state; iteration limit 1,000 and row limit 100,000; non-recursive self-reference rejected).
+- **Optimizer & execution rules (Round 10)**:
+  - IN-list hash set: integer literal lists with ≥ 8 items use an open-addressing hash set; string lists use a sorted `StrCol` dictionary bitset; float/small-int lists use sorted binary search; ANSI 3VL/NULL/NaN preserved; wired into O5/O6 `InSet` and O7/O8 `BPInSet`.
+  - `LIKE 'prefix%'` range rewrite: pure literal prefixes on `TStr` rewrite to `col >= 'prefix' AND col < succ(prefix)`; 3VL/NULL-preserving, `NOT LIKE` unchanged, non-prefix patterns fall back, Unicode max code-unit handling.
+  - `IS NULL` / `IS NOT NULL` valid-bitmap index probe with 64-row ZoneMap/synopsis pruning (O5/O6 latemat, O7/O8 holistic).
+  - Bounded Top-K heap for `ORDER BY ... LIMIT` with overflow-safe capacity `min(ng, offset + limit)`, stable tie-breakers, and O5/O6/O7/O8 integration.
+- **Verification**:
+  - 17 new `moon prove` theorems (44 total, 92/92 goals, 0 timeouts; `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout).
+  - 72 new SQLite differential conformance cases (`A97–A168`; 180/180 total: 12 TPC-H + 168 adversarial, O0/O7/O8).
+  - 10 new generalized anti-overfit queries (`G21–G30`; 30 total, SF=50 O7 work 694,353 / logical 810,471, 14/30 HolisticProgram coverage; O8 per-query parity gate).
+
+### Changed
+
+- `O8_CompiledPipeline` remains the 9th tier; O8 falls back to O7 for unsupported steps (e.g., `BPInSet`, window/outer-join shapes) while preserving deterministic `work`/`logical_work` parity.
+- WasmGC bundle: **585,761 B** raw (`572.0 KiB`) / **206,110 B** gzip (`201.3 KiB`), 5 exports, 12 presets, 9 tiers, and 19 feature queries verified in Node 22 smoke (including view/INSERT SELECT; `WITH RECURSIVE` is covered by the 4-target test suite).
+- `moon.mod` version `0.15.0` and Round 10 description; docs updated across README EN/ZH, DESIGN, SKILL, quickstart, ROADMAP, PROPOSAL, and `web/index.html` (version + 10 Round 10 feature presets).
+
+### Fixed
+
+- Negative `OFFSET`/`LIMIT` are clamped to 0 (`A165`/`A166`).
+- Duplicate column names are preserved in `SELECT *` joins; `ORDER BY` aliases resolve to the leftmost column; JSON columns keep duplicates (`A167`).
+- CLI JSON escaping aligned with RFC 8259 (quotes, backslash, newline, tab, CR, control characters, UTF-8/emoji; `A168`).
+- `UNION ALL` uses linear preallocation/merge instead of quadratic concatenation (`set_op_union_all_len` / `set_op_merge_remaining`).
+- `EXPLAIN ANALYZE` executes set operations exactly once (stats match direct execution; no double side effects).
+- Composite `ORDER BY` + `SELECT *` + `GROUP BY` binding/ordering fixed.
+- Window/outer-join/NATURAL/USING edge cases: NULL partitions, peer frames, empty tables, duplicate keys, and `NULL = NULL` non-matches verified against SQLite.
+
+### Verification
+
+- `moon fmt --check`; `moon check --deny-warn --target all`; `moon test --deny-warn --target all` → **243/243** tests × 4 backends = **972/972** executions.
+- `moon prove --deny-warn verified` → **92/92** goals across **44** live-wired theorems, 0 timeouts; `prelude_proof_machine_int` → 116/125 proved, 9 nonlinear goals timeout.
+- `python3 scripts/sqlite_conformance.py --levels O0,O7,O8` → **180/180** (12 TPC-H + 168 adversarial, SQLite 3.45.1, max float drift `3.63e-16`).
+- `python3 scripts/genbench_gate.py` → **PASS** (`G01–G30`, `O7 === O0`, `O8 === O7` work/logical/rows, per-query O8 parity).
+- `moon bench --target native --release` / `--target wasm-gc --release` → 25/25 each; O0→O7 **2,912.5×** native / **3,890.0×** wasm-gc; O0→O8 **2,907.5×** / **3,900.2×**; `scale=2` O7 work **101** / logical **4,576** / exec **40.7 µs**, O8 work **101** / logical **4,576** / exec **37.7 µs**.
+- WasmGC Node 22 smoke → PASS (5 exports, 12 presets, 9 tiers, 19 feature queries, view/INSERT SELECT).
+
+### Docs
+
+- README EN/ZH, DESIGN, SKILL, quickstart, ROADMAP, PROPOSAL, `web/index.html` updated; `CONFORMANCE.md` regenerated (180/180); `BENCHMARK.md` and `docs/genbench_baseline.md` updated with Round 10 measurements; `docs/audits/round_10_backend_audit.md` and `docs/audits/round_10_o8_bench.md` added.
+
+### CI
+
+- 4-target matrix (`wasm`, `wasm-gc`, `js`, `native`) on Ubuntu/macOS/Windows, `moon prove`, SQLite conformance (`--levels O0,O7,O8`), genbench `G01–G30` gate, and Node 22 WasmGC smoke test (R10-W4-02).
+
+### Packaging
+
+- `moon package --list` → 132 files; no `_build/`, `.github/`, `.githooks/`, or `AGENTS.md`; README-linked docs/scripts/web files retained.
+- `moon publish --dry-run` passed for `0.15.0`; `web/sqlopt_engine.wasm` rebuilt (585,761 B raw / 206,110 B gzip).
+
 ## [0.14.0] — 2026-12-24
 
 ### Note
@@ -56,7 +119,9 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 - Zero-glue WasmGC browser workbench (`web/index.html` + `web/sqlopt_engine.wasm`, `477 KB` / `175 KB` gzip).
 - 4-target CI (`wasm`, `wasm-gc`, `js`, `native`) on Ubuntu, macOS, and Windows, plus formal verification, WasmGC smoke test, and SQLite conformance jobs.
 
-[Unreleased]: https://github.com/XinOrigin/sqlopt/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/XinOrigin/sqlopt/compare/v1.5.0...HEAD
+[0.15.0]: https://mooncakes.io/docs/XinOrigin/sqlopt
+[1.5.0]: https://github.com/XinOrigin/sqlopt/releases/tag/v1.5.0
 [0.14.0]: https://mooncakes.io/docs/XinOrigin/sqlopt
 [1.4.0]: https://github.com/XinOrigin/sqlopt/releases/tag/v1.4.0
 [0.13.0]: https://mooncakes.io/docs/XinOrigin/sqlopt
