@@ -47,17 +47,60 @@ fn parse_opt_level(s : String) -> @plan.OptLevel {
 }
 
 ///|
+fn hex_digit(n : Int32) -> Char {
+  match n & 15 {
+    0 => '0'
+    1 => '1'
+    2 => '2'
+    3 => '3'
+    4 => '4'
+    5 => '5'
+    6 => '6'
+    7 => '7'
+    8 => '8'
+    9 => '9'
+    10 => 'a'
+    11 => 'b'
+    12 => 'c'
+    13 => 'd'
+    14 => 'e'
+    _ => 'f'
+  }
+}
+
+///|
+/// RFC 8259 §7 compliant bulk-sliced JSON string writer.
 fn write_json_escaped(sb : StringBuilder, s : String) -> Unit {
   sb.write_char('"')
-  for ch in s {
-    match ch {
-      '"' => sb.write_string("\\\"")
-      '\\' => sb.write_string("\\\\")
-      '\n' => sb.write_string("\\n")
-      '\r' => sb.write_string("\\r")
-      '\t' => sb.write_string("\\t")
-      _ => sb.write_char(ch)
+  let n = s.length()
+  let mut seg_start = 0
+  for i in 0..<n {
+    let cu = s[i].to_int()
+    if cu == 0x22 || cu == 0x5c || cu < 0x20 {
+      if i > seg_start {
+        sb.write_view(s[seg_start:i])
+      }
+      match cu {
+        0x22 => sb.write_string("\\\"")
+        0x5c => sb.write_string("\\\\")
+        0x08 => sb.write_string("\\b")
+        0x0c => sb.write_string("\\f")
+        0x0a => sb.write_string("\\n")
+        0x0d => sb.write_string("\\r")
+        0x09 => sb.write_string("\\t")
+        _ => {
+          sb.write_string("\\u00")
+          sb.write_char(hex_digit(cu >> 4))
+          sb.write_char(hex_digit(cu))
+        }
+      }
+      seg_start = i + 1
     }
+  }
+  if seg_start == 0 {
+    sb.write_string(s)
+  } else if seg_start < n {
+    sb.write_view(s[seg_start:n])
   }
   sb.write_char('"')
 }
@@ -247,11 +290,11 @@ fn run_genbench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
   let mut holistic_cnt = 0
   let json = StringBuilder()
   json.write_string(
-    "GENBENCH_JSON:{\"scale\":" +
-    scale.to_string() +
-    ",\"level\":\"" +
-    lv.name() +
-    "\",\"total_work\":" +
+    "GENBENCH_JSON:{\"scale\":" + scale.to_string() + ",\"level\":",
+  )
+  write_json_escaped(json, lv.name())
+  json.write_string(
+    ",\"total_work\":" +
     s.total_work.to_string() +
     ",\"total_logical_work\":" +
     s.total_logical_work.to_string() +
@@ -292,10 +335,10 @@ fn run_genbench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
     if i > 0 {
       json.write_char(',')
     }
+    json.write_string("{\"id\":")
+    write_json_escaped(json, q.id)
     json.write_string(
-      "{\"id\":\"" +
-      q.id +
-      "\",\"rows\":" +
+      ",\"rows\":" +
       r.output_rows.to_string() +
       ",\"work\":" +
       r.total_work.to_string() +

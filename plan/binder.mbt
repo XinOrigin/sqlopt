@@ -22,6 +22,14 @@ priv struct BindCtx {
 }
 
 ///|
+fn normalize_limit(limit : Int32?) -> Int32? {
+  match limit {
+    Some(n) => if n < 0 { None } else { Some(n) }
+    None => None
+  }
+}
+
+///|
 fn BindCtx::alloc_col(
   self : BindCtx,
   rel_id : Int32,
@@ -1471,10 +1479,11 @@ fn BindCtx::bind_set_op_plan(
     Some(o) => if o < 0 { 0 } else { o }
     None => 0
   }
-  if sel.limit is Some(_) || off > 0 {
+  let lim = normalize_limit(sel.limit)
+  if lim is Some(_) || off > 0 {
     plan = LLimit(
       input=plan,
-      limit=sel.limit,
+      limit=lim,
       offset=off,
       out_cols=plan.schema().copy(),
     )
@@ -1674,7 +1683,10 @@ fn BindCtx::bind_select_internal(
           )
           let out_label = match item_alias {
             Some(a) => {
-              select_aliases[a.to_lower()] = be
+              let key = a.to_lower()
+              if !select_aliases.contains(key) {
+                select_aliases[key] = be
+              }
               a
             }
             None =>
@@ -1804,7 +1816,10 @@ fn BindCtx::bind_select_internal(
           )
           let out_label = match item_alias {
             Some(a) => {
-              select_aliases[a.to_lower()] = be
+              let key = a.to_lower()
+              if !select_aliases.contains(key) {
+                select_aliases[key] = be
+              }
               a
             }
             None =>
@@ -1925,10 +1940,11 @@ fn BindCtx::bind_select_internal(
     Some(o) => if o < 0 { 0 } else { o }
     None => 0
   }
-  if sel.limit is Some(_) || off > 0 {
+  let lim = normalize_limit(sel.limit)
+  if lim is Some(_) || off > 0 {
     plan = LLimit(
       input=plan,
-      limit=sel.limit,
+      limit=lim,
       offset=off,
       out_cols=plan.schema().copy(),
     )
@@ -2059,7 +2075,7 @@ pub fn bind_set_op_query(
     ops,
     out_names: first.out_names,
     order_by,
-    limit: sel.limit,
+    limit: normalize_limit(sel.limit),
     offset: off,
   }
 }
