@@ -7,6 +7,11 @@
 ///|
 priv enum InSetRepr {
   InSetInt(sorted~ : FixedArray[Double])
+  InSetIntHash(
+    cap~ : Int32,
+    keys~ : FixedArray[Int32],
+    used~ : FixedArray[Bool],
+  )
   InSetFloat(sorted~ : FixedArray[Double])
   InSetStr(bits~ : FixedArray[UInt64], dict_len~ : Int32)
   InSetBool(has_true~ : Bool, has_false~ : Bool)
@@ -72,11 +77,7 @@ fn in_set_contains_bit(
 
 ///|
 fn in_set_pass(matched : Bool, has_unknown : Bool, negated : Bool) -> Bool {
-  if matched {
-    !negated
-  } else {
-    negated && !has_unknown
-  }
+  @verified.in_list_3vl_result(matched, has_unknown, negated) == 1
 }
 
 ///|
@@ -88,14 +89,49 @@ fn build_in_set_repr(
     IntCol(..) => {
       let nums : Array[Double] = []
       let mut has_unknown = false
+      let mut all_int = true
       for v in values {
         match v {
           Int(i) => nums.push(i.to_double())
-          Float(f) => if f.is_nan() { has_unknown = true } else { nums.push(f) }
+          Float(f) =>
+            if f.is_nan() {
+              has_unknown = true
+            } else {
+              nums.push(f)
+              all_int = false
+            }
           _ => has_unknown = true
         }
       }
-      (InSetInt(sorted=in_set_sort_dedup_doubles(nums)), has_unknown)
+      if all_int && nums.length() >= 8 {
+        let cap = next_pow2_cap(nums.length())
+        let keys = FixedArray::make(cap, 0)
+        let used = FixedArray::make(cap, false)
+        for v in values {
+          match v {
+            Int(i) => {
+              let h = hash_i32_fast(i) & (cap - 1)
+              let mut step = 0
+              while step < cap {
+                let slot = @verified.in_list_hash_probe_slot(h, step, cap)
+                if !used[slot] {
+                  used[slot] = true
+                  keys[slot] = i
+                  break
+                }
+                if keys[slot] == i {
+                  break
+                }
+                step += 1
+              }
+            }
+            _ => ()
+          }
+        }
+        (InSetIntHash(cap~, keys~, used~), has_unknown)
+      } else {
+        (InSetInt(sorted=in_set_sort_dedup_doubles(nums)), has_unknown)
+      }
     }
     FloatCol(..) => {
       let nums : Array[Double] = []
@@ -160,6 +196,26 @@ fn build_in_set_repr_for_col(
 }
 
 ///|
+/// Evaluate a literal-int IN-list via the verified linear member find.
+/// Returns `None` when any list item is not an integer literal.
+pub fn in_list_eval_int_literals(
+  list : Array[@plan.PExpr],
+  x : Int32,
+  negated : Bool,
+) -> Bool? {
+  let n = list.length()
+  let lits = FixedArray::make(n, 0)
+  for i in 0..<n {
+    match list[i] {
+      PLit(Int(v)) => lits[i] = v
+      _ => return None
+    }
+  }
+  let idx = @verified.in_list_find_verified(lits, x)
+  Some(if idx >= 0 { !negated } else { negated })
+}
+
+///|
 fn in_set_pass_row(
   set : InSetRepr,
   has_unknown : Bool,
@@ -177,6 +233,27 @@ fn in_set_pass_row(
           has_unknown,
           negated,
         )
+      }
+    (InSetIntHash(cap~, keys~, used~), IntCol(data~, valid~, has_nulls~)) =>
+      if has_nulls && !@types.bitmap_is_valid(valid, r) {
+        false
+      } else {
+        let x = data[r]
+        let h = hash_i32_fast(x) & (cap - 1)
+        let mut step = 0
+        let mut found = false
+        while step < cap {
+          let slot = @verified.in_list_hash_probe_slot(h, step, cap)
+          if !used[slot] {
+            break
+          }
+          if keys[slot] == x {
+            found = true
+            break
+          }
+          step += 1
+        }
+        in_set_pass(found, has_unknown, negated)
       }
     (InSetFloat(sorted~), FloatCol(data~, valid~, has_nulls~)) =>
       if has_nulls && !@types.bitmap_is_valid(valid, r) {

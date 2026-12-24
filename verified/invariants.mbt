@@ -2,8 +2,8 @@
 /// Formally Verified Optimizer & Columnar Engine Invariants (`moon prove` + Why3 + Z3).
 /// Logic-side predicates live in `verified/specs.mbtp`.
 /// Mechanically proved with 0 timeouts under the default `prelude_proof` (unbounded Int):
-/// 75/75 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
-/// machine Int), 99/108 goals are proved and 9 nonlinear-arithmetic goals time out
+/// 86/86 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
+/// machine Int), 110/119 goals are proved and 9 nonlinear-arithmetic goals time out
 /// (`and_selectivity_bp`, `containment_join_card`, `semi_join_card_bound`).
 
 ///|
@@ -755,6 +755,125 @@ pub fn hash_chain_step_terminates(
 }
 
 ///|
+/// 28. Linear IN-List Member Find (first matching index or `-1`).
+pub fn in_list_find_verified(
+  lits : FixedArray[Int32],
+  x : Int32,
+) -> Int32 where {
+  proof_ensure: idx => in_list_find_post(lits, x, idx),
+} {
+  let n = lits.length()
+  for i = 0; i < n; {
+    if lits[i] == x {
+      break i
+    } else {
+      continue i + 1
+    }
+  } nobreak {
+    -1
+  } where {
+    proof_invariant: 0 <= i,
+    proof_invariant: i <= n,
+    proof_invariant: ∀ k : Int32, 0 <= k && k < i → lits[k] != x,
+    proof_yield: res => in_list_find_post(lits, x, res),
+  }
+}
+
+///|
+/// 29. IN-List Hash Set Linear-Probe Slot `(h + step) % cap`.
+pub fn in_list_hash_probe_slot(
+  h : Int32,
+  step : Int32,
+  cap : Int32,
+) -> Int32 where {
+  proof_require: 0 <= h &&
+  h < cap &&
+  0 <= step &&
+  step < cap &&
+  cap <= 1073741824,
+  proof_ensure: slot => 0 <= slot && slot < cap && slot == (h + step) % cap,
+} {
+  (h + step) % cap
+}
+
+///|
+/// 30. IN / NOT IN ANSI 3VL Result Encoding: 0=False, 1=True, 2=Unknown.
+pub fn in_list_3vl_result(
+  matched : Bool,
+  has_null : Bool,
+  negated : Bool,
+) -> Int32 where {
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 2 &&
+    (res == 1) == (if negated { !matched && !has_null } else { matched }) &&
+    (res == 0) == (if negated { matched } else { !matched && !has_null }) &&
+    (res == 2) == (!matched && has_null)
+  },
+} {
+  if matched {
+    if negated {
+      0
+    } else {
+      1
+    }
+  } else if has_null {
+    2
+  } else if negated {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// 31. LIKE Prefix Range Upper-Bound Successor (`cp + 1`, Unicode max `0x10FFFF`).
+pub fn like_prefix_successor(
+  cp : Int32,
+) -> Int32 where {
+  proof_require: 0 <= cp && cp < 1114111,
+  proof_ensure: next => next == cp + 1 && cp < next && next <= 1114111,
+} {
+  cp + 1
+}
+
+///|
+/// 32. LIKE Prefix Range `[lo, hi)` Membership Check.
+pub fn like_prefix_range_check(
+  lo : Int32,
+  hi : Int32,
+  x : Int32,
+) -> Bool where {
+  proof_require: 0 <= lo && lo < hi && hi <= 2147483647,
+  proof_ensure: res => like_prefix_range_ok(lo, hi, x, res),
+} {
+  lo <= x && x < hi
+}
+
+///|
+/// 33. NOT LIKE 3VL Result Encoding: 0=False, 1=True, 2=Unknown.
+pub fn like_not_prefix_3vl(
+  matched : Bool,
+  is_null : Bool,
+) -> Int32 where {
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 2 &&
+    (res == 2) == is_null &&
+    (res == 0) == (!is_null && matched) &&
+    (res == 1) == (!is_null && !matched)
+  },
+} {
+  if is_null {
+    2
+  } else if matched {
+    0
+  } else {
+    1
+  }
+}
+
+///|
 /// 34. `IS NOT NULL` Row Count = `nrows - null_count` (Complement of `IS NULL`).
 pub fn is_null_probe_complement(
   null_count : Int32,
@@ -787,4 +906,47 @@ pub fn is_null_probe_3vl(
   } else {
     0
   }
+}
+
+///|
+/// 37. Top-K Heap Accept/Replace Next Length (bounded, non-shrinking, full-heap stable).
+pub fn topk_heap_next_len(
+  heap_len : Int32,
+  cap : Int32,
+  accept : Bool,
+) -> Int32 where {
+  proof_require: 0 <= heap_len && heap_len <= cap,
+  proof_ensure: next => {
+    0 <= next &&
+    next <= cap &&
+    (accept → next >= heap_len) &&
+    (!accept → next == heap_len) &&
+    (heap_len == cap → next == cap) &&
+    (accept && heap_len < cap → next == heap_len + 1)
+  },
+} {
+  if !accept {
+    heap_len
+  } else if heap_len < cap {
+    heap_len + 1
+  } else {
+    heap_len
+  }
+}
+
+///|
+/// 38. Binary Heap Child Index `2 * parent + 1` (strictly increasing, bounded).
+pub fn topk_heap_child_index(
+  parent : Int32,
+  heap_len : Int32,
+) -> Int32 where {
+  proof_require: 0 <= parent && parent < heap_len && heap_len <= 1073741823,
+  proof_ensure: child => {
+    child == 2 * parent + 1 &&
+    child > parent &&
+    child >= 1 &&
+    child <= 2147483645
+  },
+} {
+  2 * parent + 1
 }

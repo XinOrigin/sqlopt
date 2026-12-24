@@ -187,3 +187,19 @@ predicate hash_chain_step_ok(
   ((nxt == -1) || (count - nxt < count - eid)) &&
   ((nxt == -1) || (count - nxt >= 1))
 }
+
+///|
+/// Linear IN-list member-find postcondition: `idx` is either the first matching
+/// index in `lits` or `-1` with no element equal to `x`.
+predicate in_list_find_post(lits : FixedArray[Int32], x : Int32, idx : Int32) {
+  (idx == -1 || (0 <= idx && idx < lits.length() && lits[idx] == x)) &&
+  (idx != -1 || (∀ k : Int32, 0 <= k && k < lits.length() → lits[k] != x))
+}
+
+///|
+/// LIKE prefix range `[lo, hi)` membership witness, including single-point
+/// degeneration `hi == lo + 1`.
+predicate like_prefix_range_ok(lo : Int32, hi : Int32, x : Int32, res : Bool) {
+  (if res { (lo <= x) && (x < hi) } else { (x < lo) || (x >= hi) }) &&
+  ((hi == lo + 1) → (if res { x == lo } else { x != lo }))
+}

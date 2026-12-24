@@ -593,9 +593,9 @@ fn eval_bound_preds_row(
       BPStrCmp(dict_ids~, valid~, has_nulls~, is_lt~, threshold_did~, ..) =>
         if (has_nulls && !@types.bitmap_is_valid(valid, r)) ||
           (if is_lt {
-            dict_ids[r] >= threshold_did
+            !@verified.like_prefix_range_check(0, threshold_did, dict_ids[r])
           } else {
-            dict_ids[r] < threshold_did
+            @verified.like_prefix_range_check(0, threshold_did, dict_ids[r])
           }) {
           return false
         }
@@ -784,14 +784,22 @@ fn fill_blk_sel(
         } else if !has_nulls {
           if is_lt {
             for r in b_lo..<b_hi {
-              if dict_ids[r] < threshold_did {
+              if @verified.like_prefix_range_check(
+                  0,
+                  threshold_did,
+                  dict_ids[r],
+                ) {
                 blk_sel[cnt] = r
                 cnt += 1
               }
             }
           } else {
             for r in b_lo..<b_hi {
-              if dict_ids[r] >= threshold_did {
+              if !@verified.like_prefix_range_check(
+                  0,
+                  threshold_did,
+                  dict_ids[r],
+                ) {
                 blk_sel[cnt] = r
                 cnt += 1
               }
@@ -799,14 +807,16 @@ fn fill_blk_sel(
           }
         } else if is_lt {
           for r in b_lo..<b_hi {
-            if @types.bitmap_is_valid(valid, r) && dict_ids[r] < threshold_did {
+            if @types.bitmap_is_valid(valid, r) &&
+              @verified.like_prefix_range_check(0, threshold_did, dict_ids[r]) {
               blk_sel[cnt] = r
               cnt += 1
             }
           }
         } else {
           for r in b_lo..<b_hi {
-            if @types.bitmap_is_valid(valid, r) && dict_ids[r] >= threshold_did {
+            if @types.bitmap_is_valid(valid, r) &&
+              !@verified.like_prefix_range_check(0, threshold_did, dict_ids[r]) {
               blk_sel[cnt] = r
               cnt += 1
             }

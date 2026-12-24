@@ -34,6 +34,8 @@ pub fn execute_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @t
 
 pub fn execute_set_op_chain(Array[Array[Array[@types.Value]]], Array[@sql.SetOpKind], @types.ExecStats) -> Array[Array[@types.Value]]
 
+pub fn in_list_eval_int_literals(Array[@plan.PExpr], Int32, Bool) -> Bool?
+
 pub fn match_like(String, String) -> Bool
 
 pub fn plan_uses_columnar(@plan.PhysicalPlan) -> Bool

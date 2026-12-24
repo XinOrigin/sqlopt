@@ -64,7 +64,9 @@ pub fn like_prefix_successor(prefix : String) -> String? {
   if j > 0 {
     sb.write_string(prefix.unsafe_substring(start=0, end=j))
   }
-  sb.write_char((units[j].to_int() + 1).unsafe_to_char())
+  sb.write_char(
+    @verified.like_prefix_successor(units[j].to_int()).unsafe_to_char(),
+  )
   Some(sb.to_string())
 }
 

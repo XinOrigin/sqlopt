@@ -34,44 +34,48 @@ pub fn topk_heap_select(
   let heap : Array[Int32] = Array::make(cap, 0)
   let mut heap_len = 0
   for i in 0..<n {
-    if heap_len < cap {
-      let mut pos = heap_len
-      heap[pos] = i
-      heap_len += 1
-      while pos > 0 {
-        let parent = (pos - 1) / 2
-        if better(heap[parent], heap[pos]) {
-          let tmp = heap[parent]
-          heap[parent] = heap[pos]
-          heap[pos] = tmp
-          pos = parent
-        } else {
-          break
+    let accept = heap_len < cap ||
+      @verified.topk_heap_accept(heap_len, cap, better(i, heap[0]))
+    if accept {
+      if heap_len < cap {
+        let mut pos = heap_len
+        heap[pos] = i
+        while pos > 0 {
+          let parent = (pos - 1) / 2
+          if better(heap[parent], heap[pos]) {
+            let tmp = heap[parent]
+            heap[parent] = heap[pos]
+            heap[pos] = tmp
+            pos = parent
+          } else {
+            break
+          }
         }
-      }
-    } else if @verified.topk_heap_accept(heap_len, cap, better(i, heap[0])) {
-      heap[0] = i
-      let mut pos = 0
-      while true {
-        let left = pos * 2 + 1
-        if left >= cap {
-          break
-        }
-        let right = left + 1
-        let mut worst = left
-        if right < cap && better(heap[left], heap[right]) {
-          worst = right
-        }
-        if better(heap[pos], heap[worst]) {
-          let tmp = heap[pos]
-          heap[pos] = heap[worst]
-          heap[worst] = tmp
-          pos = worst
-        } else {
-          break
+      } else {
+        heap[0] = i
+        let mut pos = 0
+        while true {
+          let left = @verified.topk_heap_child_index(pos, cap)
+          if left >= cap {
+            break
+          }
+          let right = left + 1
+          let mut worst = left
+          if right < cap && better(heap[left], heap[right]) {
+            worst = right
+          }
+          if better(heap[pos], heap[worst]) {
+            let tmp = heap[pos]
+            heap[pos] = heap[worst]
+            heap[worst] = tmp
+            pos = worst
+          } else {
+            break
+          }
         }
       }
     }
+    heap_len = @verified.topk_heap_next_len(heap_len, cap, accept)
   }
   let out : Array[Int32] = Array::make(heap_len, 0)
   let mut len = heap_len
@@ -82,7 +86,7 @@ pub fn topk_heap_select(
       heap[0] = heap[len]
       let mut pos = 0
       while true {
-        let left = pos * 2 + 1
+        let left = @verified.topk_heap_child_index(pos, len)
         if left >= len {
           break
         }
