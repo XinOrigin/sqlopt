@@ -5,14 +5,14 @@
 [![Targets: wasm-gc | wasm | js | native](https://img.shields.io/badge/MoonBit_1.0-wasm--gc_%7C_wasm_%7C_js_%7C_native-10b981)](moon.mod)
 [![Formal Verification: moon prove 92/92 Z3](https://img.shields.io/badge/moon_prove-92%2F92_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
 [![SQLite 3.45.1 Conformance: 180/180](https://img.shields.io/badge/SQLite_3.45.1_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
-[![Tests: 243](https://img.shields.io/badge/tests-243%2F243_PASS-22c55e)](sqlopt_test.mbt)
-[![WasmGC: 585,761 B raw / 206,110 B gzip](https://img.shields.io/badge/WasmGC-585%2C761_B_raw_%2F_206%2C110_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
+[![Tests: 248](https://img.shields.io/badge/tests-248%2F248_PASS-22c55e)](sqlopt_test.mbt)
+[![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-585%2C761_B_raw_%2F_206%2C110_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-22c55e.svg)](https://xinorigin.github.io/sqlopt/)
 
 [English](README.mbt.md) | 简体中文
 
-`sqlopt`（GitHub 发布版本 **`v1.5.0`**，mooncakes.io 注册表版本 **`0.15.0`**，两者内容一致）是一个**零外部依赖、纯 MoonBit** 的分析型 SQL 查询优化器与列式向量化执行引擎，面向浏览器内嵌 OLAP（`wasm-gc` 仅 **`585,761 B`** / gzip 后 **`206,110 B`**，通过 WasmGC `js-string` 内置直接加载，零 JS 胶水）、边缘分析与数据库编译器研究。
+`sqlopt`（GitHub 发布版本 **`v1.5.0`**，mooncakes.io 注册表版本 **`0.15.0`**，两者内容一致）是一个**零外部依赖、纯 MoonBit** 的分析型 SQL 查询优化器与列式向量化执行引擎，面向浏览器内嵌 OLAP（`wasm-gc` 仅 **`596,650 B`** / gzip 后 **`209,928 B`**，通过 WasmGC `js-string` 内置直接加载，零 JS 胶水）、边缘分析与数据库编译器研究。
 
 它完整实现了 **9 阶优化体系（`O0_Baseline` → `O8_CompiledPipeline`）**，组合了 **6 态 `NullAbs` 代数重写**、**关联子查询解嵌套**、**无排序列式 `ANALYZE`（Top-K MCV + 16 桶等深直方图）**、**Moerkotte-Neumann `DPhyp` 超图稠密连接枚举**、**Columbia/Cascades 自顶向下属性驱动 `Memo` 搜索**、**64-bit SWAR 有效位图列式执行**、**64 行 ZoneMap + $O(1)$ `ClusteredCSR` / `ColIndex`（`DenseIdentityPK`、`UniqueDirect`、`MultiCSR`）/ 惰性 `UnclusteredCSR` + 有序 `StrCol` 字典**、**无数据快照 `HolisticProgram` 全阶段融合推送**、**Round 10 SQL 表面**（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、`CREATE VIEW`、`INSERT ... SELECT`、窗口函数、`WITH` 列别名、`UNION DISTINCT`、`WITH RECURSIVE`）、**Round 10 优化器规则**（IN-list 哈希集合、`LIKE 'prefix%'` 范围重写、`IS NULL` 有效位图探测、有界 Top-K 堆）、**`moon prove`（`Why3` + `Z3`）形式化验证不变量（`44` 个生产直连定理，`92/92` 项验证目标，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 下 116/125 通过，9 项非线性算术目标超时）**，以及 **独立的 `SQLite 3.45.1` 差分一致性验证（`180/180` 通过）**。
 
@@ -22,9 +22,9 @@
 
 - **SQL 表面**：`RIGHT [OUTER] JOIN`、`FULL [OUTER] JOIN`、`NATURAL [INNER | LEFT | RIGHT | FULL] JOIN` 与 `USING` 收口；`CREATE VIEW name [(col, ...)] AS SELECT ...`（嵌套视图、实时重求值、列名表校验）；`INSERT INTO table [(col, ...)] SELECT ...`（列名表、NULL 默认值、自插入快照、聚合源、0 行无操作、约束失败原子性）；窗口函数 `ROW_NUMBER()`、`RANK()`、`SUM`/`AVG`/`COUNT`/`COUNT(*) OVER (PARTITION BY ... ORDER BY ...)`（默认 `RANGE` peers 帧）；`WITH name(c1, ...) AS (...)` 列别名；`UNION DISTINCT`；`WITH RECURSIVE`（线性 `UNION`/`UNION ALL`、去重终止、多列状态、1,000 次迭代 / 100,000 行上限）。
 - **优化器与执行规则**：IN-list 哈希集合（整数列表 ≥ 8 项使用开放寻址哈希；字符串列表使用有序 `StrCol` 字典位图；保持 ANSI 3VL/NULL/NaN 语义）；`LIKE 'prefix%'` 范围重写（`TStr` 纯字面前缀改写为 `col >= 'prefix' AND col < succ(prefix)`）；`IS NULL` / `IS NOT NULL` 有效位图探测 + 64 行 ZoneMap/摘要裁剪；`ORDER BY ... LIMIT` 有界 Top-K 堆（容量 `min(ng, offset + limit)` 防溢出，稳定并列排序）。
-- **验证**：新增 17 个 `moon prove` 定理（共 44 个，**92/92** 项验证目标，0 超时；`prelude_proof_machine_int` 下 116/125 通过，9 项非线性目标超时）；新增 72 条 SQLite 差分一致性用例（`A97–A168`，共 **180/180**：12 条 TPC-H + 168 条对抗式，O0/O7/O8）；新增 10 条 genbench 查询（`G21–G30`，共 **30** 条，SF=50 下 O7 work `694,353` / logical `810,471`，14/30 命中 HolisticProgram，O8 逐查询一致门禁）；**243** 项测试 × 4 后端 = **972** 次执行。
+- **验证**：新增 17 个 `moon prove` 定理（共 44 个，**92/92** 项验证目标，0 超时；`prelude_proof_machine_int` 下 116/125 通过，9 项非线性目标超时）；新增 72 条 SQLite 差分一致性用例（`A97–A168`，共 **180/180**：12 条 TPC-H + 168 条对抗式，O0/O7/O8）；新增 10 条 genbench 查询（`G21–G30`，共 **30** 条，SF=50 下 O7 work `694,353` / logical `810,471`，14/30 命中 HolisticProgram，O8 逐查询一致门禁）；**248** 项测试 × 4 后端 = **992** 次执行。
 - **修复**：负 `OFFSET`/`LIMIT` 归零；`SELECT *` 连接保留重复列名；CLI JSON 转义对齐 RFC 8259；`UNION ALL` 线性预分配/合并；集合运算 `EXPLAIN ANALYZE` 单次执行；复合 `ORDER BY` + `SELECT *` + `GROUP BY` 绑定/排序修复。
-- **WasmGC 工作台**：**585,761 B** raw（`572.0 KiB`）/ **206,110 B** gzip（`201.3 KiB`），5 个导出，12 条 TPC-H 预设 + 10 条 Round 10 特性预设，9 档（`O0` → `O8`），Node 22 冒烟通过。
+- **WasmGC 工作台**：**596,650 B** raw（`582.7 KiB`）/ **209,928 B** gzip（`205.0 KiB`），5 个导出，12 条 TPC-H 预设 + 10 条 Round 10 特性预设，9 档（`O0` → `O8`），Node 22 冒烟通过。
 
 ---
 
@@ -135,7 +135,7 @@ assert_eq(un.rows.length(), 2)
 
 ## 实测 9 阶优化进展（`O0_Baseline` → `O8_CompiledPipeline`）
 
-在 12 条倾斜 TPC-H 分析查询套件上实测（`scale=1`：`1,040` 行，`moon bench` 10 批 `mean ± σ`；`scale=2`：`2,050` 行，用于 `Work` 与 `Logical Work`；相对 `O0_Baseline` 的逐位等价性已在 `243/243` 项测试 × `4` 个后端 = `972/972` 次执行、`180/180` 条外部 `SQLite 3.45.1` 预言机查询以及 `G01–G30` genbench 门禁上验证）：
+在 12 条倾斜 TPC-H 分析查询套件上实测（`scale=1`：`1,040` 行，`moon bench` 10 批 `mean ± σ`；`scale=2`：`2,050` 行，用于 `Work` 与 `Logical Work`；相对 `O0_Baseline` 的逐位等价性已在 `248/248` 项测试 × `4` 个后端 = `992/992` 次执行、`180/180` 条外部 `SQLite 3.45.1` 预言机查询以及 `G01–G30` genbench 门禁上验证）：
 
 | 轮次 | 优化级别 | 新增核心优化 | `native`（`moon bench`） | 轮次降幅（`native`） | `wasm-gc`（`moon bench`） | 轮次降幅（`wasm-gc`） |
 | :---: | :--- | :--- | ---: | :---: | ---: | :---: |
@@ -167,7 +167,7 @@ assert_eq(un.rows.length(), 2)
 | [`exec/`](exec/) | 参考行执行器（`executor.mbt`）、64-bit SWAR 列式引擎（`columnar.mbt`）、延迟物化 `ClusteredCSR` + `FAffineMul` 引擎（`latemat.mbt`），以及带 `LProbePK`、`LProbeUnclusteredCSR`、`BPStrCmp` 与无装箱 `HAVING`/Top-K 的融合推送管线（`holistic.mbt`）；另含 Round 10 IN-list 哈希集合（`round10_inlist.mbt`）、`IS NULL` 位图探测（`round10_isnull.mbt`）、有界 Top-K 堆（`round10_topk.mbt`）、窗口辅助（`round10_window.mbt`）、集合运算线性合并（`round10_setop.mbt`）与 O8 扁平编译管线（`holistic_o8.mbt`）。 |
 | [`verified/`](verified/) | 44 个生产直连定理，覆盖优化器、6 态 `NullAbs`、6 算子 `IntZoneMap`、循环不变式二分查找、`DenseIdentityPK`、`ClusteredCSR`、有序字典、Top-K、IN-list、`LIKE` 前缀、`IS NULL`、集合运算与窗口辅助（`invariants.mbt` + `specs.mbtp`，经 `moon prove --deny-warn verified` 证毕 **`92/92`** 项验证目标，`prelude_proof_machine_int` 下 116/125 通过，9 项非线性算术目标超时）。 |
 | [`bench_suite/`](bench_suite/) | 确定性倾斜 7 表 TPC-H 负载（`Q01`–`Q12`，`30 + 1,010 * s` 行）、30 条泛化抗过拟合查询（`G01`–`G30`）与 315 行对抗式 SQL 生成器（`diff_fuzzer.mbt`），用于 QuickCheck 差分模糊测试。 |
-| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` 外部库桥接（**`585,761 B`** `.wasm` / **`206,110 B`** gz，零 JS 胶水，5 个导出）+ 自包含浏览器 SQL 计划浏览器（`web/index.html`，12 条 TPC-H + 10 条 Round 10 特性预设，9 档 `O0` → `O8`）。 |
+| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` 外部库桥接（**`596,650 B`** `.wasm` / **`209,928 B`** gz，零 JS 胶水，5 个导出）+ 自包含浏览器 SQL 计划浏览器（`web/index.html`，12 条 TPC-H + 10 条 Round 10 特性预设，9 档 `O0` → `O8`）。 |
 
 ---
 
@@ -178,7 +178,7 @@ assert_eq(un.rows.length(), 2)
 moon fmt --check
 moon check --deny-warn --target all
 
-# 2. 运行全部 243 项单元测试、卡特兰数最优性证明、README doctest 与 315 行 QuickCheck 模糊查询
+# 2. 运行全部 248 项单元测试、卡特兰数最优性证明、README doctest 与 315 行 QuickCheck 模糊查询
 moon test --deny-warn --target all
 
 # 3. 形式化验证全部 44 个生产直连定理（92/92 项 Z3 验证目标，需要 Why3 + Z3）
@@ -209,7 +209,7 @@ python3 -m http.server 8080 -d web
 - **在线 Demo**：**https://xinorigin.github.io/sqlopt/**（由 GitHub Pages 部署 `web/`）
 - **本地启动**：`python3 -m http.server 8080 -d web`，然后打开 `http://localhost:8080/`
 
-工作台直接加载 `web/sqlopt_engine.wasm`（`585,761 B` / `206,110 B` gzip，`572.0 KiB` / `201.3 KiB`），无需任何 JS 胶水或 CDN。页面提供 12 条 TPC-H 预设查询（`SF=1/2/3/5`）+ 10 条 Round 10 特性预设（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、窗口函数、IN-list、`LIKE` 前缀、`IS NULL`、Top-K、CTE 列别名、`UNION DISTINCT`）、可编辑 SQL 编辑器（`Ctrl/⌘+Enter` 运行）、`O0` → `O8` 9 档计划卡片、`Physical Plan` / `Logical Plan` / `O0 vs O8 Diff` 视图、`Batch Ops` 与 `Logical Work` 遥测、`ANALYZE` 目录统计（NDV、聚簇键、Top-K MCV、16 桶直方图），以及可执行 `CREATE TABLE` / `CREATE VIEW` / `INSERT` / `INSERT ... SELECT` / `ANALYZE` 的自定义 DDL 草稿区。详细操作步骤见 [`docs/quickstart-zh.md`](docs/quickstart-zh.md#8-浏览器工作台使用说明)。
+工作台直接加载 `web/sqlopt_engine.wasm`（`596,650 B` / `209,928 B` gzip，`582.7 KiB` / `205.0 KiB`），无需任何 JS 胶水或 CDN。页面提供 12 条 TPC-H 预设查询（`SF=1/2/3/5`）+ 10 条 Round 10 特性预设（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、窗口函数、IN-list、`LIKE` 前缀、`IS NULL`、Top-K、CTE 列别名、`UNION DISTINCT`）、可编辑 SQL 编辑器（`Ctrl/⌘+Enter` 运行）、`O0` → `O8` 9 档计划卡片、`Physical Plan` / `Logical Plan` / `O0 vs O8 Diff` 视图、`Batch Ops` 与 `Logical Work` 遥测、`ANALYZE` 目录统计（NDV、聚簇键、Top-K MCV、16 桶直方图），以及可执行 `CREATE TABLE` / `CREATE VIEW` / `INSERT` / `INSERT ... SELECT` / `ANALYZE` 的自定义 DDL 草稿区。详细操作步骤见 [`docs/quickstart-zh.md`](docs/quickstart-zh.md#8-浏览器工作台使用说明)。
 
 ---
 

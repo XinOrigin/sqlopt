@@ -30,7 +30,7 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 ### Changed
 
 - `O8_CompiledPipeline` remains the 9th tier; O8 falls back to O7 for unsupported steps (e.g., `BPInSet`, window/outer-join shapes) while preserving deterministic `work`/`logical_work` parity.
-- WasmGC bundle: **585,761 B** raw (`572.0 KiB`) / **206,110 B** gzip (`201.3 KiB`), 5 exports, 12 presets, 9 tiers, and 19 feature queries verified in Node 22 smoke (including view/INSERT SELECT; `WITH RECURSIVE` is covered by the 4-target test suite).
+- WasmGC bundle: **596,650 B** raw (`582.7 KiB`) / **209,928 B** gzip (`205.0 KiB`), 5 exports, 12 presets, 9 tiers, and 19 feature queries verified in Node 22 smoke (including view/INSERT SELECT; `WITH RECURSIVE` is covered by the 4-target test suite).
 - `moon.mod` version `0.15.0` and Round 10 description; docs updated across README EN/ZH, DESIGN, SKILL, quickstart, ROADMAP, PROPOSAL, and `web/index.html` (version + 10 Round 10 feature presets).
 
 ### Fixed
@@ -45,7 +45,7 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 
 ### Verification
 
-- `moon fmt --check`; `moon check --deny-warn --target all`; `moon test --deny-warn --target all` → **243/243** tests × 4 backends = **972/972** executions.
+- `moon fmt --check`; `moon check --deny-warn --target all`; `moon test --deny-warn --target all` → **248/248** tests × 4 backends = **992/992** executions.
 - `moon prove --deny-warn verified` → **92/92** goals across **44** live-wired theorems, 0 timeouts; `prelude_proof_machine_int` → 116/125 proved, 9 nonlinear goals timeout.
 - `python3 scripts/sqlite_conformance.py --levels O0,O7,O8` → **180/180** (12 TPC-H + 168 adversarial, SQLite 3.45.1, max float drift `3.63e-16`).
 - `python3 scripts/genbench_gate.py` → **PASS** (`G01–G30`, `O7 === O0`, `O8 === O7` work/logical/rows, per-query O8 parity).
@@ -63,7 +63,7 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 ### Packaging
 
 - `moon package --list` → 132 files; no `_build/`, `.github/`, `.githooks/`, or `AGENTS.md`; README-linked docs/scripts/web files retained.
-- `moon publish --dry-run` passed for `0.15.0`; `web/sqlopt_engine.wasm` rebuilt (585,761 B raw / 206,110 B gzip).
+- `moon publish --dry-run` passed for `0.15.0`; `web/sqlopt_engine.wasm` rebuilt (596,650 B raw / 209,928 B gzip).
 
 ## [0.14.0] — 2026-12-24
 

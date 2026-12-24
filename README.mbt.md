@@ -5,12 +5,12 @@
 [![Targets: wasm-gc | wasm | js | native](https://img.shields.io/badge/MoonBit_1.0-wasm--gc_%7C_wasm_%7C_js_%7C_native-10b981)](moon.mod)
 [![Formal Verification: moon prove 92/92 Z3](https://img.shields.io/badge/moon_prove-92%2F92_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
 [![SQLite 3.45.1 Conformance: 180/180](https://img.shields.io/badge/SQLite_3.45.1_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
-[![Tests: 243](https://img.shields.io/badge/tests-243%2F243_PASS-22c55e)](sqlopt_test.mbt)
-[![WasmGC: 585,761 B raw / 206,110 B gzip](https://img.shields.io/badge/WasmGC-585%2C761_B_raw_%2F_206%2C110_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
+[![Tests: 248](https://img.shields.io/badge/tests-248%2F248_PASS-22c55e)](sqlopt_test.mbt)
+[![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-585%2C761_B_raw_%2F_206%2C110_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-22c55e.svg)](https://xinorigin.github.io/sqlopt/)
 
-`sqlopt` (`v1.5.0`, mooncakes.io `0.15.0`) is a **zero-dependency, pure-MoonBit** analytical SQL query optimizer and columnar vectorized execution engine built for embedded browser OLAP (**`585,761 B`** `wasm-gc` / **`206,110 B`** gzipped, loaded directly via WasmGC `js-string` builtins with zero JS glue), edge analytics, and database compiler research.
+`sqlopt` (`v1.5.0`, mooncakes.io `0.15.0`) is a **zero-dependency, pure-MoonBit** analytical SQL query optimizer and columnar vectorized execution engine built for embedded browser OLAP (**`596,650 B`** `wasm-gc` / **`209,928 B`** gzipped, loaded directly via WasmGC `js-string` builtins with zero JS glue), edge analytics, and database compiler research.
 
 It implements a complete **9-tier optimization hierarchy (`O0_Baseline` → `O8_CompiledPipeline`)** combining **6-state `NullAbs` algebraic rewrites**, **correlated subquery unnesting**, **zero-sorting columnar `ANALYZE` (Top-K MCV + 16-bucket equi-depth histograms)**, **Moerkotte-Neumann `DPhyp` hypergraph bushy join enumeration**, **Columbia/Cascades top-down property-driven `Memo` search**, **64-bit SWAR validity-bitmap columnar execution**, **64-row ZoneMaps + $O(1)$ `ClusteredCSR` / `ColIndex` (`DenseIdentityPK`, `UniqueDirect`, `MultiCSR`) / lazy `UnclusteredCSR` + sorted `StrCol` dictionaries**, **data-free `HolisticProgram` Whole-Stage Push Fusion**, **Round 10 SQL surface** (`RIGHT`/`FULL OUTER`/`NATURAL` JOIN, `CREATE VIEW`, `INSERT ... SELECT`, window functions, `WITH` column aliases, `UNION DISTINCT`, `WITH RECURSIVE`), **Round 10 optimizer rules** (IN-list hash set, `LIKE 'prefix%'` range rewrite, `IS NULL` valid-bitmap probe, bounded Top-K heap), **`moon prove` (`Why3` + `Z3`) formally verified invariants (`92/92` goals across `44` live-wired theorems, 0 timeouts; `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout)**, and **independent `SQLite 3.45.1` differential conformance (`180/180` passed)**.
 
@@ -20,9 +20,9 @@ It implements a complete **9-tier optimization hierarchy (`O0_Baseline` → `O8_
 
 - **SQL surface**: `RIGHT [OUTER] JOIN`, `FULL [OUTER] JOIN`, `NATURAL [INNER | LEFT | RIGHT | FULL] JOIN` with `USING` convergence; `CREATE VIEW name [(col, ...)] AS SELECT ...` (nested, live re-evaluation, column-list validation); `INSERT INTO table [(col, ...)] SELECT ...` (column lists, NULL defaults, self-insert snapshot, aggregates, 0-row no-op, atomicity); window functions `ROW_NUMBER()`, `RANK()`, `SUM`/`AVG`/`COUNT`/`COUNT(*) OVER (PARTITION BY ... ORDER BY ...)` with default `RANGE` peer frames; `WITH name(c1, ...) AS (...)` column aliases; `UNION DISTINCT`; and `WITH RECURSIVE` (linear `UNION`/`UNION ALL`, dedup termination, multi-column state, 1,000-iteration / 100,000-row limits).
 - **Optimizer & execution rules**: IN-list hash set (integer lists ≥ 8 use open-addressing hashing; string lists use sorted `StrCol` dictionary bitsets; 3VL/NULL/NaN preserved); `LIKE 'prefix%'` range rewrite (`col >= 'prefix' AND col < succ(prefix)` for pure literal prefixes on `TStr`); `IS NULL` / `IS NOT NULL` valid-bitmap probe with 64-row ZoneMap/synopsis pruning; bounded Top-K heap for `ORDER BY ... LIMIT` with overflow-safe capacity `min(ng, offset + limit)` and stable tie-breakers.
-- **Verification**: 17 new `moon prove` theorems (44 total, **92/92** goals, 0 timeouts; `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout); 72 new SQLite conformance cases (`A97–A168`, **180/180** total: 12 TPC-H + 168 adversarial, O0/O7/O8); 10 new genbench queries (`G21–G30`, **30** total, SF=50 O7 work `694,353` / logical `810,471`, 14/30 HolisticProgram coverage, O8 per-query parity gate); **243** tests × 4 backends = **972** executions.
+- **Verification**: 17 new `moon prove` theorems (44 total, **92/92** goals, 0 timeouts; `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout); 72 new SQLite conformance cases (`A97–A168`, **180/180** total: 12 TPC-H + 168 adversarial, O0/O7/O8); 10 new genbench queries (`G21–G30`, **30** total, SF=50 O7 work `694,353` / logical `810,471`, 14/30 HolisticProgram coverage, O8 per-query parity gate); **248** tests × 4 backends = **992** executions.
 - **Fixes**: negative `OFFSET`/`LIMIT` clamped to 0; duplicate column names preserved in `SELECT *` joins; CLI JSON escaping aligned with RFC 8259; `UNION ALL` linear preallocation/merge; `EXPLAIN ANALYZE` single execution for set operations; composite `ORDER BY` + `SELECT *` + `GROUP BY` binding/ordering.
-- **WasmGC workbench**: **585,761 B** raw (`572.0 KiB`) / **206,110 B** gzip (`201.3 KiB`), 5 exports, 12 TPC-H presets + 10 Round 10 feature presets, 9 tiers (`O0` → `O8`), Node 22 smoke verified.
+- **WasmGC workbench**: **596,650 B** raw (`582.7 KiB`) / **209,928 B** gzip (`205.0 KiB`), 5 exports, 12 TPC-H presets + 10 Round 10 feature presets, 9 tiers (`O0` → `O8`), Node 22 smoke verified.
 
 ## Install
 
@@ -114,7 +114,7 @@ assert_eq(un.rows.length(), 2)
 
 ## Verified 9-Tier Optimization Progression (`O0_Baseline` → `O8_CompiledPipeline`)
 
-Measured on the 12-query skewed TPC-H analytical suite (`scale=1`: `1,040` rows for `moon bench` 10-batch `mean ± σ`; `scale=2`: `2,050` rows for `Work` & `Logical Work`; bit-exact equivalence verified against `O0_Baseline` across `243/243` tests × `4` backends = `972/972` executions plus `180/180` external `SQLite 3.45.1` oracle queries and the `G01–G30` genbench gate):
+Measured on the 12-query skewed TPC-H analytical suite (`scale=1`: `1,040` rows for `moon bench` 10-batch `mean ± σ`; `scale=2`: `2,050` rows for `Work` & `Logical Work`; bit-exact equivalence verified against `O0_Baseline` across `248/248` tests × `4` backends = `992/992` executions plus `180/180` external `SQLite 3.45.1` oracle queries and the `G01–G30` genbench gate):
 
 | Round | Level | Core Optimization Added | `native` (`moon bench`) | Round Δ (`native`) | `wasm-gc` (`moon bench`) | Round Δ (`wasm-gc`) |
 | :---: | :--- | :--- | ---: | :---: | ---: | :---: |
@@ -164,7 +164,7 @@ flowchart LR
 | [`exec/`](exec/) | Reference row executor (`executor.mbt`), 64-bit SWAR columnar engine (`columnar.mbt`), late-materialization `ClusteredCSR` + `FAffineMul` engine (`latemat.mbt`), fused push pipeline with `LProbePK`, `LProbeUnclusteredCSR`, `BPStrCmp`, and unboxed `HAVING`/Top-K (`holistic.mbt`), plus Round 10 IN-list hash set (`round10_inlist.mbt`), `IS NULL` bitmap probe (`round10_isnull.mbt`), bounded Top-K heap (`round10_topk.mbt`), window helpers (`round10_window.mbt`), set-op linear merge (`round10_setop.mbt`), and the O8 flat compiled pipeline (`holistic_o8.mbt`). |
 | [`verified/`](verified/) | 44 live-wired optimizer, 6-state `NullAbs`, 6-op `IntZoneMap`, loop-invariant binary search, `DenseIdentityPK`, `ClusteredCSR`, sorted-dict, Top-K, IN-list, `LIKE` prefix, `IS NULL`, set-op, and window theorems across `invariants.mbt` + `specs.mbtp` (**`92/92` goals proved** via `moon prove --deny-warn verified`, `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout). |
 | [`bench_suite/`](bench_suite/) | Deterministic skewed 7-table TPC-H workload (`Q01`–`Q12`, `30 + 1,010 * s` rows), 30-query generalized anti-overfit suite (`G01`–`G30`), and 315-row adversarial SQL generator (`diff_fuzzer.mbt`) for QuickCheck differential fuzzing. |
-| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` foreign-library bridge (**`585,761 B`** `.wasm` / **`206,110 B`** gz, zero JS glue, 5 exports) + self-contained browser SQL plan explorer (`web/index.html`, 12 TPC-H + 10 Round 10 feature presets, 9 tiers `O0` → `O8`). |
+| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` foreign-library bridge (**`596,650 B`** `.wasm` / **`209,928 B`** gz, zero JS glue, 5 exports) + self-contained browser SQL plan explorer (`web/index.html`, 12 TPC-H + 10 Round 10 feature presets, 9 tiers `O0` → `O8`). |
 
 ---
 
@@ -175,7 +175,7 @@ flowchart LR
 moon fmt --check
 moon check --deny-warn --target all
 
-# 2. Run all 243 unit tests, Catalan optimality proofs, README doctests & 315-row QuickCheck fuzz queries
+# 2. Run all 248 unit tests, Catalan optimality proofs, README doctests & 315-row QuickCheck fuzz queries
 moon test --deny-warn --target all
 
 # 3. Formally verify all 44 live-wired invariants (92/92 Z3 goals) via Why3 + Z3

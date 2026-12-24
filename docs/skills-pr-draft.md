@@ -255,4 +255,4 @@ gh pr create --repo moonbitlang/skills \
 
 - 已核对 `moonbitlang/skills` 的 `README.md`、`skills/` 目录、`.claude-plugin/marketplace.json`、`skills.sources.json` 与 `.github/workflows/sync-upstream-skills.yml`。
 - 已确认当前 GitHub 账号对 `moonbitlang/skills` 的权限为只读（`admin=false, maintain=false, push=false`），因此未创建 fork、未推送、未开 PR。
-- 本草案中的项目命令与计数与当前分支实测一致：`moon test --deny-warn --target all` 243×4、`moon prove --deny-warn verified` 92 goals、`sqlite_conformance.py --levels O0,O7,O8` 180/180、`genbench_gate.py` G01–G30。
+- 本草案中的项目命令与计数与当前分支实测一致：`moon test --deny-warn --target all` 248×4、`moon prove --deny-warn verified` 92 goals、`sqlite_conformance.py --levels O0,O7,O8` 180/180、`genbench_gate.py` G01–G30。

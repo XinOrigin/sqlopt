@@ -5,7 +5,7 @@ description: Use the pure-MoonBit `XinOrigin/sqlopt` Cost-Based SQL Query Optimi
 
 # `XinOrigin/sqlopt` — MoonBit Agent Skill Guide (`v1.5.0`)
 
-`XinOrigin/sqlopt` is a zero-dependency, pure-MoonBit analytical SQL query optimizer and vectorized execution engine supporting all 4 MoonBit backends (`wasm-gc`, `wasm`, `js`, `native`), `moon prove` formal verification (**`92/92` Z3 goals across `44` live-wired theorems**, `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout), independent `SQLite 3.45.1` differential conformance (**`180/180` PASS**, O0/O7/O8), the 30-query generalized anti-overfit suite (**`G01–G30`**), and **243** tests × 4 backends = **972** executions. The WasmGC bundle is **585,761 B** raw / **206,110 B** gzip.
+`XinOrigin/sqlopt` is a zero-dependency, pure-MoonBit analytical SQL query optimizer and vectorized execution engine supporting all 4 MoonBit backends (`wasm-gc`, `wasm`, `js`, `native`), `moon prove` formal verification (**`92/92` Z3 goals across `44` live-wired theorems**, `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout), independent `SQLite 3.45.1` differential conformance (**`180/180` PASS**, O0/O7/O8), the 30-query generalized anti-overfit suite (**`G01–G30`**), and **248** tests × 4 backends = **992** executions. The WasmGC bundle is **596,650 B** raw / **209,928 B** gzip.
 
 ## Installation
 

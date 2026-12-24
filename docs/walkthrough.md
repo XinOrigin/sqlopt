@@ -4,7 +4,7 @@
 >
 > 本文面向想深入理解或参与 `sqlopt` 的 MoonBit 开发者、数据库学习者和优化器爱好者。所有数字均以当前分支的实测命令输出为准：
 >
-> - `moon test --deny-warn --target all`：**243/243 × 4 后端 = 972** 次测试执行全部通过
+> - `moon test --deny-warn --target all`：**248/248 × 4 后端 = 992** 次测试执行全部通过
 > - `moon prove --deny-warn verified`：**92 goals proved**（44 个生产直连定理函数，0 超时）
 > - `MOON_PROVE_PRELUDE_OVERRIDE=.../prelude_proof_machine_int moon prove --deny-warn verified`：**116 proved / 9 timeout**（共 125 goals）
 > - `python3 scripts/sqlite_conformance.py --levels O0,O7,O8`：**180/180**（12 条 TPC-H + 168 条对抗式用例 `A01`–`A168`）
@@ -544,8 +544,8 @@ python3 scripts/genbench_gate.py
 
 ### 7.4 四后端与 WasmGC 冒烟
 
-- `moon test --deny-warn --target all`：**243/243 × 4 = 972** 次执行全部通过（`wasm`、`wasm-gc`、`js`、`native`）。
-- `docs/audits/round_10_backend_audit.md` 记录 4 后端 CLI 差分（29 条查询 JSON 输出逐字节一致）、WasmGC 重建（`web/sqlopt_engine.wasm`，`572.0 KiB` / gzip `201.3 KiB`）与 Node 22 冒烟（5 个导出、12 个 presets、9 档、19 条 featureQueries、视图/`INSERT ... SELECT`）。
+- `moon test --deny-warn --target all`：**248/248 × 4 = 992** 次执行全部通过（`wasm`、`wasm-gc`、`js`、`native`）。
+- `docs/audits/round_10_backend_audit.md` 记录 4 后端 CLI 差分（29 条查询 JSON 输出逐字节一致）、WasmGC 重建（`web/sqlopt_engine.wasm`，`582.7 KiB` / gzip `205.0 KiB`）与 Node 22 冒烟（5 个导出、12 个 presets、9 档、19 条 featureQueries、视图/`INSERT ... SELECT`）。
 - 已知 CLI 小问题：JS 后端 `@env.args()` 包含 `node` 与脚本路径，直接 `moon run cmd/main --target js -- ...` 时子命令不匹配；已整理为 [Issue #41](https://github.com/XinOrigin/sqlopt/issues/41)。
 
 ---
@@ -559,7 +559,7 @@ python3 scripts/genbench_gate.py
 moon fmt --check
 moon check --deny-warn --target all
 
-# 2. 全量测试（243 × 4 后端）
+# 2. 全量测试（248 × 4 后端）
 moon test --deny-warn --target all
 
 # 3. 形式化验证（默认 92 goals；machine_int 116 proved / 9 timeout）

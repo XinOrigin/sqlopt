@@ -9,7 +9,7 @@ This roadmap tracks the work planned for the 2026–2027 MoonBit Open-Source Hac
 - Round 10 optimizer rules: IN-list hash set, `LIKE 'prefix%'` range rewrite, `IS NULL` valid-bitmap probe, and bounded Top-K heap for `ORDER BY ... LIMIT`.
 - `moon prove` (Why3 + Z3): 44 live-wired theorems, 92/92 goals, 0 timeouts (`prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout).
 - SQLite 3.45.1 differential conformance: 180/180 (12 TPC-H + 168 adversarial, O0/O7/O8); genbench G01–G30 (30 queries, SF=50 O7 work 694,353 / logical 810,471, 14/30 holistic, O8 parity gate).
-- 243 tests × 4 backends = 972 executions; 4-target CI; zero-glue WasmGC browser workbench (585,761 B raw / 206,110 B gzip, 9 tiers, 12 TPC-H + 10 Round 10 feature presets).
+- 248 tests × 4 backends = 992 executions; 4-target CI; zero-glue WasmGC browser workbench (596,650 B raw / 209,928 B gzip, 9 tiers, 12 TPC-H + 10 Round 10 feature presets).
 
 ## `v1.4.0` — SQL Surface & Developer Experience (December 2026 season)
 

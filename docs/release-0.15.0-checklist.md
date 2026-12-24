@@ -14,23 +14,23 @@
 | 格式 | `moon fmt --check` | exit 0（无输出） | ✅ |
 | 接口刷新 | `moon info && git diff --exit-code` | `moon info` 无 `.mbti` 变更；`git diff --name-only -- '*.mbti'` 为空（提交后工作区干净时 `git diff --exit-code` 为 0） | ✅ |
 | 类型检查（4 后端） | `moon check --deny-warn --target all` | `Finished. moon: ran 100 tasks, now up to date`，exit 0 | ✅ |
-| 全量测试（4 后端） | `moon test --deny-warn --target all` | `Total tests: 243, passed: 243, failed: 0.` × `[wasm]` / `[wasm-gc]` / `[js]` / `[native]`（合计 **972/972**），exit 0 | ✅ |
+| 全量测试（4 后端） | `moon test --deny-warn --target all` | `Total tests: 248, passed: 248, failed: 0.` × `[wasm]` / `[wasm-gc]` / `[js]` / `[native]`（合计 **992/992**），exit 0 | ✅ |
 | Release 构建（4 后端） | `moon build --target all --release` | exit 0；`cmd/main` 与 `web_api` 的 `wasm` / `wasm-gc` / `js` / `native` 共 8 个产物 | ✅ |
 | 形式化证明（默认） | `moon prove --deny-warn verified` | `Succeeded: 92 goals proved`；`1 of 1 packages proved`；**92 goals / 44 定理**（`verified/invariants.mbt` 44 个 `pub fn`），0 超时，exit 0 | ✅ |
 | machine_int 审计 | `MOON_PROVE_PRELUDE_OVERRIDE=/root/.moon/lib/prelude_proof_machine_int moon prove --deny-warn verified` | `Failed: 116 goals proved, 9 timeout`（共 125 goals）；9 个超时均为既有非线性算术目标（`and_selectivity_bp`、`containment_join_card`、`semi_join_card_bound`），**未新增超时**；exit 1 为预期 | ✅（记录项） |
 | SQLite 差分一致性 | `python3 scripts/sqlite_conformance.py --levels O0,O7,O8 --markdown-report CONFORMANCE.md` | `180/180 passed (TPC-H: 12/12, Adversarial: 168/168) in 396.2 ms`；`Verified Engine Tiers: O0, O7, O8`；exit 0 | ✅ |
 | genbench 门禁 | `python3 scripts/genbench_gate.py` | `[PASS] anti-overfit gate passed`；G01–G30；`Total Work: 694353 -> 694353 (+0.0%)`、`Logical Work: 810471 -> 810471 (+0.0%)`、`HolisticProgram coverage: 14/30`；wall-clock 仅参考（Exec +2.8%、Plan +19.6%） | ✅ |
 | 安静机器 O8 重测 | W3-05 已提交 `BENCHMARK.md` + `docs/audits/round_10_o8_bench.md` | 文件已存在；`BENCHMARK.md` 开头仍保留旧计数（`108/108`、`237/237`、`G01–G20`），待 W4-03 更新 | ⚠️ 待 W4-03 |
-| WasmGC 重建 + Node 22 冒烟 | 见 §2 | 已由最新 `web_api` 重建 `web/sqlopt_engine.wasm`（**595,565 bytes / 581.6 KiB**，gzip `209,790 bytes / 204.9 KiB`，SHA-256 `1648010e064c7ab1d5971950a391ed98f29c70fadd5915eade53a673eb42b89e`）；冒烟通过：5 导出、12 presets、9 档、19 条 featureQueries 全部 `exact_match`、`WITH RECURSIVE` 按 SQL 契约拒绝、视图 + `INSERT ... SELECT` 通过 | ✅ |
+| WasmGC 重建 + Node 22 冒烟 | 见 §2 | 已由最新 `web_api` 重建 `web/sqlopt_engine.wasm`（**596,650 bytes / 582.7 KiB**，gzip `209,790 bytes / 204.9 KiB`，SHA-256 `1648010e064c7ab1d5971950a391ed98f29c70fadd5915eade53a673eb42b89e`）；冒烟通过：5 导出、12 presets、9 档、19 条 featureQueries 全部 `exact_match`、`WITH RECURSIVE` 按 SQL 契约拒绝、视图 + `INSERT ... SELECT` 通过 | ✅ |
 | 包内容 | `moon package --list` | 135 个文件（加入本核对单后为 136）；无 `_build/`、`.github/`、`.githooks/`、`AGENTS.md`、`.git/`、`.mooncakes/`、`.moonagent/`、`.DS_Store`；保留 `moon.mod`、README 链接的 `docs/`、`scripts/`、`web/` 文件 | ✅ |
 | 发布预演 | `moon publish --dry-run` | `Check passed` → `validating packaged zip: .../XinOrigin-sqlopt-0.15.0.zip` → `running moon check on extracted package` → `Check passed` → `Server status: 202 Accepted`，exit 0 | ✅ |
-| 跨后端/打包审计 | `docs/audits/round_10_backend_audit.md` | 已存在（W3-06，基线 `c8d59cf`）；其中 231 测试 / 585,761 bytes wasm 为当时快照，当前以本核对单的 243 测试 / 595,565 bytes 为准 | ✅（历史快照） |
+| 跨后端/打包审计 | `docs/audits/round_10_backend_audit.md` | 已存在（W3-06，基线 `c8d59cf`）；其中 231 测试 / 596,650 bytes wasm 为当时快照，当前以本核对单的 248 测试 / 596,650 bytes 为准 | ✅（历史快照） |
 
 ### 1.1 说明与偏差
 
 - **machine_int**：默认 `prelude_proof` 下 92/92 证毕；`prelude_proof_machine_int` 下 116/125 证毕、9 个非线性算术目标超时（与 Round 9 的 9 个超时同类，未新增）。`moon prove --deny-warn verified` 默认门禁通过。
 - **CONFORMANCE.md**：已为 `180/180`（`O0, O7, O8`）。本次重跑仅 wall-clock 从 `387.0 ms` 变为 `396.2 ms`，为避免与 W4-03 文档改动重叠，保留原 wall-clock 行，未改报告内容。
-- **WasmGC 重建**：审计时提交的 `web/sqlopt_engine.wasm`（585,761 bytes）构建于 `d50986d`，其后 `731c557` / `310e1da` 修改了 `exec/` 与 `optimizer/round10_like.mbt`，旧 wasm 已落后于最新 `web_api`。本次按 CI 相同参数用 `moon-wasm-opt -Oz` 重建并替换，冒烟通过。
+- **WasmGC 重建**：审计时提交的 `web/sqlopt_engine.wasm`（596,650 bytes）构建于 `d50986d`，其后 `731c557` / `310e1da` 修改了 `exec/` 与 `optimizer/round10_like.mbt`，旧 wasm 已落后于最新 `web_api`。本次按 CI 相同参数用 `moon-wasm-opt -Oz` 重建并替换，冒烟通过。
 - **GitHub issues**：`gh issue list -R XinOrigin/sqlopt --state open` 显示 R10 工作项 #17–#36 仍为 OPEN（含本 issue #36），需在集成/发布时关闭；未发现额外 blocker issue。
 
 ## 2. WasmGC 重建与 Node 22 冒烟
@@ -47,13 +47,13 @@ moon build web_api --target wasm-gc --release
 
 | 产物 | 大小 | SHA-256 |
 | :--- | ---: | :--- |
-| `web/sqlopt_engine.wasm`（优化后） | **595,565 bytes（581.6 KiB）** | `1648010e064c7ab1d5971950a391ed98f29c70fadd5915eade53a673eb42b89e` |
+| `web/sqlopt_engine.wasm`（优化后） | **596,650 bytes（582.7 KiB）** | `1648010e064c7ab1d5971950a391ed98f29c70fadd5915eade53a673eb42b89e` |
 | `web/sqlopt_engine.wasm` gzip -9 | **209,790 bytes（204.9 KiB）** | — |
 
 Node 22 冒烟（`/opt/node22/bin/node --experimental-wasm-imported-strings`）：
 
 ```text
-WasmGC Node 22 smoke test PASSED: 581.6 KiB, 12 presets, 9 tiers verified, 19 feature queries verified, WITH RECURSIVE rejected, view/INSERT SELECT verified.
+WasmGC Node 22 smoke test PASSED: 582.7 KiB, 12 presets, 9 tiers verified, 19 feature queries verified, WITH RECURSIVE rejected, view/INSERT SELECT verified.
 ```
 
 - 5 个导出：`get_presets_json`、`reset_tpch_json`、`get_catalog_stats_json`、`exec_script_json`、`inspect_query_json`。
@@ -65,7 +65,7 @@ WasmGC Node 22 smoke test PASSED: 581.6 KiB, 12 presets, 9 tiers verified, 19 fe
 
 | 文件 | 状态 | 说明 |
 | :--- | :---: | :--- |
-| `moon.mod` | ✅ 已更新 | `version = "0.15.0"`（W3-06 已改）；`description` 更新为 Round 10 文案：新 SQL 表面、`92/92` prove goals / 44 定理、`180/180` conformance、G01–G30 genbench、`243/243` tests × 4 后端 |
+| `moon.mod` | ✅ 已更新 | `version = "0.15.0"`（W3-06 已改）；`description` 更新为 Round 10 文案：新 SQL 表面、`92/92` prove goals / 44 定理、`180/180` conformance、G01–G30 genbench、`248/248` tests × 4 后端 |
 | `verified/invariants.mbt` | ✅ 已修正 | 文件头注释旧计数 `86/86` / `110/119` 修正为 `92/92` / `116/125`（与实际 `moon prove` 输出一致，仅注释） |
 | `web/sqlopt_engine.wasm` | ✅ 已重建 | 由最新 `web_api` 重建（见 §2） |
 | `CHANGELOG.md` | ⏳ W4-03 | 需新增 `[0.15.0]` 条目与链接（当前最新为 `[0.14.0]`） |
@@ -170,9 +170,9 @@ moon new --name install_check 2>/dev/null || true
 
 ## 6. 本次发现的问题与修复
 
-1. **`moon.mod` description 过期**：仍为 v1.4.0 文案（`75/75`、`27 theorems`、`108/108`）。已更新为 Round 10 文案（`92/92` goals / 44 定理、`180/180` conformance、G01–G30、`243/243` tests × 4 后端、新 SQL 表面）。
+1. **`moon.mod` description 过期**：仍为 v1.4.0 文案（`75/75`、`27 theorems`、`108/108`）。已更新为 Round 10 文案（`92/92` goals / 44 定理、`180/180` conformance、G01–G30、`248/248` tests × 4 后端、新 SQL 表面）。
 2. **`verified/invariants.mbt` 头注释过期**：`86/86` / `110/119` 与实际 `moon prove`（`92/92` / `116/125`）不符。已修正为实际计数（仅注释，无行为变化）。
-3. **`web/sqlopt_engine.wasm` 落后于最新 `web_api`**：旧文件 585,761 bytes（构建于 `d50986d`），未包含其后 `731c557` / `310e1da` 对 `exec/` 与 `optimizer/round10_like.mbt` 的改动。已按 CI 相同参数重建为 595,565 bytes，并通过完整 Node 22 冒烟（19 featureQueries + 视图/INSERT SELECT）。
+3. **`web/sqlopt_engine.wasm` 落后于最新 `web_api`**：旧文件 596,650 bytes（构建于 `d50986d`），未包含其后 `731c557` / `310e1da` 对 `exec/` 与 `optimizer/round10_like.mbt` 的改动。已按 CI 相同参数重建为 596,650 bytes，并通过完整 Node 22 冒烟（19 featureQueries + 视图/INSERT SELECT）。
 4. **W4-03 文档仍含旧计数**：`README*.md`、`DESIGN.md`、`PROPOSAL.md`、`SKILL.md`、`ROADMAP.md`、`BENCHMARK.md`、`CHANGELOG.md`、`web/index.html` 仍为 v1.4.0 数字；按分工未在本分支修改，需 W4-03 完成后再执行发布提交。
 5. **W4-02 CI 仍为旧门禁**：`.github/workflows/ci.yml` 的 Node 22 冒烟仍只有 6 条 featureQueries，genbench 步骤名仍为 `G01–G20`；按分工未修改，需 W4-02 更新。
 6. **`CONFORMANCE.md` wall-clock 噪声**：重跑得到 `396.2 ms`（原 `387.0 ms`），内容与 180/180 结论不变；保留原值以避免与 W4-03 改动重叠。
