@@ -1,18 +1,18 @@
 {
   "scale": 50,
   "level": "O7_HolisticFusion",
-  "total_work": 204356,
-  "total_logical_work": 507461,
-  "total_plan_us": 136.5629,
-  "total_exec_us": 51566.60820000001,
+  "total_work": 694353,
+  "total_logical_work": 810471,
+  "total_plan_us": 219.34390000000002,
+  "total_exec_us": 102455.45800000004,
   "queries": [
     {
       "id": "G01",
       "rows": 12,
-      "work": 49441,
-      "logical_work": 39024,
-      "exec_us": 855.8459,
-      "plan_us": 3.1542000000000003,
+      "work": 54055,
+      "logical_work": 43638,
+      "exec_us": 1492.3903,
+      "plan_us": 4.7729,
       "holistic": false
     },
     {
@@ -20,8 +20,8 @@
       "rows": 15,
       "work": 330,
       "logical_work": 20909,
-      "exec_us": 396.89590000000004,
-      "plan_us": 3.6834000000000002,
+      "exec_us": 587.1005,
+      "plan_us": 5.1359,
       "holistic": true
     },
     {
@@ -29,8 +29,8 @@
       "rows": 10,
       "work": 10383,
       "logical_work": 46445,
-      "exec_us": 898.825,
-      "plan_us": 10.0083,
+      "exec_us": 1289.2206,
+      "plan_us": 14.327700000000002,
       "holistic": true
     },
     {
@@ -38,8 +38,8 @@
       "rows": 5,
       "work": 443,
       "logical_work": 36060,
-      "exec_us": 230.22089999999997,
-      "plan_us": 7.8209,
+      "exec_us": 331.22290000000004,
+      "plan_us": 9.4548,
       "holistic": true
     },
     {
@@ -47,8 +47,8 @@
       "rows": 25,
       "work": 100,
       "logical_work": 6482,
-      "exec_us": 131.30419999999998,
-      "plan_us": 13.2583,
+      "exec_us": 177.6112,
+      "plan_us": 13.6417,
       "holistic": true
     },
     {
@@ -56,17 +56,17 @@
       "rows": 3,
       "work": 64,
       "logical_work": 4426,
-      "exec_us": 43.7167,
-      "plan_us": 8.1541,
+      "exec_us": 45.32,
+      "plan_us": 9.2548,
       "holistic": true
     },
     {
       "id": "G07",
       "rows": 10,
-      "work": 4342,
+      "work": 5474,
       "logical_work": 21626,
-      "exec_us": 323.2833,
-      "plan_us": 3.5208,
+      "exec_us": 293.47380000000004,
+      "plan_us": 5.0019,
       "holistic": false
     },
     {
@@ -74,8 +74,8 @@
       "rows": 4,
       "work": 57,
       "logical_work": 3337,
-      "exec_us": 6.3957999999999995,
-      "plan_us": 6.1542,
+      "exec_us": 7.994800000000001,
+      "plan_us": 6.8678,
       "holistic": true
     },
     {
@@ -83,8 +83,8 @@
       "rows": 5,
       "work": 118,
       "logical_work": 10372,
-      "exec_us": 110.6541,
-      "plan_us": 5.9792000000000005,
+      "exec_us": 67.9405,
+      "plan_us": 7.2048000000000005,
       "holistic": true
     },
     {
@@ -92,8 +92,8 @@
       "rows": 2,
       "work": 12214,
       "logical_work": 13600,
-      "exec_us": 879.3708,
-      "plan_us": 3.2042,
+      "exec_us": 1163.2283,
+      "plan_us": 4.9129,
       "holistic": true
     },
     {
@@ -101,8 +101,8 @@
       "rows": 10,
       "work": 129,
       "logical_work": 8020,
-      "exec_us": 142.13330000000002,
-      "plan_us": 2.3125,
+      "exec_us": 211.4024,
+      "plan_us": 2.801,
       "holistic": true
     },
     {
@@ -110,8 +110,8 @@
       "rows": 5,
       "work": 379,
       "logical_work": 27842,
-      "exec_us": 130.42919999999998,
-      "plan_us": 7.7082999999999995,
+      "exec_us": 170.3754,
+      "plan_us": 10.473700000000001,
       "holistic": false
     },
     {
@@ -119,8 +119,8 @@
       "rows": 5,
       "work": 3076,
       "logical_work": 5246,
-      "exec_us": 65.4125,
-      "plan_us": 6.125,
+      "exec_us": 89.3001,
+      "plan_us": 8.4929,
       "holistic": false
     },
     {
@@ -128,8 +128,8 @@
       "rows": 1,
       "work": 83617,
       "logical_work": 30000,
-      "exec_us": 43814.65,
-      "plan_us": 1.8333000000000002,
+      "exec_us": 65901.6141,
+      "plan_us": 2.586,
       "holistic": false
     },
     {
@@ -137,17 +137,17 @@
       "rows": 15,
       "work": 500,
       "logical_work": 31911,
-      "exec_us": 332.0917,
-      "plan_us": 7.8667,
+      "exec_us": 467.40600000000006,
+      "plan_us": 12.758700000000001,
       "holistic": true
     },
     {
       "id": "G16",
       "rows": 20,
-      "work": 17773,
-      "logical_work": 13339,
-      "exec_us": 373.5792,
-      "plan_us": 4.3667,
+      "work": 18065,
+      "logical_work": 13631,
+      "exec_us": 572.1228,
+      "plan_us": 5.7069,
       "holistic": false
     },
     {
@@ -155,8 +155,8 @@
       "rows": 5,
       "work": 10189,
       "logical_work": 31929,
-      "exec_us": 623.7542000000001,
-      "plan_us": 7.3667,
+      "exec_us": 806.4188,
+      "plan_us": 7.896800000000001,
       "holistic": false
     },
     {
@@ -164,8 +164,8 @@
       "rows": 12,
       "work": 6401,
       "logical_work": 60649,
-      "exec_us": 590.35,
-      "plan_us": 5.5375,
+      "exec_us": 758.2988,
+      "plan_us": 5.3438,
       "holistic": false
     },
     {
@@ -173,8 +173,8 @@
       "rows": 16,
       "work": 658,
       "logical_work": 85835,
-      "exec_us": 932.225,
-      "plan_us": 11.4,
+      "exec_us": 1329.2547,
+      "plan_us": 14.2867,
       "holistic": true
     },
     {
@@ -182,10 +182,100 @@
       "rows": 10,
       "work": 4142,
       "logical_work": 10409,
-      "exec_us": 366.1375,
-      "plan_us": 10.5625,
+      "exec_us": 526.4087999999999,
+      "plan_us": 11.152800000000001,
       "holistic": true
+    },
+    {
+      "id": "G21",
+      "rows": 5,
+      "work": 81816,
+      "logical_work": 52481,
+      "exec_us": 3525.1211000000003,
+      "plan_us": 8.6798,
+      "holistic": false
+    },
+    {
+      "id": "G22",
+      "rows": 26,
+      "work": 115707,
+      "logical_work": 52198,
+      "exec_us": 5056.126500000001,
+      "plan_us": 6.3208,
+      "holistic": false
+    },
+    {
+      "id": "G23",
+      "rows": 22728,
+      "work": 118730,
+      "logical_work": 65646,
+      "exec_us": 11334.502099999994,
+      "plan_us": 4.0949,
+      "holistic": false
+    },
+    {
+      "id": "G24",
+      "rows": 454,
+      "work": 42128,
+      "logical_work": 21879,
+      "exec_us": 1448.3211999999999,
+      "plan_us": 6.0409,
+      "holistic": false
+    },
+    {
+      "id": "G25",
+      "rows": 25,
+      "work": 15912,
+      "logical_work": 7925,
+      "exec_us": 1065.2493,
+      "plan_us": 2.8819,
+      "holistic": false
+    },
+    {
+      "id": "G26",
+      "rows": 15,
+      "work": 50,
+      "logical_work": 3079,
+      "exec_us": 23.4304,
+      "plan_us": 5.8298000000000005,
+      "holistic": true
+    },
+    {
+      "id": "G27",
+      "rows": 15,
+      "work": 3131,
+      "logical_work": 4019,
+      "exec_us": 278.694,
+      "plan_us": 2.179,
+      "holistic": false
+    },
+    {
+      "id": "G28",
+      "rows": 1,
+      "work": 221,
+      "logical_work": 4000,
+      "exec_us": 22.6255,
+      "plan_us": 3.1269,
+      "holistic": true
+    },
+    {
+      "id": "G29",
+      "rows": 20,
+      "work": 4497,
+      "logical_work": 29137,
+      "exec_us": 445.6925,
+      "plan_us": 7.269800000000001,
+      "holistic": false
+    },
+    {
+      "id": "G30",
+      "rows": 30,
+      "work": 101767,
+      "logical_work": 57740,
+      "exec_us": 2762.5233,
+      "plan_us": 8.4239,
+      "holistic": false
     }
   ],
-  "holistic": 12
+  "holistic": 14
 }

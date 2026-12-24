@@ -401,6 +401,33 @@ pub fn mark_plan_columnar(plan : @plan.PhysicalPlan) -> @plan.PhysicalPlan {
         est_rows: cost.est_rows,
         total_cost: cost.total_cost * 0.45,
       })
+    PWindow(input~, specs~, cost~) => {
+      let nspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let narg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(mark_pexpr_columnar(a))
+          None => None
+        }
+        let npart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          npart.push(mark_pexpr_columnar(p))
+        }
+        let nord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          nord.push({ expr: mark_pexpr_columnar(o.expr), asc: o.asc, })
+        }
+        nspecs.push({
+          func: spec.func,
+          arg: narg,
+          partition_by: npart,
+          order_by: nord,
+        })
+      }
+      PWindow(input=mark_plan_columnar(input), specs=nspecs, cost={
+        est_rows: cost.est_rows,
+        total_cost: cost.total_cost * 0.45,
+      })
+    }
     PDistinct(input~, arity~, cost~) =>
       PDistinct(input=mark_plan_columnar(input), arity~, cost={
         est_rows: cost.est_rows,
@@ -411,6 +438,16 @@ pub fn mark_plan_columnar(plan : @plan.PhysicalPlan) -> @plan.PhysicalPlan {
         est_rows: cost.est_rows,
         total_cost: cost.total_cost * 0.45,
       })
+    PSetOp(first~, ops~, arity~, cost~) => {
+      let nops : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      for pair in ops {
+        nops.push((pair.0, mark_plan_columnar(pair.1)))
+      }
+      PSetOp(first=mark_plan_columnar(first), ops=nops, arity~, cost={
+        est_rows: cost.est_rows,
+        total_cost: cost.total_cost * 0.45,
+      })
+    }
     PVectorTier(tier~, input~, cost~, prog~) =>
       PVectorTier(tier~, input=mark_plan_columnar(input), cost~, prog~)
   }
@@ -2641,6 +2678,57 @@ fn optimize_holistic_core(
       })
       { ..child, physical: sp, delivered_order: [], }
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let child = optimize_holistic_core(
+        input,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+        use_holistic~,
+      )
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(compile_pexpr_fast(a, child.schema, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(compile_pexpr_fast(p, child.schema, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          pord.push({
+            expr: compile_pexpr_fast(o.expr, child.schema, rec_sub),
+            asc: o.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.physical.cost()
+      let pw = @plan.PhysicalPlan::PWindow(input=child.physical, specs=pspecs, cost={
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      })
+      let (final_p, final_ord) = match
+        enforce_sort_order(pw, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (pw, [])
+      }
+      {
+        ..child,
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+      }
+    }
     LAggregate(input~, group_keys~, aggs~, out_cols~) => {
       let mut all_group_cols = !group_keys.is_empty()
       let in_group_cids : Array[@plan.ColId] = []
@@ -3176,6 +3264,8 @@ fn optimize_holistic_core(
           let est = match kind {
             Inner => inner_rows
             Left => if inner_rows < lr { lr } else { inner_rows }
+            Right => if inner_rows < rr { rr } else { inner_rows }
+            Full => if inner_rows < lr + rr { lr + rr } else { inner_rows }
             Semi =>
               if rr <= 0.0 {
                 0.0
@@ -3248,31 +3338,23 @@ fn optimize_holistic_core(
       let out_sch : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         lr_any.schema
       } else {
-        let comb : Array[@plan.ColMeta] = []
-        for c in lr_any.schema {
-          comb.push(c)
-        }
-        for c in rr_any.schema {
-          comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-        }
-        comb
+        combine_join_schemas_kind(lr_any.schema, rr_any.schema, kind)
+      }
+      let lr_delivered = if kind == Right || kind == Full {
+        []
+      } else {
+        lr_any.delivered_order
       }
       let (best_hj, best_hj_ord) = match
-        enforce_sort_order(
-          hj,
-          out_sch,
-          lr_any.delivered_order,
-          req_order,
-          empty_eq,
-        ) {
+        enforce_sort_order(hj, out_sch, lr_delivered, req_order, empty_eq) {
         Some(x) => x
-        None => (hj, lr_any.delivered_order)
+        None => (hj, lr_delivered)
       }
 
       let (lk_cols, rk_cols, pure_equi) = extract_pure_col_keys(
         lkeys_b, rkeys_b,
       )
-      if pure_equi && !lk_cols.is_empty() {
+      if pure_equi && !lk_cols.is_empty() && kind != Right && kind != Full {
         let req_l : Array[@plan.SortKey] = []
         let req_r : Array[@plan.SortKey] = []
         let key_asc : Array[Bool] = []
@@ -3387,20 +3469,7 @@ fn optimize_holistic_core(
               kind == Anti {
               lr_ord.schema
             } else {
-              let comb : Array[@plan.ColMeta] = []
-              for c in lr_ord.schema {
-                comb.push(c)
-              }
-              for c in rr_ord.schema {
-                comb.push(
-                  if kind == Left {
-                    { ..c, nullable: true, }
-                  } else {
-                    c
-                  },
-                )
-              }
-              comb
+              combine_join_schemas_kind(lr_ord.schema, rr_ord.schema, kind)
             }
             match
               enforce_sort_order(
@@ -3519,6 +3588,60 @@ fn optimize_holistic_core(
         None => (lp, [])
       }
       { ..child, physical: final_p, delivered_order: final_ord, }
+    }
+    LSetOp(first~, ops~, out_cols~) => {
+      let f = optimize_holistic_core(
+        first,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+        use_holistic~,
+      )
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = f.physical.cost().total_cost
+      let mut est_rows = f.physical.cost().est_rows
+      let mut memo_groups = f.memo_groups
+      let mut memo_exprs = f.memo_exprs
+      let mut tasks_explored = f.tasks_explored
+      let mut branches_pruned = f.branches_pruned
+      for pair in ops {
+        let b = optimize_holistic_core(
+          pair.1,
+          catalog,
+          stats,
+          req_order=[],
+          enable_pruning~,
+          use_holistic~,
+        )
+        total_cost += b.physical.cost().total_cost
+        est_rows += b.physical.cost().est_rows
+        memo_groups += b.memo_groups
+        memo_exprs += b.memo_exprs
+        tasks_explored += b.tasks_explored
+        branches_pruned += b.branches_pruned
+        bphys.push((pair.0, b.physical))
+      }
+      let sp = @plan.PhysicalPlan::PSetOp(
+        first=f.physical,
+        ops=bphys,
+        arity=out_cols.length(),
+        cost={ est_rows, total_cost, },
+      )
+      let (final_p, final_ord) = match
+        enforce_sort_order(sp, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (sp, [])
+      }
+      {
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+        memo_groups,
+        memo_exprs,
+        tasks_explored,
+        branches_pruned,
+      }
     }
   }
 }

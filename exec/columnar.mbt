@@ -22,13 +22,15 @@ pub fn plan_uses_columnar(plan : @plan.PhysicalPlan) -> Bool {
     | PStreamAggregate(input~, ..)
     | PSort(input~, ..)
     | PDistinct(input~, ..)
-    | PLimit(input~, ..) => plan_uses_columnar(input)
+    | PLimit(input~, ..)
+    | PWindow(input~, ..) => plan_uses_columnar(input)
     PHashJoin(left~, right~, ..)
     | PMergeJoin(left~, right~, ..)
     | PNestedLoopJoin(left~, right~, ..) =>
       plan_uses_columnar(left) || plan_uses_columnar(right)
     PVectorTier(..) => true
     PSingleRow(..) => false
+    PSetOp(..) => false
   }
 }
 
@@ -285,6 +287,7 @@ priv enum FastColPred {
   IntCmpCol(lslot~ : Int32, op~ : @sql.BinOp, rslot~ : Int32)
   ColIsNull(slot~ : Int32)
   ColIsNotNull(slot~ : Int32)
+  InSet(slot~ : Int32, set~ : InSetRepr, has_unknown~ : Bool, negated~ : Bool)
   Fallback(@plan.PExpr)
 }
 
@@ -303,6 +306,7 @@ fn flip_bin_op_col(op : @sql.BinOp) -> @sql.BinOp {
 fn compile_fast_col_pred(
   expr : @plan.PExpr,
   proj_cols : Array[@types.ColVec],
+  col_types~ : Array[@types.DataType]? = None,
 ) -> FastColPred {
   match expr {
     PUnary(op=IsNull, PSlot(s)) => ColIsNull(slot=s)
@@ -314,6 +318,22 @@ fn compile_fast_col_pred(
     PBinary(op=Eq | Ne | Lt | Le | Gt | Ge as op, PSlot(s1), PSlot(s2)) =>
       match (proj_cols[s1], proj_cols[s2]) {
         (IntCol(..), IntCol(..)) => IntCmpCol(lslot=s1, op~, rslot=s2)
+        _ => Fallback(expr)
+      }
+    PInList(expr=PSlot(s), negated~, list~) if s >= 0 &&
+      s < proj_cols.length() &&
+      list.length() >= @plan.inlist_hash_threshold =>
+      match col_types {
+        Some(ctypes) if s < ctypes.length() =>
+          match @plan.inlist_literal_values(list) {
+            Some(values) =>
+              match build_in_set_repr_for_col(ctypes[s], proj_cols[s], values) {
+                Some((set, has_unknown)) =>
+                  InSet(slot=s, set~, has_unknown~, negated~)
+                None => Fallback(expr)
+              }
+            None => Fallback(expr)
+          }
         _ => Fallback(expr)
       }
     _ => Fallback(expr)

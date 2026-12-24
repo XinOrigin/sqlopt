@@ -1,5 +1,5 @@
 ///|
-/// Generalized anti-overfit workload (`G01`–`G20`) built on `build_tpch_catalog`.
+/// Generalized anti-overfit workload (`G01`–`G30`) built on `build_tpch_catalog`.
 ///
 /// Round 9 gate:
 /// 1. `O7_HolisticFusion === O0_Baseline` bit-exact on every generalized query.
@@ -8,7 +8,7 @@
 ///    least not regress) shapes outside the canonical 12-query TPC-H suite.
 
 ///|
-test "generic 20-query suite: O7_HolisticFusion === O0_Baseline (scale=1)" {
+test "generic 30-query suite: O7_HolisticFusion === O0_Baseline (scale=1)" {
   let (cat, stats) = @bench_suite.build_tpch_catalog(scale=1)
   let (s0, ref_res) = @bench_suite.evaluate_generic_suite(
     cat,
@@ -23,14 +23,14 @@ test "generic 20-query suite: O7_HolisticFusion === O0_Baseline (scale=1)" {
     repeats=1,
     reference=Some(ref_res),
   )
-  assert_eq(s0.queries.length(), 20)
-  assert_eq(s7.queries.length(), 20)
+  assert_eq(s0.queries.length(), 30)
+  assert_eq(s7.queries.length(), 30)
   assert_true(s7.total_work <= s0.total_work)
   assert_true(s7.total_logical_work <= s0.total_logical_work)
 }
 
 ///|
-test "generic 20-query suite: O8_CompiledPipeline === O0_Baseline (scale=1)" {
+test "generic 30-query suite: O8_CompiledPipeline === O0_Baseline (scale=1)" {
   let (cat, stats) = @bench_suite.build_tpch_catalog(scale=1)
   let (_, ref_res) = @bench_suite.evaluate_generic_suite(
     cat,
@@ -52,9 +52,15 @@ test "generic 20-query suite: O8_CompiledPipeline === O0_Baseline (scale=1)" {
     repeats=1,
     reference=Some(ref_res),
   )
-  assert_eq(s8.queries.length(), 20)
+  assert_eq(s8.queries.length(), 30)
   assert_eq(s8.total_work, s7.total_work)
   assert_eq(s8.total_logical_work, s7.total_logical_work)
+  for i in 0..<s8.queries.length() {
+    assert_eq(s8.queries[i].query_id, s7.queries[i].query_id)
+    assert_eq(s8.queries[i].output_rows, s7.queries[i].output_rows)
+    assert_eq(s8.queries[i].total_work, s7.queries[i].total_work)
+    assert_eq(s8.queries[i].logical_work, s7.queries[i].logical_work)
+  }
 }
 
 ///|
@@ -83,12 +89,12 @@ fn run_generic_suite_bench_scale(
 }
 
 ///|
-test "bench generic 20-query suite O7_HolisticFusion (scale=20)" (b : @bench.T) {
+test "bench generic 30-query suite O7_HolisticFusion (scale=20)" (b : @bench.T) {
   run_generic_suite_bench_scale(b, O7_HolisticFusion, 20)
 }
 
 ///|
-test "bench generic 20-query suite O7_HolisticFusion (scale=50)" (b : @bench.T) {
+test "bench generic 30-query suite O7_HolisticFusion (scale=50)" (b : @bench.T) {
   run_generic_suite_bench_scale(b, O7_HolisticFusion, 50)
 }
 
@@ -116,7 +122,7 @@ fn run_generic_planner_bench_scale(
 }
 
 ///|
-test "bench generic 20-query planner O7_HolisticFusion (scale=50)" (
+test "bench generic 30-query planner O7_HolisticFusion (scale=50)" (
   b : @bench.T,
 ) {
   run_generic_planner_bench_scale(b, O7_HolisticFusion, 50)

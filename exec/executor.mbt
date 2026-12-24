@@ -122,6 +122,17 @@ fn AggState::finalize(self : AggState) -> @types.Value {
 }
 
 ///|
+fn window_func_to_agg(func : @sql.WindowFunc) -> @sql.AggFunc {
+  match func {
+    Sum => Sum
+    Avg => Avg
+    Count => Count
+    CountStar => CountStar
+    RowNumber | Rank => CountStar
+  }
+}
+
+///|
 fn concat_rows(
   lrow : Array[@types.Value],
   rrow : Array[@types.Value],
@@ -145,6 +156,18 @@ fn pad_right_nulls(
   let out = Array::make(lrow.length() + right_arity, @types.Value::Null)
   for i in 0..<lrow.length() {
     out[i] = lrow[i]
+  }
+  out
+}
+
+///|
+fn pad_left_nulls(
+  rrow : Array[@types.Value],
+  left_arity : Int32,
+) -> Array[@types.Value] {
+  let out = Array::make(left_arity + rrow.length(), @types.Value::Null)
+  for j in 0..<rrow.length() {
+    out[left_arity + j] = rrow[j]
   }
   out
 }
@@ -638,13 +661,19 @@ pub fn exec_plan_rows(
       }
       out
     }
-    PNestedLoopJoin(left~, right~, kind~, right_arity~, cond~, ..) => {
+    PNestedLoopJoin(left~, right~, kind~, left_arity~, right_arity~, cond~, ..) => {
       let lrows = exec_plan_rows(left, outer_env, catalog, stats)
       let rrows = exec_plan_rows(right, outer_env, catalog, stats)
       let out : Array[Array[@types.Value]] = []
+      let r_matched : Array[Bool] = if kind == Right || kind == Full {
+        Array::make(rrows.length(), false)
+      } else {
+        []
+      }
       for lr in lrows {
         let mut matched = false
-        for rr in rrows {
+        for r_idx in 0..<rrows.length() {
+          let rr = rrows[r_idx]
           stats.join_comparisons += 1
           stats.logical_join_cmps += 1
           let combined = concat_rows(lr, rr)
@@ -654,8 +683,11 @@ pub fn exec_plan_rows(
           }
           if ok {
             matched = true
+            if kind == Right || kind == Full {
+              r_matched[r_idx] = true
+            }
             match kind {
-              Inner | Cross | Left => {
+              Inner | Cross | Left | Right | Full => {
                 stats.tuples_evaluated += 1
                 out.push(combined)
               }
@@ -670,7 +702,7 @@ pub fn exec_plan_rows(
         }
         if !matched {
           match kind {
-            Left => {
+            Left | Full => {
               stats.tuples_evaluated += 1
               out.push(pad_right_nulls(lr, right_arity))
             }
@@ -679,6 +711,14 @@ pub fn exec_plan_rows(
               out.push(lr)
             }
             _ => ()
+          }
+        }
+      }
+      if kind == Right || kind == Full {
+        for j in 0..<rrows.length() {
+          if !r_matched[j] {
+            stats.tuples_evaluated += 1
+            out.push(pad_left_nulls(rrows[j], left_arity))
           }
         }
       }
@@ -692,6 +732,7 @@ pub fn exec_plan_rows(
       runtime_filter~,
       left_keys~,
       right_keys~,
+      left_arity~,
       right_arity~,
       residual~,
       ..
@@ -703,14 +744,15 @@ pub fn exec_plan_rows(
         false
       }
       if !actual_build_left {
-        // Build on `right`, probe with `left` (`Inner`, `Left`, `Semi`, `Anti`)
+        // Build on `right`, probe with `left` (`Inner`, `Left`, `Right`, `Full`, `Semi`, `Anti`)
         let rrows = exec_plan_rows(right, outer_env, catalog, stats)
         let buckets : Map[
           UInt32,
-          Array[(Array[@types.Value], Array[@types.Value])],
+          Array[(Array[@types.Value], Array[@types.Value], Int32)],
         ] = Map([])
         let lead_bkeys : Array[@types.Value] = []
-        for rr in rrows {
+        for r_idx in 0..<rrows.length() {
+          let rr = rrows[r_idx]
           let rkeys = eval_key_list(right_keys, rr, outer_env, catalog, stats)
           if !join_keys_have_null(rkeys) {
             stats.hash_builds += 1
@@ -720,8 +762,8 @@ pub fn exec_plan_rows(
             }
             let h = hash_tuple_keys(rkeys)
             match buckets.get(h) {
-              Some(arr) => arr.push((rkeys, rr))
-              None => buckets[h] = [(rkeys, rr)]
+              Some(arr) => arr.push((rkeys, rr, r_idx))
+              None => buckets[h] = [(rkeys, rr, r_idx)]
             }
           }
         }
@@ -740,6 +782,11 @@ pub fn exec_plan_rows(
           )
         } else {
           exec_plan_rows(left, outer_env, catalog, stats)
+        }
+        let r_matched : Array[Bool] = if kind == Right || kind == Full {
+          Array::make(rrows.length(), false)
+        } else {
+          []
         }
         for lr in lrows {
           let lkeys = eval_key_list(left_keys, lr, outer_env, catalog, stats)
@@ -762,8 +809,11 @@ pub fn exec_plan_rows(
                     }
                     if res_ok {
                       matched = true
+                      if kind == Right || kind == Full {
+                        r_matched[cand.2] = true
+                      }
                       match kind {
-                        Inner | Cross | Left => {
+                        Inner | Cross | Left | Right | Full => {
                           stats.tuples_evaluated += 1
                           out.push(combined)
                         }
@@ -782,7 +832,7 @@ pub fn exec_plan_rows(
           }
           if !matched {
             match kind {
-              Left => {
+              Left | Full => {
                 stats.tuples_evaluated += 1
                 out.push(pad_right_nulls(lr, right_arity))
               }
@@ -791,6 +841,14 @@ pub fn exec_plan_rows(
                 out.push(lr)
               }
               _ => ()
+            }
+          }
+        }
+        if kind == Right || kind == Full {
+          for idx in 0..<rrows.length() {
+            if !r_matched[idx] {
+              stats.tuples_evaluated += 1
+              out.push(pad_left_nulls(rrows[idx], left_arity))
             }
           }
         }
@@ -949,6 +1007,7 @@ pub fn exec_plan_rows(
       left_keys~,
       right_keys~,
       key_asc~,
+      left_arity~,
       right_arity~,
       residual~,
       ..
@@ -960,6 +1019,7 @@ pub fn exec_plan_rows(
         left_keys,
         right_keys,
         key_asc,
+        left_arity,
         right_arity,
         residual,
         None,
@@ -1061,13 +1121,16 @@ pub fn exec_plan_rows(
             left_keys~,
             right_keys~,
             key_asc~,
+            left_arity~,
             right_arity~,
             residual~,
             ..
           ),
         ) if group_slots.length() == 1 &&
           left_keys.length() == 1 &&
-          group_slots[0] == left_keys[0] =>
+          group_slots[0] == left_keys[0] &&
+          kind != Right &&
+          kind != Full =>
           exec_merge_join_core(
             left,
             right,
@@ -1075,6 +1138,7 @@ pub fn exec_plan_rows(
             left_keys,
             right_keys,
             key_asc,
+            left_arity,
             right_arity,
             residual,
             Some(mg),
@@ -1156,16 +1220,18 @@ pub fn exec_plan_rows(
       let child_rows = exec_plan_rows(input, outer_env, catalog, stats)
       let n = child_rows.length()
       let m = items.length()
-      let keyed : Array[(Array[@types.Value], Array[@types.Value])] = []
+      let keyed : Array[(Array[@types.Value], Array[@types.Value], Int32)] = []
       for i in 0..<n {
         let r = child_rows[i]
         let keys = Array::make(m, @types.Value::Null)
         for k in 0..<m {
           keys[k] = eval_pexpr(items[k].expr, r, outer_env, catalog, stats)
         }
-        keyed.push((keys, r))
+        keyed.push((keys, r, i))
       }
-      keyed.sort_by((a, b) => {
+      keyed
+      .mut_view()
+      .stable_sort_by((a, b) => {
         stats.sort_comparisons += 1
         stats.logical_sort_cmps += 1
         for k in 0..<m {
@@ -1182,6 +1248,220 @@ pub fn exec_plan_rows(
       for item in keyed {
         out.push(item.1)
       }
+      out
+    }
+    PWindow(input~, specs~, ..) => {
+      let child_rows = exec_plan_rows(input, outer_env, catalog, stats)
+      let n = child_rows.length()
+      if n == 0 {
+        return []
+      }
+      let m = specs.length()
+      let results : Array[Array[@types.Value]] = Array::make(m, [])
+      for s in 0..<m {
+        results[s] = Array::make(n, @types.Value::Null)
+      }
+      for si in 0..<m {
+        let spec = specs[si]
+        let res = results[si]
+        let partitions : Array[Array[Int32]] = []
+        if spec.partition_by.length() == 0 {
+          let all : Array[Int32] = Array::make(n, 0)
+          for i in 0..<n {
+            all[i] = i
+          }
+          partitions.push(all)
+        } else {
+          let buckets : Map[UInt32, Array[(Array[@types.Value], Array[Int32])]] = Map([],
+          )
+          for i in 0..<n {
+            let keys = eval_key_list(
+              spec.partition_by,
+              child_rows[i],
+              outer_env,
+              catalog,
+              stats,
+            )
+            let h = hash_tuple_keys(keys)
+            match buckets.get(h) {
+              Some(groups) => {
+                let mut found = false
+                for g in 0..<groups.length() {
+                  let entry = groups[g]
+                  if group_keys_equiv(entry.0, keys) {
+                    entry.1.push(i)
+                    found = true
+                    break
+                  }
+                }
+                if !found {
+                  groups.push((keys, [i]))
+                }
+              }
+              None => buckets[h] = [(keys, [i])]
+            }
+          }
+          for _, groups in buckets {
+            for entry in groups {
+              partitions.push(entry.1)
+            }
+          }
+        }
+        for part in partitions {
+          let plen = @verified.window_partition_len(0, part.length(), n)
+          if spec.order_by.length() == 0 {
+            match spec.func {
+              RowNumber => {
+                let mut rn = 0
+                for pos in 0..<plen {
+                  rn = @verified.window_row_number_next(rn, plen)
+                  res[part[pos]] = Int(rn)
+                }
+              }
+              Rank =>
+                for pos in 0..<plen {
+                  res[part[pos]] = Int(1)
+                }
+              Sum | Avg | Count | CountStar => {
+                let state = AggState::new({
+                  func: window_func_to_agg(spec.func),
+                  distinct: false,
+                  arg: spec.arg,
+                })
+                for pos in 0..<plen {
+                  let idx = part[pos]
+                  let v = match spec.arg {
+                    Some(a) =>
+                      eval_pexpr(a, child_rows[idx], outer_env, catalog, stats)
+                    None => Int(1)
+                  }
+                  state.update(v)
+                }
+                let final_v = state.finalize()
+                for pos in 0..<plen {
+                  res[part[pos]] = final_v
+                }
+              }
+            }
+          } else {
+            let m_ord = spec.order_by.length()
+            let keyed : Array[(Array[@types.Value], Int32)] = []
+            for pos in 0..<plen {
+              let idx = part[pos]
+              let keys = Array::make(m_ord, @types.Value::Null)
+              for k in 0..<m_ord {
+                keys[k] = eval_pexpr(
+                  spec.order_by[k].expr,
+                  child_rows[idx],
+                  outer_env,
+                  catalog,
+                  stats,
+                )
+              }
+              keyed.push((keys, idx))
+            }
+            keyed.sort_by((a, b) => {
+              stats.sort_comparisons += 1
+              stats.logical_sort_cmps += 1
+              for k in 0..<m_ord {
+                if !@types.exact_key_equiv(a.0[k], b.0[k]) {
+                  let c = @types.value_order_cmp(
+                    a.0[k],
+                    b.0[k],
+                    spec.order_by[k].asc,
+                  )
+                  if c != 0 {
+                    return c
+                  }
+                }
+              }
+              if a.1 < b.1 {
+                -1
+              } else if a.1 > b.1 {
+                1
+              } else {
+                0
+              }
+            })
+            match spec.func {
+              RowNumber => {
+                let mut rn = 0
+                for pos in 0..<plen {
+                  rn = @verified.window_row_number_next(rn, plen)
+                  res[keyed[pos].1] = Int(rn)
+                }
+              }
+              Rank => {
+                let mut rank = 1
+                let mut pos = 0
+                while pos < plen {
+                  let mut end = @verified.window_frame_end(0, plen, pos)
+                  while end < plen &&
+                        group_keys_equiv(keyed[end].0, keyed[pos].0) {
+                    end += 1
+                  }
+                  for j in pos..<end {
+                    res[keyed[j].1] = Int(rank)
+                  }
+                  if end < plen {
+                    rank = window_rank_next(rank, end - pos)
+                  }
+                  pos = end
+                }
+              }
+              Sum | Avg | Count | CountStar => {
+                let state = AggState::new({
+                  func: window_func_to_agg(spec.func),
+                  distinct: false,
+                  arg: spec.arg,
+                })
+                let mut pos = 0
+                while pos < plen {
+                  let mut end = @verified.window_frame_end(0, plen, pos)
+                  while end < plen &&
+                        group_keys_equiv(keyed[end].0, keyed[pos].0) {
+                    end += 1
+                  }
+                  for j in pos..<end {
+                    let idx = keyed[j].1
+                    let v = match spec.arg {
+                      Some(a) =>
+                        eval_pexpr(
+                          a,
+                          child_rows[idx],
+                          outer_env,
+                          catalog,
+                          stats,
+                        )
+                      None => Int(1)
+                    }
+                    state.update(v)
+                  }
+                  let snap = state.finalize()
+                  for j in pos..<end {
+                    res[keyed[j].1] = snap
+                  }
+                  pos = end
+                }
+              }
+            }
+          }
+        }
+      }
+      let out : Array[Array[@types.Value]] = Array::make(n, [])
+      for i in 0..<n {
+        let base = child_rows[i]
+        let blen = base.length()
+        let row = Array::make(blen + m, @types.Value::Null)
+        for j in 0..<blen {
+          row[j] = base[j]
+        }
+        for s in 0..<m {
+          row[blen + s] = results[s][i]
+        }
+        out[i] = row
+      }
+      stats.tuples_evaluated += n
       out
     }
     PDistinct(input~, ..) => {
@@ -1229,6 +1509,17 @@ pub fn exec_plan_rows(
         out.push(child_rows[i])
       }
       out
+    }
+    PSetOp(first~, ops~, ..) => {
+      let branches : Array[Array[Array[@types.Value]]] = [
+        exec_plan_rows(first, outer_env, catalog, stats),
+      ]
+      let kinds : Array[@sql.SetOpKind] = []
+      for pair in ops {
+        branches.push(exec_plan_rows(pair.1, outer_env, catalog, stats))
+        kinds.push(pair.0)
+      }
+      execute_set_op_chain(branches, kinds, stats)
     }
   }
 }
@@ -1286,6 +1577,164 @@ fn set_op_insert_if_new(
 }
 
 ///|
+/// Execute a left-associative chain of set operations over materialized branch
+/// results. `branches.length() == ops.length() + 1`; `ops[i]` combines the
+/// accumulated result with `branches[i + 1]`. `branches[0]` may be modified in
+/// place (callers pass freshly materialized arrays).
+pub fn execute_set_op_chain(
+  branches : Array[Array[Array[@types.Value]]],
+  ops : Array[@sql.SetOpKind],
+  stats : @types.ExecStats,
+) -> Array[Array[@types.Value]] {
+  if branches.length() == 0 {
+    return []
+  }
+  let mut acc = branches[0]
+  let mut seen_opt : Map[UInt32, Array[Array[@types.Value]]]? = None
+  let n_ops = if ops.length() < branches.length() - 1 {
+    ops.length()
+  } else {
+    branches.length() - 1
+  }
+  let mut i = 0
+  while i < n_ops {
+    match ops[i] {
+      UnionAll => {
+        // Preallocate once for the maximal run of consecutive UNION ALL branches.
+        let mut j = i
+        let mut total = acc.length()
+        while j < n_ops && ops[j] is UnionAll {
+          total = set_op_total_len(total, branches[j + 1].length())
+          j += 1
+        }
+        acc.reserve_capacity(total)
+        for k in i..<j {
+          for r in branches[k + 1] {
+            acc.push(r)
+          }
+        }
+        seen_opt = None
+        i = j
+      }
+      Union => {
+        let right = branches[i + 1]
+        let fresh = seen_opt is None
+        let mut left_rem = if fresh { acc.length() } else { 0 }
+        let dedup : Array[Array[@types.Value]] = if fresh {
+          Array(capacity=acc.length())
+        } else {
+          []
+        }
+        let seen = match seen_opt {
+          Some(s) => s
+          None => {
+            let s : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+            s
+          }
+        }
+        let mut right_rem = right.length()
+        let mut li = 0
+        let mut ri = 0
+        let mut rem = set_op_total_len(left_rem, right_rem)
+        while rem > 0 {
+          let take_left = left_rem > 0
+          rem = set_op_merge_step(left_rem, right_rem, take_left)
+          if take_left {
+            let r = acc[li]
+            li += 1
+            left_rem -= 1
+            if set_op_insert_if_new(seen, r, stats) {
+              dedup.push(r)
+            }
+          } else {
+            let r = right[ri]
+            ri += 1
+            right_rem -= 1
+            if set_op_insert_if_new(seen, r, stats) {
+              if fresh {
+                dedup.push(r)
+              } else {
+                acc.push(r)
+              }
+            }
+          }
+        }
+        if fresh {
+          acc = dedup
+        }
+        seen_opt = Some(seen)
+        i += 1
+      }
+      Intersect => {
+        let right = branches[i + 1]
+        let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        let new_acc : Array[Array[@types.Value]] = Array(capacity=acc.length())
+        let mut left_rem = acc.length()
+        let mut right_rem = right.length()
+        let mut li = 0
+        let mut ri = 0
+        let mut rem = set_op_total_len(left_rem, right_rem)
+        while rem > 0 {
+          let take_left = right_rem == 0
+          rem = set_op_merge_step(left_rem, right_rem, take_left)
+          if take_left {
+            let r = acc[li]
+            li += 1
+            left_rem -= 1
+            if set_op_seen_contains(right_set, r, stats) &&
+              set_op_insert_if_new(emitted, r, stats) {
+              new_acc.push(r)
+            }
+          } else {
+            let r = right[ri]
+            ri += 1
+            right_rem -= 1
+            let _ = set_op_insert_if_new(right_set, r, stats)
+          }
+        }
+        acc = new_acc
+        seen_opt = None
+        i += 1
+      }
+      Except => {
+        let right = branches[i + 1]
+        let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
+        let new_acc : Array[Array[@types.Value]] = Array(capacity=acc.length())
+        let mut left_rem = acc.length()
+        let mut right_rem = right.length()
+        let mut li = 0
+        let mut ri = 0
+        let mut rem = set_op_total_len(left_rem, right_rem)
+        while rem > 0 {
+          let take_left = right_rem == 0
+          rem = set_op_merge_step(left_rem, right_rem, take_left)
+          if take_left {
+            let r = acc[li]
+            li += 1
+            left_rem -= 1
+            if !set_op_seen_contains(right_set, r, stats) &&
+              set_op_insert_if_new(emitted, r, stats) {
+              new_acc.push(r)
+            }
+          } else {
+            let r = right[ri]
+            ri += 1
+            right_rem -= 1
+            let _ = set_op_insert_if_new(right_set, r, stats)
+          }
+        }
+        acc = new_acc
+        seen_opt = None
+        i += 1
+      }
+    }
+  }
+  acc
+}
+
+///|
 /// Combine two materialized branch results under SQL set-operation semantics.
 /// `NULL` equals `NULL` and cross-type numeric keys compare equal (matching SQLite).
 pub fn combine_set_op_rows(
@@ -1296,7 +1745,9 @@ pub fn combine_set_op_rows(
 ) -> Array[Array[@types.Value]] {
   match op {
     UnionAll => {
-      let out : Array[Array[@types.Value]] = []
+      let out : Array[Array[@types.Value]] = Array(
+        capacity=set_op_total_len(left.length(), right.length()),
+      )
       for r in left {
         out.push(r)
       }
@@ -1363,10 +1814,19 @@ pub fn sort_limit_set_op_rows(
   stats : @types.ExecStats,
 ) -> Array[Array[@types.Value]] {
   let sorted = rows.copy()
-  if order_by.length() > 0 {
-    sorted.sort_by((a, b) => {
+  let ordered = if order_by.length() > 0 {
+    let n = sorted.length()
+    let ord : Array[Int32] = Array::make(n, 0)
+    for i in 0..<n {
+      ord[i] = i
+    }
+    ord
+    .mut_view()
+    .stable_sort_by((ia, ib) => {
       stats.sort_comparisons += 1
       stats.logical_sort_cmps += 1
+      let a = sorted[ia]
+      let b = sorted[ib]
       for item in order_by {
         let av = a[item.col_idx]
         let bv = b[item.col_idx]
@@ -1379,25 +1839,23 @@ pub fn sort_limit_set_op_rows(
       }
       0
     })
+    let reordered : Array[Array[@types.Value]] = Array::make(n, [])
+    for i in 0..<n {
+      reordered[i] = sorted[ord[i]]
+    }
+    reordered
+  } else {
+    sorted
+  }
+  let n = ordered.length()
+  let start = if offset < 0 { 0 } else if offset > n { n } else { offset }
+  let out_len = match limit {
+    Some(lim) => @verified.topk_slice_bounds_safe(n, offset, lim)
+    None => n - start
   }
   let out : Array[Array[@types.Value]] = []
-  let start = if offset < sorted.length() { offset } else { sorted.length() }
-  let end = match limit {
-    Some(lim) =>
-      if lim <= 0 {
-        start
-      } else {
-        let remaining = sorted.length() - start
-        if lim >= remaining {
-          sorted.length()
-        } else {
-          start + lim
-        }
-      }
-    None => sorted.length()
-  }
-  for i in start..<end {
-    out.push(sorted[i])
+  for i in 0..<out_len {
+    out.push(ordered[start + i])
   }
   out
 }
@@ -1436,6 +1894,7 @@ fn exec_merge_join_core(
   left_keys : Array[Int32],
   right_keys : Array[Int32],
   key_asc : Array[Bool],
+  left_arity : Int32,
   right_arity : Int32,
   residual : @plan.PExpr?,
   max_emitted_groups : Int32?,
@@ -1447,7 +1906,7 @@ fn exec_merge_join_core(
   // Fast Clustered Right-Lookup Merge Path (`O4_Cascades`+):
   // When `right` is a verified clustered-ascending `PSeqScan` on `right_keys[0]`,
   // stream/gallop directly into `rtbl.rows` at surviving `left` keys with early stop on Semi/Anti & Top-K!
-  if left_keys.length() == 1 && key_asc[0] {
+  if left_keys.length() == 1 && key_asc[0] && kind != Right && kind != Full {
     match right {
       PSeqScan(
         table_name=rt_name,
@@ -1600,7 +2059,7 @@ fn exec_merge_join_core(
               }
               matched = true
               match kind {
-                Inner | Cross | Left => {
+                Inner | Cross | Left | Right | Full => {
                   stats.tuples_evaluated += 1
                   out.push(combined)
                 }
@@ -1717,7 +2176,7 @@ fn exec_merge_join_core(
 
   // General Multi-Key / DESC / Non-Base-Scan MergeJoin
   let lrows = exec_plan_rows(left, outer_env, catalog, stats)
-  if lrows.is_empty() {
+  if lrows.is_empty() && kind != Right && kind != Full {
     return out
   }
   let rrows_raw = exec_plan_rows(right, outer_env, catalog, stats)
@@ -1733,10 +2192,18 @@ fn exec_merge_join_core(
     false
   }
   let rrows : Array[Array[@types.Value]] = []
-  for rr in rrows_raw {
+  let r_orig_idx : Array[Int32] = []
+  for r_idx in 0..<rrows_raw.length() {
+    let rr = rrows_raw[r_idx]
     if !has_null_slot(rr, right_keys) {
       rrows.push(rr)
+      r_orig_idx.push(r_idx)
     }
+  }
+  let r_matched : Array[Bool] = if kind == Right || kind == Full {
+    Array::make(rrows_raw.length(), false)
+  } else {
+    []
   }
   let nl = lrows.length()
   let nr = rrows.length()
@@ -1756,7 +2223,7 @@ fn exec_merge_join_core(
   while i < nl {
     let lr = lrows[i]
     if has_null_slot(lr, left_keys) {
-      if kind == Left {
+      if kind == Left || kind == Full {
         stats.tuples_evaluated += 1
         out.push(pad_right_nulls(lr, right_arity))
       } else if kind == Anti {
@@ -1787,8 +2254,11 @@ fn exec_merge_join_core(
       }
       if res_ok {
         matched = true
+        if kind == Right || kind == Full {
+          r_matched[r_orig_idx[jr]] = true
+        }
         match kind {
-          Inner | Cross | Left => {
+          Inner | Cross | Left | Right | Full => {
             stats.tuples_evaluated += 1
             out.push(combined)
           }
@@ -1804,7 +2274,7 @@ fn exec_merge_join_core(
     }
     if !matched {
       match kind {
-        Left => {
+        Left | Full => {
           stats.tuples_evaluated += 1
           out.push(pad_right_nulls(lr, right_arity))
         }
@@ -1816,6 +2286,14 @@ fn exec_merge_join_core(
       }
     }
     i += 1
+  }
+  if kind == Right || kind == Full {
+    for idx in 0..<rrows_raw.length() {
+      if !r_matched[idx] {
+        stats.tuples_evaluated += 1
+        out.push(pad_left_nulls(rrows_raw[idx], left_arity))
+      }
+    }
   }
   out
 }

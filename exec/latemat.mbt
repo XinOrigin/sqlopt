@@ -102,6 +102,7 @@ fn physical_arity(plan : @plan.PhysicalPlan) -> Int32 {
     | PLimit(input~, ..)
     | PVectorTier(input~, ..) => physical_arity(input)
     PProject(exprs~, ..) => exprs.length()
+    PWindow(input~, specs~, ..) => physical_arity(input) + specs.length()
     PNestedLoopJoin(kind~, left_arity~, right_arity~, ..)
     | PHashJoin(kind~, left_arity~, right_arity~, ..)
     | PMergeJoin(kind~, left_arity~, right_arity~, ..) =>
@@ -115,6 +116,7 @@ fn physical_arity(plan : @plan.PhysicalPlan) -> Int32 {
     PStreamAggregate(group_slots~, aggs~, ..) =>
       group_slots.length() + aggs.length()
     PDistinct(arity~, ..) => arity
+    PSetOp(arity~, ..) => arity
   }
 }
 
@@ -1156,9 +1158,11 @@ fn exec_latemat_scan_range(
   let ncols = col_indices.length()
   let proj_cols : Array[@types.ColVec] = []
   let proj_syns : Array[@types.ColSynopsis] = []
+  let col_types : Array[@types.DataType] = Array(capacity=ncols)
   for ci in col_indices {
     proj_cols.push(ct.cols[ci])
     proj_syns.push(ct.synopses[ci])
+    col_types.push(tbl.columns[ci].col_type)
   }
   if start_idx >= end_idx {
     return { len: 0, sel: Some([]), cols: proj_cols, }
@@ -1190,7 +1194,7 @@ fn exec_latemat_scan_range(
 
   let fast_preds : Array[FastColPred] = []
   for p in pushed_preds {
-    let fp = compile_fast_col_pred(p, proj_cols)
+    let fp = compile_fast_col_pred(p, proj_cols, col_types=Some(col_types))
     if fp is AlwaysFalse {
       return { len: 0, sel: Some([]), cols: proj_cols, }
     }
@@ -1353,6 +1357,74 @@ fn exec_latemat_scan_range(
           }
           _ => ()
         }
+      InSet(slot~, set~, has_unknown~, negated~) => {
+        let sel_buf = FixedArray::make(end_idx - start_idx, 0)
+        let sel_cnt = in_set_scan_direct(
+          set,
+          has_unknown,
+          negated,
+          proj_cols[slot],
+          start_idx,
+          end_idx,
+          cfg.zonemap_csr,
+          sel_buf,
+          stats,
+        )
+        return finalize_scan_batch(
+          { len: sel_cnt, sel: Some(sel_buf), cols: proj_cols, },
+          cfg.late_mat,
+          stats,
+        )
+      }
+      ColIsNull(slot~) | ColIsNotNull(slot~) => {
+        let want_null = fp0 is ColIsNull(..)
+        match proj_cols[slot] {
+          IntCol(valid~, has_nulls~, ..)
+          | FloatCol(valid~, has_nulls~, ..)
+          | BoolCol(valid~, has_nulls~, ..)
+          | StrCol(valid~, has_nulls~, ..) => {
+            if !has_nulls && want_null {
+              return { len: 0, sel: Some([]), cols: proj_cols, }
+            }
+            if !has_nulls {
+              let span = end_idx - start_idx
+              let matched = @verified.is_null_probe_complement(0, span)
+              stats.rows_scanned += @types.valid_word_count(span)
+              stats.logical_rows_scanned += span
+              if start_idx == 0 && end_idx == ct.nrows {
+                if !cfg.late_mat {
+                  stats.tuples_evaluated += @types.valid_word_count(ct.nrows)
+                }
+                return { len: matched, sel: None, cols: proj_cols, }
+              }
+              let sel_arr = FixedArray::make(matched, 0)
+              for i in 0..<matched {
+                sel_arr[i] = start_idx + i
+              }
+              return finalize_scan_batch(
+                { len: matched, sel: Some(sel_arr), cols: proj_cols, },
+                cfg.late_mat,
+                stats,
+              )
+            }
+            let (rows, words, matched) = collect_null_rows(
+              valid,
+              has_nulls,
+              ct.nrows,
+              start_idx,
+              end_idx,
+              want_null,
+            )
+            stats.rows_scanned += words
+            stats.logical_rows_scanned += matched
+            return finalize_scan_batch(
+              { len: matched, sel: Some(rows), cols: proj_cols, },
+              cfg.late_mat,
+              stats,
+            )
+          }
+        }
+      }
       _ => ()
     }
   } else if fast_preds.length() == 2 {
@@ -1443,7 +1515,8 @@ fn exec_latemat_scan_range(
     let w = base >> 6
     let mut block_rejected = false
     for fp in fast_preds {
-      if check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr) < 0 {
+      if check_fast_pred_synopsis(fp, proj_cols, proj_syns, w, cfg.zonemap_csr) <
+        0 {
         block_rejected = true
         break
       }
@@ -1472,7 +1545,13 @@ fn exec_latemat_scan_range(
       if mask == 0UL {
         break
       }
-      let zstat = check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr)
+      let zstat = check_fast_pred_synopsis(
+        fp,
+        proj_cols,
+        proj_syns,
+        w,
+        cfg.zonemap_csr,
+      )
       if zstat < 0 {
         mask = 0UL
         break
@@ -1505,7 +1584,7 @@ fn exec_latemat_scan_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              mask = if !has_nulls { 0UL } else { mask & valid[w].lnot() }
+              mask = mask & null_word_bits(valid, has_nulls, w, true)
           }
         ColIsNotNull(slot~) =>
           match proj_cols[slot] {
@@ -1513,9 +1592,7 @@ fn exec_latemat_scan_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              if has_nulls {
-                mask = mask & valid[w]
-              }
+              mask = mask & null_word_bits(valid, has_nulls, w, false)
           }
         StrEqDict(slot~, dict_id~) =>
           match proj_cols[slot] {
@@ -1618,6 +1695,15 @@ fn exec_latemat_scan_range(
             }
             _ => ()
           }
+        InSet(slot~, set~, has_unknown~, negated~) =>
+          mask = in_set_word_mask(
+            set,
+            has_unknown,
+            negated,
+            proj_cols[slot],
+            base,
+            mask,
+          )
         Fallback(pe) => {
           let empty_env : Map[@plan.ColId, @types.Value] = Map([])
           let mut rem = mask
@@ -1676,9 +1762,11 @@ fn exec_latemat_probe_int(
   let base_key_col = col_indices[key_slot]
   let proj_cols : Array[@types.ColVec] = []
   let proj_syns : Array[@types.ColSynopsis] = []
+  let col_types : Array[@types.DataType] = Array(capacity=col_indices.length())
   for ci in col_indices {
     proj_cols.push(ct.cols[ci])
     proj_syns.push(ct.synopses[ci])
+    col_types.push(tbl.columns[ci].col_type)
   }
   let (s0, e0) = compute_csr_scan_bounds(tbl, ct, scan_range, cfg.zonemap_csr)
   if build_len == 0 || s0 >= e0 {
@@ -1716,7 +1804,7 @@ fn exec_latemat_probe_int(
 
   let fast_preds : Array[FastColPred] = []
   for p in pushed_preds {
-    let fp = compile_fast_col_pred(p, proj_cols)
+    let fp = compile_fast_col_pred(p, proj_cols, col_types=Some(col_types))
     if fp is AlwaysFalse {
       return { len: 0, sel: Some([]), cols: proj_cols, }
     }
@@ -1887,7 +1975,14 @@ fn exec_latemat_bloom_range(
     }
     if !rejected {
       for fp in fast_preds {
-        if check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr) < 0 {
+        if check_fast_pred_synopsis(
+            fp,
+            proj_cols,
+            proj_syns,
+            w,
+            cfg.zonemap_csr,
+          ) <
+          0 {
           rejected = true
           break
         }
@@ -1930,7 +2025,13 @@ fn exec_latemat_bloom_range(
       if mask == 0UL {
         break
       }
-      let zstat = check_word_synopsis(fp, proj_syns, w, cfg.zonemap_csr)
+      let zstat = check_fast_pred_synopsis(
+        fp,
+        proj_cols,
+        proj_syns,
+        w,
+        cfg.zonemap_csr,
+      )
       if zstat < 0 {
         mask = 0UL
         break
@@ -2062,7 +2163,7 @@ fn exec_latemat_bloom_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              mask = if !has_nulls { 0UL } else { mask & valid[w].lnot() }
+              mask = mask & null_word_bits(valid, has_nulls, w, true)
           }
         ColIsNotNull(slot~) =>
           match proj_cols[slot] {
@@ -2070,10 +2171,17 @@ fn exec_latemat_bloom_range(
             | FloatCol(valid~, has_nulls~, ..)
             | BoolCol(valid~, has_nulls~, ..)
             | StrCol(valid~, has_nulls~, ..) =>
-              if has_nulls {
-                mask = mask & valid[w]
-              }
+              mask = mask & null_word_bits(valid, has_nulls, w, false)
           }
+        InSet(slot~, set~, has_unknown~, negated~) =>
+          mask = in_set_word_mask(
+            set,
+            has_unknown,
+            negated,
+            proj_cols[slot],
+            base,
+            mask,
+          )
         Fallback(pe) => {
           let empty_env : Map[@plan.ColId, @types.Value] = Map([])
           let mut r2 = mask
@@ -2202,9 +2310,16 @@ fn eval_fast_preds_row(
             }
           _ => ()
         }
-      ColIsNull(slot~) => if proj_cols[slot].is_valid(r_idx) { return false }
+      ColIsNull(slot~) =>
+        if !null_probe_truth(!proj_cols[slot].is_valid(r_idx), true) {
+          return false
+        }
       ColIsNotNull(slot~) =>
-        if !proj_cols[slot].is_valid(r_idx) {
+        if !null_probe_truth(!proj_cols[slot].is_valid(r_idx), false) {
+          return false
+        }
+      InSet(slot~, set~, has_unknown~, negated~) =>
+        if !in_set_pass_row(set, has_unknown, negated, proj_cols[slot], r_idx) {
           return false
         }
       Fallback(pe) => {
@@ -2268,6 +2383,144 @@ fn exec_col_plan_empty_schema(
 }
 
 ///|
+fn project_sel_batch(
+  sb : SelBatch,
+  exprs : Array[@plan.PExpr],
+  needed : FixedArray[Bool]?,
+  cfg : LatematCfg,
+  catalog : @types.Catalog,
+  stats : @types.ExecStats,
+) -> SelBatch raise @types.SqlOptError {
+  if sb.len == 0 {
+    return { len: 0, sel: None, cols: [], }
+  }
+  let mut all_slots = true
+  for pe in exprs {
+    if !(pe is PSlot(_)) {
+      all_slots = false
+      break
+    }
+  }
+  if all_slots {
+    let out_cols : Array[@types.ColVec] = []
+    for pe in exprs {
+      match pe {
+        PSlot(s) => out_cols.push(sb.cols[s])
+        _ => ()
+      }
+    }
+    if !cfg.late_mat {
+      stats.tuples_evaluated += @types.valid_word_count(sb.len)
+    }
+    return finalize_scan_batch(
+      { len: sb.len, sel: sb.sel, cols: out_cols, },
+      cfg.late_mat,
+      stats,
+    )
+  }
+  let mat = materialize_sel_batch(sb)
+  if !cfg.late_mat {
+    stats.tuples_evaluated += @types.valid_word_count(mat.len)
+  }
+  let out_cols : Array[@types.ColVec] = []
+  for j in 0..<exprs.length() {
+    if !slot_is_live(needed, j) {
+      out_cols.push(dead_col_vec())
+      continue
+    }
+    let pe = exprs[j]
+    match pe {
+      PSlot(s) => out_cols.push(mat.cols[s])
+      _ =>
+        match compile_fused_num_expr(pe, mat.cols) {
+          Some(fe) => {
+            let nwords = @types.valid_word_count(mat.len)
+            if fe.is_int_type() {
+              let idata = FixedArray::make(mat.len, 0)
+              if !fe.can_be_null() {
+                for i in 0..<mat.len {
+                  idata[i] = eval_fused_nonnull(fe, i).to_int()
+                }
+                out_cols.push(
+                  IntCol(
+                    data=idata,
+                    valid=FixedArray::make(nwords, 0xffffffffffffffffUL),
+                    has_nulls=false,
+                  ),
+                )
+              } else {
+                let v = FixedArray::make(nwords, 0UL)
+                let mut hn = false
+                for i in 0..<mat.len {
+                  let (fv, ok) = eval_fused_checked(fe, i)
+                  if ok {
+                    idata[i] = fv.to_int()
+                    set_valid_bit(v, i)
+                  } else {
+                    hn = true
+                  }
+                }
+                out_cols.push(IntCol(data=idata, valid=v, has_nulls=hn))
+              }
+            } else {
+              let fdata = FixedArray::make(mat.len, 0.0)
+              if !fe.can_be_null() {
+                for i in 0..<mat.len {
+                  fdata[i] = eval_fused_nonnull(fe, i)
+                }
+                out_cols.push(
+                  FloatCol(
+                    data=fdata,
+                    valid=FixedArray::make(nwords, 0xffffffffffffffffUL),
+                    has_nulls=false,
+                  ),
+                )
+              } else {
+                let v = FixedArray::make(nwords, 0UL)
+                let mut hn = false
+                for i in 0..<mat.len {
+                  let (fv, ok) = eval_fused_checked(fe, i)
+                  if ok {
+                    fdata[i] = fv
+                    set_valid_bit(v, i)
+                  } else {
+                    hn = true
+                  }
+                }
+                out_cols.push(FloatCol(data=fdata, valid=v, has_nulls=hn))
+              }
+            }
+          }
+          None => {
+            let rows = batch_to_rows(mat)
+            let empty_env : Map[@plan.ColId, @types.Value] = Map([])
+            let m = exprs.length()
+            let prows : Array[Array[@types.Value]] = Array::make(mat.len, [])
+            for r in 0..<mat.len {
+              let pr = Array::make(m, @types.Value::Null)
+              for jj in 0..<m {
+                if slot_is_live(needed, jj) {
+                  pr[jj] = eval_pexpr(
+                    exprs[jj],
+                    rows[r],
+                    empty_env,
+                    catalog,
+                    stats,
+                  )
+                }
+              }
+              prows[r] = pr
+            }
+            let fb = rows_to_batch(prows)
+            return { len: fb.len, sel: None, cols: fb.cols, }
+          }
+        }
+    }
+  }
+  { len: mat.len, sel: None, cols: out_cols, }
+}
+
+///|
 fn exec_latemat_plan(
   cfg : LatematCfg,
   plan : @plan.PhysicalPlan,
@@ -2307,7 +2560,7 @@ fn exec_latemat_plan(
       right_arity~,
       residual=None,
       ..
-    ) if kind != Cross => {
+    ) if kind != Cross && kind != Right && kind != Full => {
       let l_needed = FixedArray::make(left_arity, false)
       if lk_slot >= 0 && lk_slot < left_arity {
         l_needed[lk_slot] = true
@@ -2389,9 +2642,13 @@ fn exec_latemat_plan(
                       )
                       let r_proj_cols : Array[@types.ColVec] = []
                       let r_proj_syns : Array[@types.ColSynopsis] = []
+                      let r_col_types : Array[@types.DataType] = Array(
+                        capacity=col_indices.length(),
+                      )
                       for ci in col_indices {
                         r_proj_cols.push(rct.cols[ci])
                         r_proj_syns.push(rct.synopses[ci])
+                        r_col_types.push(rtbl.columns[ci].col_type)
                       }
                       if s0 >= e0 {
                         return { len: 0, sel: None, cols: [], }
@@ -2399,7 +2656,11 @@ fn exec_latemat_plan(
                       let r_fast_preds : Array[FastColPred] = []
                       let mut r_always_false = false
                       for p in pushed_preds {
-                        let fp = compile_fast_col_pred(p, r_proj_cols)
+                        let fp = compile_fast_col_pred(
+                          p,
+                          r_proj_cols,
+                          col_types=Some(r_col_types),
+                        )
                         if fp is AlwaysFalse {
                           r_always_false = true
                           break
@@ -3552,7 +3813,7 @@ fn exec_latemat_plan(
       left_arity~,
       residual=None,
       ..
-    ) if rsr.base_col == r_cols[rk_slot] =>
+    ) if rsr.base_col == r_cols[rk_slot] && kind != Right && kind != Full =>
       exec_latemat_merge_join(
         cfg,
         plan,
@@ -3672,141 +3933,45 @@ fn exec_latemat_plan(
       )
     }
     PProject(input~, exprs~, ..) => {
-      let in_arity = physical_arity(input)
-      let child_needed = FixedArray::make(in_arity, false)
-      for j in 0..<exprs.length() {
-        if slot_is_live(needed, j) {
-          mark_pexpr_slots(exprs[j], child_needed)
-        }
-      }
-      let sb = exec_latemat_plan(cfg, input, Some(child_needed), catalog, stats)
-      if sb.len == 0 {
-        return { len: 0, sel: None, cols: [], }
-      }
-      let mut all_slots = true
-      for pe in exprs {
-        if !(pe is PSlot(_)) {
-          all_slots = false
-          break
-        }
-      }
-      if all_slots {
-        let out_cols : Array[@types.ColVec] = []
-        for pe in exprs {
-          match pe {
-            PSlot(s) => out_cols.push(sb.cols[s])
-            _ => ()
+      let chain : Array[(Array[@plan.PExpr], FixedArray[Bool]?)] = []
+      let mut cur_input = input
+      let mut cur_exprs = exprs
+      let mut cur_needed = needed
+      let mut done = false
+      let mut base_sb : SelBatch = { len: 0, sel: None, cols: [], }
+      while !done {
+        let in_arity = physical_arity(cur_input)
+        let child_needed = FixedArray::make(in_arity, false)
+        for j in 0..<cur_exprs.length() {
+          if slot_is_live(cur_needed, j) {
+            mark_pexpr_slots(cur_exprs[j], child_needed)
           }
         }
-        if !cfg.late_mat {
-          stats.tuples_evaluated += @types.valid_word_count(sb.len)
-        }
-        return finalize_scan_batch(
-          { len: sb.len, sel: sb.sel, cols: out_cols, },
-          cfg.late_mat,
-          stats,
-        )
-      }
-      let mat = materialize_sel_batch(sb)
-      if !cfg.late_mat {
-        stats.tuples_evaluated += @types.valid_word_count(mat.len)
-      }
-      let out_cols : Array[@types.ColVec] = []
-      for j in 0..<exprs.length() {
-        if !slot_is_live(needed, j) {
-          out_cols.push(dead_col_vec())
-          continue
-        }
-        let pe = exprs[j]
-        match pe {
-          PSlot(s) => out_cols.push(mat.cols[s])
-          _ =>
-            match compile_fused_num_expr(pe, mat.cols) {
-              Some(fe) => {
-                let nwords = @types.valid_word_count(mat.len)
-                if fe.is_int_type() {
-                  let idata = FixedArray::make(mat.len, 0)
-                  if !fe.can_be_null() {
-                    for i in 0..<mat.len {
-                      idata[i] = eval_fused_nonnull(fe, i).to_int()
-                    }
-                    out_cols.push(
-                      IntCol(
-                        data=idata,
-                        valid=FixedArray::make(nwords, 0xffffffffffffffffUL),
-                        has_nulls=false,
-                      ),
-                    )
-                  } else {
-                    let v = FixedArray::make(nwords, 0UL)
-                    let mut hn = false
-                    for i in 0..<mat.len {
-                      let (fv, ok) = eval_fused_checked(fe, i)
-                      if ok {
-                        idata[i] = fv.to_int()
-                        set_valid_bit(v, i)
-                      } else {
-                        hn = true
-                      }
-                    }
-                    out_cols.push(IntCol(data=idata, valid=v, has_nulls=hn))
-                  }
-                } else {
-                  let fdata = FixedArray::make(mat.len, 0.0)
-                  if !fe.can_be_null() {
-                    for i in 0..<mat.len {
-                      fdata[i] = eval_fused_nonnull(fe, i)
-                    }
-                    out_cols.push(
-                      FloatCol(
-                        data=fdata,
-                        valid=FixedArray::make(nwords, 0xffffffffffffffffUL),
-                        has_nulls=false,
-                      ),
-                    )
-                  } else {
-                    let v = FixedArray::make(nwords, 0UL)
-                    let mut hn = false
-                    for i in 0..<mat.len {
-                      let (fv, ok) = eval_fused_checked(fe, i)
-                      if ok {
-                        fdata[i] = fv
-                        set_valid_bit(v, i)
-                      } else {
-                        hn = true
-                      }
-                    }
-                    out_cols.push(FloatCol(data=fdata, valid=v, has_nulls=hn))
-                  }
-                }
-              }
-              None => {
-                let rows = batch_to_rows(mat)
-                let empty_env : Map[@plan.ColId, @types.Value] = Map([])
-                let m = exprs.length()
-                let prows : Array[Array[@types.Value]] = Array::make(mat.len, [])
-                for r in 0..<mat.len {
-                  let pr = Array::make(m, @types.Value::Null)
-                  for jj in 0..<m {
-                    if slot_is_live(needed, jj) {
-                      pr[jj] = eval_pexpr(
-                        exprs[jj],
-                        rows[r],
-                        empty_env,
-                        catalog,
-                        stats,
-                      )
-                    }
-                  }
-                  prows[r] = pr
-                }
-                let fb = rows_to_batch(prows)
-                return { len: fb.len, sel: None, cols: fb.cols, }
-              }
-            }
+        chain.push((cur_exprs, cur_needed))
+        match cur_input {
+          PProject(input=inner_in, exprs=inner_exprs, ..) => {
+            cur_input = inner_in
+            cur_exprs = inner_exprs
+            cur_needed = Some(child_needed)
+          }
+          _ => {
+            base_sb = exec_latemat_plan(
+              cfg,
+              cur_input,
+              Some(child_needed),
+              catalog,
+              stats,
+            )
+            done = true
+          }
         }
       }
-      { len: mat.len, sel: None, cols: out_cols, }
+      let mut out_sb = base_sb
+      for i in 0..<chain.length() {
+        let pair = chain[chain.length() - 1 - i]
+        out_sb = project_sel_batch(out_sb, pair.0, pair.1, cfg, catalog, stats)
+      }
+      out_sb
     }
     PLimit(
       input=PProject(
@@ -3817,7 +3982,7 @@ fn exec_latemat_plan(
       limit=Some(lim),
       offset~,
       cost=lc,
-    ) if lim >= 0 && offset >= 0 && lim <= 64 && offset <= 64 - lim => {
+    ) if lim >= 0 && offset >= 0 => {
       let mut proj_all_slots = true
       for pe in exprs {
         if !(pe is PSlot(_)) {
@@ -3849,9 +4014,8 @@ fn exec_latemat_plan(
         catalog,
         stats,
       )
-      let start = if offset < sb.len { offset } else { sb.len }
-      let end = if start + lim < sb.len { start + lim } else { sb.len }
-      let out_n = end - start
+      let start = if offset > sb.len { sb.len } else { offset }
+      let out_n = @verified.topk_slice_bounds_safe(sb.len, offset, lim)
       let out_sel = FixedArray::make(out_n, 0)
       for i in 0..<out_n {
         out_sel[i] = phys_idx(sb.sel, start + i)
@@ -3863,7 +4027,7 @@ fn exec_latemat_plan(
       limit=Some(lim),
       offset~,
       ..
-    ) if lim >= 0 && offset >= 0 && lim <= 64 && offset <= 64 - lim => {
+    ) if lim >= 0 && offset >= 0 => {
       let in_arity = physical_arity(sort_child)
       let child_needed = clone_or_all_needed(needed, in_arity)
       for it in items {
@@ -3876,8 +4040,11 @@ fn exec_latemat_plan(
         catalog,
         stats,
       )
-      let k = offset + lim
-      if sb.len == 0 || lim == 0 || offset >= sb.len {
+      if sb.len == 0 || lim == 0 {
+        return { len: 0, sel: None, cols: [], }
+      }
+      let out_len = @verified.topk_slice_bounds_safe(sb.len, offset, lim)
+      if out_len <= 0 {
         return { len: 0, sel: None, cols: [], }
       }
       let mut all_slots = true
@@ -3889,50 +4056,18 @@ fn exec_latemat_plan(
         }
       }
       if all_slots {
-        let cap = if k < sb.len { k } else { sb.len }
-        let top_phys = FixedArray::make(cap, 0)
-        let mut top_len = 0
-        for i in 0..<sb.len {
-          let pi = phys_idx(sb.sel, i)
-          if top_len < cap {
-            let mut pos = top_len
-            while pos > 0 &&
-                  cmp_multi_slots(sb.cols, slots, items, pi, top_phys[pos - 1]) <
-                  0 {
-              top_phys[pos] = top_phys[pos - 1]
-              pos -= 1
-            }
-            top_phys[pos] = pi
-            top_len += 1
-          } else if cmp_multi_slots(
-              sb.cols,
-              slots,
-              items,
-              pi,
-              top_phys[cap - 1],
-            ) <
-            0 {
-            let mut pos = cap - 1
-            while pos > 0 &&
-                  cmp_multi_slots(sb.cols, slots, items, pi, top_phys[pos - 1]) <
-                  0 {
-              top_phys[pos] = top_phys[pos - 1]
-              pos -= 1
-            }
-            top_phys[pos] = pi
-          }
-        }
+        let out_sel = topk_select_slots(
+          sb.cols,
+          slots,
+          items,
+          sb.sel,
+          sb.len,
+          offset,
+          lim,
+        )
         stats.sort_comparisons += @types.valid_word_count(sb.len)
         stats.logical_sort_cmps += sb.len
-        let out_n = top_len - offset
-        if out_n <= 0 {
-          return { len: 0, sel: None, cols: [], }
-        }
-        let out_sel = FixedArray::make(out_n, 0)
-        for i in 0..<out_n {
-          out_sel[i] = top_phys[offset + i]
-        }
-        return { len: out_n, sel: Some(out_sel), cols: sb.cols, }
+        return { len: out_len, sel: Some(out_sel), cols: sb.cols, }
       }
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
       { len: fb.len, sel: None, cols: fb.cols, }
@@ -3956,35 +4091,11 @@ fn exec_latemat_plan(
         }
       }
       if all_slots {
-        if sb.len <= 32 {
-          let out_sel = FixedArray::make(sb.len, 0)
-          out_sel[0] = phys_idx(sb.sel, 0)
-          for i in 1..<sb.len {
-            let pi = phys_idx(sb.sel, i)
-            let mut pos = i
-            while pos > 0 &&
-                  cmp_multi_slots(sb.cols, slots, items, pi, out_sel[pos - 1]) <
-                  0 {
-              out_sel[pos] = out_sel[pos - 1]
-              pos -= 1
-            }
-            out_sel[pos] = pi
-          }
-          stats.sort_comparisons += @types.valid_word_count(sb.len)
-          stats.logical_sort_cmps += sb.len
-          return { len: sb.len, sel: Some(out_sel), cols: sb.cols, }
-        }
-        let ord : Array[Int32] = Array::make(sb.len, 0)
-        for i in 0..<sb.len {
-          ord[i] = phys_idx(sb.sel, i)
-        }
-        ord.sort_by((pa, pb) => cmp_multi_slots(sb.cols, slots, items, pa, pb))
+        let out_sel = topk_sort_sel_phys(sb.sel, sb.len, (pa, pb) => {
+          cmp_multi_slots(sb.cols, slots, items, pa, pb)
+        })
         stats.sort_comparisons += @types.valid_word_count(sb.len)
         stats.logical_sort_cmps += sb.len
-        let out_sel = FixedArray::make(sb.len, 0)
-        for i in 0..<sb.len {
-          out_sel[i] = ord[i]
-        }
         return { len: sb.len, sel: Some(out_sel), cols: sb.cols, }
       }
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
@@ -4009,6 +4120,10 @@ fn exec_latemat_plan(
         out_sel[i] = phys_idx(sb.sel, start + i)
       }
       { len: out_len, sel: Some(out_sel), cols: sb.cols, }
+    }
+    PWindow(..) => {
+      let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
+      { len: fb.len, sel: None, cols: fb.cols, }
     }
     _ => {
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
@@ -4076,12 +4191,16 @@ fn exec_latemat_merge_join(
   }
   let (r_start, r_end) = compute_col_scan_bounds(rtbl, rct, Some(rsr))
   let r_proj_cols : Array[@types.ColVec] = []
+  let r_col_types : Array[@types.DataType] = Array(capacity=r_cols.length())
   for ci in r_cols {
     r_proj_cols.push(rct.cols[ci])
+    r_col_types.push(rtbl.columns[ci].col_type)
   }
   let r_fast_preds : Array[FastColPred] = []
   for p in r_preds {
-    r_fast_preds.push(compile_fast_col_pred(p, r_proj_cols))
+    r_fast_preds.push(
+      compile_fast_col_pred(p, r_proj_cols, col_types=Some(r_col_types)),
+    )
   }
 
   let lb = match (max_groups, left) {
@@ -4812,7 +4931,10 @@ fn exec_latemat_stream_agg(
         residual=None,
         ..
       ),
-    ) if lk_slot == gslot && rsr.base_col == r_cols[rk_slot] =>
+    ) if lk_slot == gslot &&
+      rsr.base_col == r_cols[rk_slot] &&
+      kind != Right &&
+      kind != Full =>
       exec_latemat_merge_join(
         cfg,
         input,

@@ -916,6 +916,8 @@ pub fn estimate_join_cardinality(
       Semi => lr * clamp_sel(rr * res_sel)
       Anti => lr * clamp_sel(1.0 - rr * res_sel)
       Left => if raw < lr { lr } else { raw }
+      Right => if raw < rr { rr } else { raw }
+      Full => if raw < lr + rr { lr + rr } else { raw }
       _ => if raw < 0.5 { 0.5 } else { raw }
     }
   }
@@ -965,6 +967,8 @@ pub fn estimate_join_cardinality(
   let est = match kind {
     Inner => inner_rows
     Left => if inner_rows < lr { lr } else { inner_rows }
+    Right => if inner_rows < rr { rr } else { inner_rows }
+    Full => if inner_rows < lr + rr { lr + rr } else { inner_rows }
     Semi => {
       let match_prob = clamp_sel(
         (if eff_ndv_r < 0.5 { 0.5 } else { eff_ndv_r }) * eq_sel * res_sel,

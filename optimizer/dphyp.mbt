@@ -31,6 +31,14 @@ pub fn pushdown_semi_anti_joins(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
       let c = pushdown_semi_anti_joins(input)
       LSort(input=c, items~, out_cols=c.schema().copy())
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let c = pushdown_semi_anti_joins(input)
+      if physical_equal(c, input) {
+        plan
+      } else {
+        LWindow(input=c, specs~, out_cols~)
+      }
+    }
     LDistinct(input~, ..) => {
       let c = pushdown_semi_anti_joins(input)
       LDistinct(input=c, out_cols=c.schema().copy())
@@ -38,6 +46,14 @@ pub fn pushdown_semi_anti_joins(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
     LLimit(input~, limit~, offset~, ..) => {
       let c = pushdown_semi_anti_joins(input)
       LLimit(input=c, limit~, offset~, out_cols=c.schema().copy())
+    }
+    LSetOp(first~, ops~, out_cols~) => {
+      let nf = pushdown_semi_anti_joins(first)
+      let nops : Array[(@sql.SetOpKind, @plan.LogicalPlan)] = []
+      for pair in ops {
+        nops.push((pair.0, pushdown_semi_anti_joins(pair.1)))
+      }
+      LSetOp(first=nf, ops=nops, out_cols~)
     }
     LJoin(left~, right~, kind~, cond~, ..) => {
       let l = pushdown_semi_anti_joins(left)
@@ -119,14 +135,7 @@ pub fn pushdown_semi_anti_joins(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
       let new_out : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         l.schema().copy()
       } else {
-        let comb : Array[@plan.ColMeta] = []
-        for c in l.schema() {
-          comb.push(c)
-        }
-        for c in r.schema() {
-          comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-        }
-        comb
+        combine_join_schemas_kind(l.schema(), r.schema(), kind)
       }
       LJoin(left=l, right=r, kind~, cond~, out_cols=new_out)
     }
@@ -773,14 +782,7 @@ pub fn lower_dphyp_cbo(
       let out_sch : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         lsch
       } else {
-        let comb : Array[@plan.ColMeta] = []
-        for c in lsch {
-          comb.push(c)
-        }
-        for c in rsch {
-          comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-        }
-        comb
+        combine_join_schemas_kind(lsch, rsch, kind)
       }
       (jp, out_sch, c1 + c2 + 1)
     }
@@ -855,6 +857,40 @@ pub fn lower_dphyp_cbo(
       }
       (PSort(input=child, items=pitems, cost~), c_sch, memo_cnt)
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let (child, c_sch, memo_cnt) = lower_dphyp_cbo(input, catalog, stats)
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(@plan.compile_pexpr(a, c_sch, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(@plan.compile_pexpr(p, c_sch, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          pord.push({
+            expr: @plan.compile_pexpr(o.expr, c_sch, rec_sub),
+            asc: o.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.cost()
+      let cost : @plan.PlanCost = {
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      }
+      (PWindow(input=child, specs=pspecs, cost~), out_cols, memo_cnt)
+    }
     LDistinct(input~, ..) => {
       let (child, c_sch, memo_cnt) = lower_dphyp_cbo(input, catalog, stats)
       let cc = child.cost()
@@ -884,6 +920,26 @@ pub fn lower_dphyp_cbo(
       }
       let cost : @plan.PlanCost = { est_rows, total_cost: cc.total_cost, }
       (PLimit(input=child, limit~, offset~, cost~), c_sch, memo_cnt)
+    }
+    LSetOp(first~, ops~, out_cols~) => {
+      let (fp, fsch, c1) = lower_dphyp_cbo(first, catalog, stats)
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = fp.cost().total_cost
+      let mut est_rows = fp.cost().est_rows
+      let mut memo_cnt = c1
+      for pair in ops {
+        let (bp, _, bc) = lower_dphyp_cbo(pair.1, catalog, stats)
+        total_cost += bp.cost().total_cost
+        est_rows += bp.cost().est_rows
+        memo_cnt += bc
+        bphys.push((pair.0, bp))
+      }
+      let cost : @plan.PlanCost = { est_rows, total_cost, }
+      (
+        PSetOp(first=fp, ops=bphys, arity=out_cols.length(), cost~),
+        fsch,
+        memo_cnt,
+      )
     }
   }
 }

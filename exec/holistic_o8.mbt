@@ -167,6 +167,7 @@ fn bind_cpred(bp : HBoundPred) -> CPred? {
       Some({ ..empty_cpred(), tag: 7, valid, has_nulls, })
     BPColIsNotNull(valid~, has_nulls~) =>
       Some({ ..empty_cpred(), tag: 8, valid, has_nulls, })
+    BPInSet(..) => None
     BPFallback(..) => None
   }
 }
@@ -247,11 +248,16 @@ fn eval_cpreds(ps : FixedArray[CPred], r : Int32) -> Bool {
         return false
       }
       let d = ps.unsafe_get(i).data_i.unsafe_get(r)
+      let in_range = @verified.like_prefix_range_check(
+        0,
+        ps.unsafe_get(i).rhs_did,
+        d,
+      )
       if ps.unsafe_get(i).is_lt {
-        if d >= ps.unsafe_get(i).rhs_did {
+        if !in_range {
           return false
         }
-      } else if d < ps.unsafe_get(i).rhs_did {
+      } else if in_range {
         return false
       }
     } else if t == 6 {

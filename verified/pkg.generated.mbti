@@ -22,6 +22,22 @@ pub fn direct_hash_offset_safe(Int32, Int32, Int32) -> Int32
 
 pub fn hash_chain_step_terminates(Int32, FixedArray[Int32], Int32) -> Int32
 
+pub fn in_list_3vl_result(Bool, Bool, Bool) -> Int32
+
+pub fn in_list_find_verified(FixedArray[Int32], Int32) -> Int32
+
+pub fn in_list_hash_probe_slot(Int32, Int32, Int32) -> Int32
+
+pub fn is_null_probe_3vl(Bool, Bool) -> Int32
+
+pub fn is_null_probe_complement(Int32, Int32) -> Int32
+
+pub fn like_not_prefix_3vl(Bool, Bool) -> Int32
+
+pub fn like_prefix_range_check(Int32, Int32, Int32) -> Bool
+
+pub fn like_prefix_successor(Int32) -> Int32
+
 pub fn lower_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
 
 pub fn null_abs_and(Int32, Int32) -> Int32
@@ -40,6 +56,10 @@ pub fn pk_scan_window_contains(Int32, Int32, Int32, Int32) -> Bool
 
 pub fn semi_join_card_bound(Int32, Int32, Int32) -> Int32
 
+pub fn set_op_merge_remaining(Int32, Int32, Bool) -> Int32
+
+pub fn set_op_union_all_len(Int32, Int32) -> Int32
+
 pub fn sorted_dict_cmp_le_threshold(Int32, Int32, Bool, Int32) -> Bool
 
 pub fn sorted_dict_cmp_lt_threshold(Int32, Int32, Int32) -> Bool
@@ -50,9 +70,23 @@ pub fn swar_word_bit_range(Int32, Int32, Int32) -> Int32
 
 pub fn topk_heap_accept(Int32, Int32, Bool) -> Bool
 
+pub fn topk_heap_capacity(Int32, Int32, Int32) -> Int32
+
+pub fn topk_heap_child_index(Int32, Int32) -> Int32
+
+pub fn topk_heap_next_len(Int32, Int32, Bool) -> Int32
+
 pub fn topk_slice_bounds_safe(Int32, Int32, Int32) -> Int32
 
 pub fn upper_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
+
+pub fn window_frame_end(Int32, Int32, Int32) -> Int32
+
+pub fn window_partition_len(Int32, Int32, Int32) -> Int32
+
+pub fn window_rank_advance(Int32, Int32) -> Int32
+
+pub fn window_row_number_next(Int32, Int32) -> Int32
 
 pub fn zonemap_int_classify(Int32, Int32, Int32, Int32) -> Int32
 

@@ -122,6 +122,18 @@ pub fn lower_baseline_physical(
           } else {
             raw_pairs * sel
           }
+        Right =>
+          if raw_pairs * sel < rc.est_rows {
+            rc.est_rows
+          } else {
+            raw_pairs * sel
+          }
+        Full =>
+          if raw_pairs * sel < lc.est_rows + rc.est_rows {
+            lc.est_rows + rc.est_rows
+          } else {
+            raw_pairs * sel
+          }
         _ => raw_pairs * sel
       }
       let cost : @plan.PlanCost = {
@@ -196,6 +208,41 @@ pub fn lower_baseline_physical(
       }
       PSort(input=child, items=pitems, cost~)
     }
+    LWindow(input~, specs~, ..) => {
+      let child = lower_baseline_physical(input, catalog, stats)
+      let in_schema = input.schema()
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(@plan.compile_pexpr(a, in_schema, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(@plan.compile_pexpr(p, in_schema, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          pord.push({
+            expr: @plan.compile_pexpr(o.expr, in_schema, rec_sub),
+            asc: o.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.cost()
+      let cost : @plan.PlanCost = {
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      }
+      PWindow(input=child, specs=pspecs, cost~)
+    }
     LDistinct(input~, out_cols~) => {
       let child = lower_baseline_physical(input, catalog, stats)
       let cc = child.cost()
@@ -225,6 +272,20 @@ pub fn lower_baseline_physical(
       }
       let cost : @plan.PlanCost = { est_rows, total_cost: cc.total_cost, }
       PLimit(input=child, limit~, offset~, cost~)
+    }
+    LSetOp(first~, ops~, out_cols~) => {
+      let fphys = lower_baseline_physical(first, catalog, stats)
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = fphys.cost().total_cost
+      let mut est_rows = fphys.cost().est_rows
+      for pair in ops {
+        let bp = lower_baseline_physical(pair.1, catalog, stats)
+        total_cost += bp.cost().total_cost
+        est_rows += bp.cost().est_rows
+        bphys.push((pair.0, bp))
+      }
+      let cost : @plan.PlanCost = { est_rows, total_cost, }
+      PSetOp(first=fphys, ops=bphys, arity=out_cols.length(), cost~)
     }
   }
 }

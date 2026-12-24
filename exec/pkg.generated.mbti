@@ -8,6 +8,10 @@ import {
 }
 
 // Values
+pub fn col_null_count(@types.ColTable, Int32) -> Int32
+
+pub fn collect_null_rows(FixedArray[UInt64], Bool, Int32, Int32, Int32, Bool) -> (FixedArray[Int32], Int32, Int32)
+
 pub fn combine_set_op_rows(Array[Array[@types.Value]], Array[Array[@types.Value]], @sql.SetOpKind, @types.ExecStats) -> Array[Array[@types.Value]]
 
 pub fn eval_binary_values(@sql.BinOp, @types.Value, @types.Value) -> @types.Value raise @types.SqlOptError
@@ -28,15 +32,35 @@ pub fn execute_latemat_physical(@plan.PhysicalPlan, Array[String], @types.Catalo
 
 pub fn execute_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
 
+pub fn execute_set_op_chain(Array[Array[Array[@types.Value]]], Array[@sql.SetOpKind], @types.ExecStats) -> Array[Array[@types.Value]]
+
+pub fn in_list_eval_int_literals(Array[@plan.PExpr], Int32, Bool) -> Bool?
+
 pub fn match_like(String, String) -> Bool
 
 pub fn plan_uses_columnar(@plan.PhysicalPlan) -> Bool
 
+pub fn set_op_merge_step(Int32, Int32, Bool) -> Int32
+
+pub fn set_op_total_len(Int32, Int32) -> Int32
+
 pub fn sort_limit_set_op_rows(Array[Array[@types.Value]], Array[@plan.SetOpOrderItem], Int32?, Int32, @types.ExecStats) -> Array[Array[@types.Value]]
+
+pub fn topk_capacity_safe(Int32, Int32, Int32) -> Int32
+
+pub fn topk_heap_select(Int32, Int32, (Int32, Int32) -> Bool) -> Array[Int32]
+
+pub fn topk_select_slots(Array[@types.ColVec], Array[Int32], Array[@plan.PSortItem], FixedArray[Int32]?, Int32, Int32, Int32) -> FixedArray[Int32]
+
+pub fn topk_sort_gids(Array[Int32], Int32, Int32, Int32?, (Int32, Int32) -> Int32) -> Array[Int32]
+
+pub fn topk_sort_sel_phys(FixedArray[Int32]?, Int32, (Int32, Int32) -> Int32) -> FixedArray[Int32]
 
 pub fn tribool_to_value(@types.TriBool) -> @types.Value
 
 pub fn value_to_tribool(@types.Value) -> @types.TriBool
+
+pub fn window_rank_next(Int32, Int32) -> Int32
 
 // Errors
 

@@ -41,6 +41,24 @@ pub fn eval_pexpr(
         Float(v) => Float(-v)
         _ => raise @types.ExecError("Unary '-' requires numeric operand")
       }
+    PUnary(op=Not, PBinary(op=Like, l, r)) => {
+      let lv = eval_pexpr(l, row, outer_env, catalog, stats)
+      let rv = eval_pexpr(r, row, outer_env, catalog, stats)
+      let is_null = lv is Null || rv is Null
+      let matched = if is_null {
+        false
+      } else {
+        match (lv, rv) {
+          (Str(s), Str(pat)) => match_like(s, pat)
+          _ => raise @types.ExecError("LIKE requires string operands")
+        }
+      }
+      match @verified.like_not_prefix_3vl(matched, is_null) {
+        0 => Bool(false)
+        1 => Bool(true)
+        _ => Null
+      }
+    }
     PUnary(op=Not, e) => {
       let tb = value_to_tribool(eval_pexpr(e, row, outer_env, catalog, stats))
       tribool_to_value(tb.not())
@@ -74,6 +92,14 @@ pub fn eval_pexpr(
       let lhs = eval_pexpr(e, row, outer_env, catalog, stats)
       if lhs is Null {
         return Null
+      }
+      match lhs {
+        Int(x) =>
+          match in_list_eval_int_literals(list, x, negated) {
+            Some(b) => return Bool(b)
+            None => ()
+          }
+        _ => ()
       }
       let mut saw_unknown = false
       for item in list {

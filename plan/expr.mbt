@@ -136,6 +136,28 @@ pub(all) struct BoundSortItem {
 }
 
 ///|
+/// Bound window function specification over logical expressions.
+#derive(@debug.Debug)
+pub(all) struct WindowSpec {
+  out_col : ColId
+  func : @sql.WindowFunc
+  arg : BExpr?
+  partition_by : Array[BExpr]
+  order_by : Array[BoundSortItem]
+}
+
+///|
+/// Physical window function specification over compiled tuple slots.
+#valtype
+#derive(@debug.Debug)
+pub(all) struct PWindowSpec {
+  func : @sql.WindowFunc
+  arg : PExpr?
+  partition_by : Array[PExpr]
+  order_by : Array[PSortItem]
+}
+
+///|
 /// Slot-compiled physical expression for fast zero-map-lookup tuple evaluation.
 #derive(@debug.Debug)
 pub(all) enum PExpr {
@@ -364,8 +386,29 @@ pub fn collect_outer_cols_in_plan(
         collect_outer_cols_in_expr(it.expr, out)
       }
     }
+    LWindow(input~, specs~, ..) => {
+      collect_outer_cols_in_plan(input, out)
+      for spec in specs {
+        match spec.arg {
+          Some(a) => collect_outer_cols_in_expr(a, out)
+          None => ()
+        }
+        for p in spec.partition_by {
+          collect_outer_cols_in_expr(p, out)
+        }
+        for it in spec.order_by {
+          collect_outer_cols_in_expr(it.expr, out)
+        }
+      }
+    }
     LDistinct(input~, ..) | LLimit(input~, ..) =>
       collect_outer_cols_in_plan(input, out)
+    LSetOp(first~, ops~, ..) => {
+      collect_outer_cols_in_plan(first, out)
+      for pair in ops {
+        collect_outer_cols_in_plan(pair.1, out)
+      }
+    }
   }
 }
 
@@ -542,12 +585,12 @@ pub fn match_like(text : String, pattern : String) -> Bool {
   let mut star_pi = -1
   let mut match_si = 0
   while si < sn {
-    if pi < pn && (p[pi] == '_' || p[pi] == s[si]) {
-      si += 1
-      pi += 1
-    } else if pi < pn && p[pi] == '%' {
+    if pi < pn && p[pi] == '%' {
       star_pi = pi
       match_si = si
+      pi += 1
+    } else if pi < pn && (p[pi] == '_' || p[pi] == s[si]) {
+      si += 1
       pi += 1
     } else if star_pi >= 0 {
       pi = star_pi + 1

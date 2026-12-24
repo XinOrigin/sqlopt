@@ -38,6 +38,10 @@ pub fn format_logical_plan(LogicalPlan, Map[ColId, String]) -> String
 
 pub fn format_physical_plan(PhysicalPlan) -> String
 
+pub let inlist_hash_threshold : Int32
+
+pub fn inlist_literal_values(Array[PExpr]) -> Array[@types.Value]?
+
 pub fn match_like(String, String) -> Bool
 
 pub fn split_conjuncts(BExpr, Array[BExpr]) -> Unit
@@ -181,6 +185,7 @@ pub(all) enum HPredIR {
   PColIsNotNull(base_col~ : Int32, slot~ : Int32)
   PAlwaysFalse
   PFallback(expr~ : PExpr)
+  PInSet(base_col~ : Int32, slot~ : Int32, values~ : Array[@types.Value], negated~ : Bool, orig~ : PExpr)
 }
 
 #derive(@debug.Debug)
@@ -224,6 +229,8 @@ pub(all) enum LogicalPlan {
   LSort(input~ : LogicalPlan, items~ : Array[BoundSortItem], out_cols~ : Array[ColMeta])
   LDistinct(input~ : LogicalPlan, out_cols~ : Array[ColMeta])
   LLimit(input~ : LogicalPlan, limit~ : Int32?, offset~ : Int32, out_cols~ : Array[ColMeta])
+  LSetOp(first~ : LogicalPlan, ops~ : Array[(@sql.SetOpKind, LogicalPlan)], out_cols~ : Array[ColMeta])
+  LWindow(input~ : LogicalPlan, specs~ : Array[WindowSpec], out_cols~ : Array[ColMeta])
 }
 pub fn LogicalPlan::rel_set(Self) -> RelSet
 pub fn LogicalPlan::schema(Self) -> Array[ColMeta]
@@ -270,6 +277,14 @@ pub(all) struct PSortItem {
 }
 
 #derive(@debug.Debug)
+pub(all) struct PWindowSpec {
+  func : @sql.WindowFunc
+  arg : PExpr?
+  partition_by : Array[PExpr]
+  order_by : Array[PSortItem]
+}
+
+#derive(@debug.Debug)
 pub(all) enum PhysicalPlan {
   PSingleRow(cost~ : PlanCost)
   PSeqScan(table_name~ : String, table_alias~ : String, col_indices~ : Array[Int32], pushed_preds~ : Array[PExpr], scan_range~ : ClusteredScanRange?, use_columnar~ : Bool, cost~ : PlanCost)
@@ -283,7 +298,9 @@ pub(all) enum PhysicalPlan {
   PSort(input~ : PhysicalPlan, items~ : Array[PSortItem], cost~ : PlanCost)
   PDistinct(input~ : PhysicalPlan, arity~ : Int32, cost~ : PlanCost)
   PLimit(input~ : PhysicalPlan, limit~ : Int32?, offset~ : Int32, cost~ : PlanCost)
+  PSetOp(first~ : PhysicalPlan, ops~ : Array[(@sql.SetOpKind, PhysicalPlan)], arity~ : Int32, cost~ : PlanCost)
   PVectorTier(tier~ : Int32, input~ : PhysicalPlan, cost~ : PlanCost, prog~ : HolisticProgram?)
+  PWindow(input~ : PhysicalPlan, specs~ : Array[PWindowSpec], cost~ : PlanCost)
 }
 pub fn PhysicalPlan::cost(Self) -> PlanCost
 
@@ -319,6 +336,15 @@ pub(all) struct SetOpOrderItem {
 pub(all) struct SortKey {
   col_id : ColId
   asc : Bool
+}
+
+#derive(@debug.Debug)
+pub(all) struct WindowSpec {
+  out_col : ColId
+  func : @sql.WindowFunc
+  arg : BExpr?
+  partition_by : Array[BExpr]
+  order_by : Array[BoundSortItem]
 }
 
 // Type aliases

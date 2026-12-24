@@ -69,8 +69,11 @@ priv enum TokKind {
   KwNot
   KwAs
   KwJoin
+  KwNatural
   KwInner
   KwLeft
+  KwRight
+  KwFull
   KwOuter
   KwCross
   KwSemi
@@ -107,6 +110,7 @@ priv enum TokKind {
   KwMax
   KwCreate
   KwTable
+  KwView
   KwInsert
   KwInto
   KwValues
@@ -309,10 +313,10 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             TokIdent
           }
         102 =>
-          if pack3_lo(input, start + 1) == 0x726f6d {
-            KwFrom
-          } else {
-            TokIdent
+          match pack3_lo(input, start + 1) {
+            0x726f6d => KwFrom
+            0x756c6c => KwFull
+            _ => TokIdent
           }
         105 =>
           if pack3_lo(input, start + 1) == 0x6e746f {
@@ -356,6 +360,12 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             0x68656e => KwThen
             0x657874 => KwText
             _ => TokIdent
+          }
+        118 =>
+          if pack3_lo(input, start + 1) == 0x696577 {
+            KwView
+          } else {
+            TokIdent
           }
         119 =>
           match pack3_lo(input, start + 1) {
@@ -402,6 +412,12 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             0x75746572 => KwOuter
             0x72646572 => KwOrder
             _ => TokIdent
+          }
+        114 =>
+          if pack4_lo(input, start + 1) == 0x69676874 {
+            KwRight
+          } else {
+            TokIdent
           }
         116 =>
           if pack4_lo(input, start + 1) == 0x61626c65 {
@@ -551,11 +567,20 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
             TokIdent
           }
         110 =>
-          if pack2_lo(input, start + 1) == 0x756d &&
-            pack4_lo(input, start + 3) == 0x65726963 {
-            KwNumeric
-          } else {
-            TokIdent
+          match pack2_lo(input, start + 1) {
+            0x6174 =>
+              if pack4_lo(input, start + 3) == 0x7572616c {
+                KwNatural
+              } else {
+                TokIdent
+              }
+            0x756d =>
+              if pack4_lo(input, start + 3) == 0x65726963 {
+                KwNumeric
+              } else {
+                TokIdent
+              }
+            _ => TokIdent
           }
         118 =>
           if pack2_lo(input, start + 1) == 0x6172 &&
@@ -1204,8 +1229,11 @@ fn Parser::to_public_token(self : Parser) -> Token {
     KwNot => Kw("NOT")
     KwAs => Kw("AS")
     KwJoin => Kw("JOIN")
+    KwNatural => Kw("NATURAL")
     KwInner => Kw("INNER")
     KwLeft => Kw("LEFT")
+    KwRight => Kw("RIGHT")
+    KwFull => Kw("FULL")
     KwOuter => Kw("OUTER")
     KwCross => Kw("CROSS")
     KwSemi => Kw("SEMI")
@@ -1242,6 +1270,7 @@ fn Parser::to_public_token(self : Parser) -> Token {
     KwMax => Kw("MAX")
     KwCreate => Kw("CREATE")
     KwTable => Kw("TABLE")
+    KwView => Kw("VIEW")
     KwInsert => Kw("INSERT")
     KwInto => Kw("INTO")
     KwValues => Kw("VALUES")

@@ -2,8 +2,8 @@
 /// Formally Verified Optimizer & Columnar Engine Invariants (`moon prove` + Why3 + Z3).
 /// Logic-side predicates live in `verified/specs.mbtp`.
 /// Mechanically proved with 0 timeouts under the default `prelude_proof` (unbounded Int):
-/// 75/75 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
-/// machine Int), 99/108 goals are proved and 9 nonlinear-arithmetic goals time out
+/// 92/92 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
+/// machine Int), 116/125 goals are proved and 9 nonlinear-arithmetic goals time out
 /// (`and_selectivity_bp`, `containment_join_card`, `semi_join_card_bound`).
 
 ///|
@@ -636,6 +636,30 @@ pub fn topk_heap_accept(
 }
 
 ///|
+/// 23b. Overflow-Safe Bounded Top-K Heap Capacity (`min(ng, offset + limit)`).
+pub fn topk_heap_capacity(
+  ng : Int32,
+  offset : Int32,
+  limit : Int32,
+) -> Int32 where {
+  proof_require: 0 <= ng && 0 <= offset && offset <= ng && 0 <= limit,
+  proof_ensure: cap => {
+    offset <= cap &&
+    cap <= ng &&
+    cap - offset <= limit &&
+    (cap < ng → cap == offset + limit) &&
+    (limit >= ng - offset → cap == ng)
+  },
+} {
+  let rem = ng - offset
+  if limit >= rem {
+    ng
+  } else {
+    offset + limit
+  }
+}
+
+///|
 /// 24. Clustered CSR Probe Window Intersection Run-Length Bounds.
 pub fn csr_probe_run_len(
   off_lo : Int32,
@@ -728,4 +752,310 @@ pub fn hash_chain_step_terminates(
   proof_assert next_eid[eid] == -1 ||
     (eid < next_eid[eid] && next_eid[eid] < count)
   next_eid[eid]
+}
+
+///|
+/// 28. Linear IN-List Member Find (first matching index or `-1`).
+pub fn in_list_find_verified(
+  lits : FixedArray[Int32],
+  x : Int32,
+) -> Int32 where {
+  proof_ensure: idx => in_list_find_post(lits, x, idx),
+} {
+  let n = lits.length()
+  for i = 0; i < n; {
+    if lits[i] == x {
+      break i
+    } else {
+      continue i + 1
+    }
+  } nobreak {
+    -1
+  } where {
+    proof_invariant: 0 <= i,
+    proof_invariant: i <= n,
+    proof_invariant: ∀ k : Int32, 0 <= k && k < i → lits[k] != x,
+    proof_yield: res => in_list_find_post(lits, x, res),
+  }
+}
+
+///|
+/// 29. IN-List Hash Set Linear-Probe Slot `(h + step) % cap`.
+pub fn in_list_hash_probe_slot(
+  h : Int32,
+  step : Int32,
+  cap : Int32,
+) -> Int32 where {
+  proof_require: 0 <= h &&
+  h < cap &&
+  0 <= step &&
+  step < cap &&
+  cap <= 1073741824,
+  proof_ensure: slot => 0 <= slot && slot < cap && slot == (h + step) % cap,
+} {
+  (h + step) % cap
+}
+
+///|
+/// 30. IN / NOT IN ANSI 3VL Result Encoding: 0=False, 1=True, 2=Unknown.
+pub fn in_list_3vl_result(
+  matched : Bool,
+  has_null : Bool,
+  negated : Bool,
+) -> Int32 where {
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 2 &&
+    (res == 1) == (if negated { !matched && !has_null } else { matched }) &&
+    (res == 0) == (if negated { matched } else { !matched && !has_null }) &&
+    (res == 2) == (!matched && has_null)
+  },
+} {
+  if matched {
+    if negated {
+      0
+    } else {
+      1
+    }
+  } else if has_null {
+    2
+  } else if negated {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// 31. LIKE Prefix Range Upper-Bound Successor (`cp + 1`, Unicode max `0x10FFFF`).
+pub fn like_prefix_successor(
+  cp : Int32,
+) -> Int32 where {
+  proof_require: 0 <= cp && cp < 1114111,
+  proof_ensure: next => next == cp + 1 && cp < next && next <= 1114111,
+} {
+  cp + 1
+}
+
+///|
+/// 32. LIKE Prefix Range `[lo, hi)` Membership Check.
+pub fn like_prefix_range_check(
+  lo : Int32,
+  hi : Int32,
+  x : Int32,
+) -> Bool where {
+  proof_require: 0 <= lo && lo < hi && hi <= 2147483647,
+  proof_ensure: res => like_prefix_range_ok(lo, hi, x, res),
+} {
+  lo <= x && x < hi
+}
+
+///|
+/// 33. NOT LIKE 3VL Result Encoding: 0=False, 1=True, 2=Unknown.
+pub fn like_not_prefix_3vl(
+  matched : Bool,
+  is_null : Bool,
+) -> Int32 where {
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 2 &&
+    (res == 2) == is_null &&
+    (res == 0) == (!is_null && matched) &&
+    (res == 1) == (!is_null && !matched)
+  },
+} {
+  if is_null {
+    2
+  } else if matched {
+    0
+  } else {
+    1
+  }
+}
+
+///|
+/// 34. `IS NOT NULL` Row Count = `nrows - null_count` (Complement of `IS NULL`).
+pub fn is_null_probe_complement(
+  null_count : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: 0 <= null_count && null_count <= nrows,
+  proof_ensure: non_null => {
+    0 <= non_null && non_null <= nrows && non_null + null_count == nrows
+  },
+} {
+  nrows - null_count
+}
+
+///|
+/// 35. `IS NULL` / `IS NOT NULL` Always Binary: 0=False, 1=True (Never UNKNOWN).
+pub fn is_null_probe_3vl(
+  is_null : Bool,
+  negated : Bool,
+) -> Int32 where {
+  proof_ensure: res => {
+    0 <= res &&
+    res <= 1 &&
+    (res == 1) == (if negated { !is_null } else { is_null }) &&
+    (res == 0) == (if negated { is_null } else { !is_null })
+  },
+} {
+  let b = if negated { !is_null } else { is_null }
+  if b {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// 37. Top-K Heap Accept/Replace Next Length (bounded, non-shrinking, full-heap stable).
+pub fn topk_heap_next_len(
+  heap_len : Int32,
+  cap : Int32,
+  accept : Bool,
+) -> Int32 where {
+  proof_require: 0 <= heap_len && heap_len <= cap,
+  proof_ensure: next => {
+    0 <= next &&
+    next <= cap &&
+    (accept → next >= heap_len) &&
+    (!accept → next == heap_len) &&
+    (heap_len == cap → next == cap) &&
+    (accept && heap_len < cap → next == heap_len + 1)
+  },
+} {
+  if !accept {
+    heap_len
+  } else if heap_len < cap {
+    heap_len + 1
+  } else {
+    heap_len
+  }
+}
+
+///|
+/// 38. Binary Heap Child Index `2 * parent + 1` (strictly increasing, bounded).
+pub fn topk_heap_child_index(
+  parent : Int32,
+  heap_len : Int32,
+) -> Int32 where {
+  proof_require: 0 <= parent && parent < heap_len && heap_len <= 1073741823,
+  proof_ensure: child => {
+    child == 2 * parent + 1 &&
+    child > parent &&
+    child >= 1 &&
+    child <= 2147483645
+  },
+} {
+  2 * parent + 1
+}
+
+///|
+/// 39. `UNION ALL` Result Length = `n_left + n_right` (bounded linear concatenation).
+pub fn set_op_union_all_len(
+  n_left : Int32,
+  n_right : Int32,
+) -> Int32 where {
+  proof_require: 0 <= n_left &&
+  n_left <= 1073741823 &&
+  0 <= n_right &&
+  n_right <= 1073741823,
+  proof_ensure: total => {
+    total == n_left + n_right &&
+    total >= n_left &&
+    total >= n_right &&
+    total <= 2147483646
+  },
+} {
+  n_left + n_right
+}
+
+///|
+/// 40. Ordered Set-Merge Remaining Count: strictly decreases by 1 each step (termination).
+pub fn set_op_merge_remaining(
+  left_rem : Int32,
+  right_rem : Int32,
+  take_left : Bool,
+) -> Int32 where {
+  proof_require: 0 <= left_rem &&
+  left_rem <= 1073741823 &&
+  0 <= right_rem &&
+  right_rem <= 1073741823 &&
+  (take_left → left_rem > 0) &&
+  (!take_left → right_rem > 0),
+  proof_ensure: rem => {
+    rem == left_rem + right_rem - 1 && rem >= 0 && rem < left_rem + right_rem
+  },
+} {
+  if take_left {
+    left_rem - 1 + right_rem
+  } else {
+    left_rem + right_rem - 1
+  }
+}
+
+///|
+/// 41. Window Partition Length: `part_end - part_start` non-negative and in bounds.
+pub fn window_partition_len(
+  part_start : Int32,
+  part_end : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: 0 <= part_start && part_start <= part_end && part_end <= nrows,
+  proof_ensure: len => {
+    len == part_end - part_start &&
+    0 <= len &&
+    len <= nrows &&
+    part_start + len == part_end
+  },
+} {
+  part_end - part_start
+}
+
+///|
+/// 42. Cumulative Window Frame Right End (exclusive): `cur + 1` in `(part_start, part_end]`.
+pub fn window_frame_end(
+  part_start : Int32,
+  part_end : Int32,
+  cur : Int32,
+) -> Int32 where {
+  proof_require: 0 <= part_start &&
+  part_start <= cur &&
+  cur < part_end &&
+  part_end <= 2147483647,
+  proof_ensure: frame_end => {
+    frame_end == cur + 1 && part_start < frame_end && frame_end <= part_end
+  },
+} {
+  cur + 1
+}
+
+///|
+/// 43. `RANK` Peer-Skip Advance: `rank + peers` strictly increases.
+pub fn window_rank_advance(
+  rank : Int32,
+  peers : Int32,
+) -> Int32 where {
+  proof_require: 1 <= rank &&
+  rank <= 1073741823 &&
+  1 <= peers &&
+  peers <= 1073741823,
+  proof_ensure: next => {
+    next == rank + peers && next > rank && next >= 2 && next <= 2147483646
+  },
+} {
+  rank + peers
+}
+
+///|
+/// 44. `ROW_NUMBER` Within-Partition Increment: `rn + 1 <= part_len`.
+pub fn window_row_number_next(
+  rn : Int32,
+  part_len : Int32,
+) -> Int32 where {
+  proof_require: 0 <= rn && rn < part_len && part_len <= 2147483647,
+  proof_ensure: next => next == rn + 1 && next > rn && next <= part_len,
+} {
+  rn + 1
 }

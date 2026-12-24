@@ -1440,6 +1440,56 @@ pub fn optimize_cascades(
       })
       { ..child, physical: sp, delivered_order: [], }
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let child = optimize_cascades(
+        input,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+      )
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(@plan.compile_pexpr(a, child.schema, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(@plan.compile_pexpr(p, child.schema, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          pord.push({
+            expr: @plan.compile_pexpr(o.expr, child.schema, rec_sub),
+            asc: o.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.physical.cost()
+      let pw = @plan.PhysicalPlan::PWindow(input=child.physical, specs=pspecs, cost={
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      })
+      let (final_p, final_ord) = match
+        enforce_sort_order(pw, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (pw, [])
+      }
+      {
+        ..child,
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+      }
+    }
     LAggregate(input~, group_keys~, aggs~, out_cols~) => {
       let mut all_group_cols = !group_keys.is_empty()
       let in_group_cids : Array[@plan.ColId] = []
@@ -1840,31 +1890,23 @@ pub fn optimize_cascades(
       let out_sch : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         lr_any.schema
       } else {
-        let comb : Array[@plan.ColMeta] = []
-        for c in lr_any.schema {
-          comb.push(c)
-        }
-        for c in rr_any.schema {
-          comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-        }
-        comb
+        combine_join_schemas_kind(lr_any.schema, rr_any.schema, kind)
+      }
+      let lr_delivered = if kind == Right || kind == Full {
+        []
+      } else {
+        lr_any.delivered_order
       }
       let (best_hj, best_hj_ord) = match
-        enforce_sort_order(
-          hj,
-          out_sch,
-          lr_any.delivered_order,
-          req_order,
-          empty_eq,
-        ) {
+        enforce_sort_order(hj, out_sch, lr_delivered, req_order, empty_eq) {
         Some(x) => x
-        None => (hj, lr_any.delivered_order)
+        None => (hj, lr_delivered)
       }
 
       let (lk_cols, rk_cols, pure_equi) = extract_pure_col_keys(
         lkeys_b, rkeys_b,
       )
-      if pure_equi && !lk_cols.is_empty() {
+      if pure_equi && !lk_cols.is_empty() && kind != Right && kind != Full {
         let req_l : Array[@plan.SortKey] = []
         let req_r : Array[@plan.SortKey] = []
         let key_asc : Array[Bool] = []
@@ -1954,14 +1996,7 @@ pub fn optimize_cascades(
             kind == Anti {
             lr_ord.schema
           } else {
-            let comb : Array[@plan.ColMeta] = []
-            for c in lr_ord.schema {
-              comb.push(c)
-            }
-            for c in rr_ord.schema {
-              comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-            }
-            comb
+            combine_join_schemas_kind(lr_ord.schema, rr_ord.schema, kind)
           }
           match
             enforce_sort_order(
@@ -2078,6 +2113,58 @@ pub fn optimize_cascades(
         None => (lp, [])
       }
       { ..child, physical: final_p, delivered_order: final_ord, }
+    }
+    LSetOp(first~, ops~, out_cols~) => {
+      let f = optimize_cascades(
+        first,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+      )
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = f.physical.cost().total_cost
+      let mut est_rows = f.physical.cost().est_rows
+      let mut memo_groups = f.memo_groups
+      let mut memo_exprs = f.memo_exprs
+      let mut tasks_explored = f.tasks_explored
+      let mut branches_pruned = f.branches_pruned
+      for pair in ops {
+        let b = optimize_cascades(
+          pair.1,
+          catalog,
+          stats,
+          req_order=[],
+          enable_pruning~,
+        )
+        total_cost += b.physical.cost().total_cost
+        est_rows += b.physical.cost().est_rows
+        memo_groups += b.memo_groups
+        memo_exprs += b.memo_exprs
+        tasks_explored += b.tasks_explored
+        branches_pruned += b.branches_pruned
+        bphys.push((pair.0, b.physical))
+      }
+      let sp = @plan.PhysicalPlan::PSetOp(
+        first=f.physical,
+        ops=bphys,
+        arity=out_cols.length(),
+        cost={ est_rows, total_cost, },
+      )
+      let (final_p, final_ord) = match
+        enforce_sort_order(sp, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (sp, [])
+      }
+      {
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+        memo_groups,
+        memo_exprs,
+        tasks_explored,
+        branches_pruned,
+      }
     }
   }
 }

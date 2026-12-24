@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Anti-overfit gate for Round 9+ using the 20-query generalized workload.
+"""Anti-overfit gate for Round 9+ using the 30-query generalized workload.
 
 The canonical 12-query TPC-H suite (`Q01`–`Q12`) is the optimization target;
 this gate guards against overfitting it by checking a second workload
-(`G01`–`G20`, `bench_suite/gen_workload.mbt`) that exercises DISTINCT,
+(`G01`–`G30`, `bench_suite/gen_workload.mbt`) that exercises DISTINCT,
 LIMIT/OFFSET, multi-key GROUP BY, 4-table snowflakes, LEFT JOIN, EXISTS/IN,
-string filters, HAVING, derived tables, comma joins, and scalar aggregates.
+string filters, HAVING, derived tables, comma joins, scalar aggregates, and
+Round 10 shapes (RIGHT/FULL OUTER/NATURAL JOIN, window functions, large IN
+lists, LIKE prefix ranges, IS NULL probes, Top-K heaps, CTE column aliases,
+and UNION DISTINCT).
 
 Checks:
-  1. Bit-exact semantic equivalence `O7 === O0_Baseline` on all 20 queries
-     (`main.exe --genbench-check 2`).
+  1. Bit-exact semantic equivalence `O7 === O0_Baseline` on all 30 queries
+     (`main.exe --genbench-check 2`), including `GENBENCH_EQ` O8 work/logical
+     work equality fields.
   2. Deterministic operator work / logical work at `--scale` (default 50)
      against the checked-in baseline JSON (default tolerance 5% total, 25%
      per query with a 50-work absolute floor).
-  3. Wall-clock exec / planner time (min of `--runs` runs) against baseline
+  3. Per-query O8 parity (`work`, `logical_work`, `rows`) with O7 at `--scale`.
+  4. Wall-clock exec / planner time (min of `--runs` runs) against baseline
      (default tolerance 50% to absorb shared-machine noise).
 
 Usage:
@@ -58,6 +63,15 @@ def parse_genbench_json(stdout: str) -> dict:
     raise RuntimeError("GENBENCH_JSON line not found in CLI output")
 
 
+def parse_kv_fields(line: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for token in line.split():
+        if "=" in token:
+            key, value = token.split("=", 1)
+            fields[key] = value
+    return fields
+
+
 def pct(base: float, cur: float) -> str:
     if base == 0:
         return "n/a"
@@ -98,11 +112,26 @@ def main(argv: list[str] | None = None) -> int:
     eq_line = next(
         (ln for ln in eq_out.splitlines() if ln.startswith("GENBENCH_EQ:")), ""
     )
-    if "queries=20" not in eq_line:
-        print(f"[FAIL] equivalence check did not cover 20 queries: {eq_line}")
+    if "queries=30" not in eq_line:
+        print(f"[FAIL] equivalence check did not cover 30 queries: {eq_line}")
         return 1
     if not eq_line.startswith("GENBENCH_EQ:PASS"):
         print(f"[FAIL] equivalence check: {eq_line or eq_out[-500:]}")
+        return 1
+    eq_fields = parse_kv_fields(eq_line)
+    try:
+        o7_work = int(eq_fields["o7_work"])
+        o8_work = int(eq_fields["o8_work"])
+        o7_logical = int(eq_fields["o7_logical"])
+        o8_logical = int(eq_fields["o8_logical"])
+    except (KeyError, ValueError):
+        print(f"[FAIL] GENBENCH_EQ missing O8 work/logical fields: {eq_line}")
+        return 1
+    if o8_work != o7_work or o8_logical != o7_logical:
+        print(
+            f"[FAIL] GENBENCH_EQ O8 work mismatch: O7 work={o7_work} "
+            f"logical={o7_logical} vs O8 work={o8_work} logical={o8_logical}"
+        )
         return 1
     print(f"[PASS] {eq_line}")
 
@@ -123,7 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         q["plan_us"] = min(r["queries"][i]["plan_us"] for r in runs)
     cur["holistic"] = sum(1 for q in cur["queries"] if q["holistic"])
 
-    # 2b. O8 compiled pipeline must match O7 deterministic work/logical work.
+    # 2b. O8 compiled pipeline must match O7 deterministic work/logical work
+    # per query (work, logical_work, rows) as well as in total.
     if args.level == "O7":
         o8 = parse_genbench_json(run_cli(args.bin, ["--genbench", str(args.scale), "O8"]))
         if (
@@ -136,9 +166,30 @@ def main(argv: list[str] | None = None) -> int:
                 f"logical={o8['total_logical_work']}"
             )
             return 1
+        o7_q = {q["id"]: q for q in cur["queries"]}
+        o8_q = {q["id"]: q for q in o8["queries"]}
+        if list(o7_q) != list(o8_q):
+            print(
+                f"[FAIL] O8 query set mismatch: O7 {list(o7_q)} vs O8 {list(o8_q)}"
+            )
+            return 1
+        o8_mismatches: list[str] = []
+        for qid, q7 in o7_q.items():
+            q8 = o8_q[qid]
+            for field in ("work", "logical_work", "rows"):
+                if q8[field] != q7[field]:
+                    o8_mismatches.append(
+                        f"{qid} {field}: O7={q7[field]} vs O8={q8[field]}"
+                    )
+        if o8_mismatches:
+            print("[FAIL] O8 per-query mismatch:")
+            for m in o8_mismatches:
+                print(f"  - {m}")
+            return 1
         print(
             f"[PASS] O8_CompiledPipeline work == O7 work "
-            f"({o8['total_work']} / {o8['total_logical_work']})"
+            f"({o8['total_work']} / {o8['total_logical_work']}); "
+            f"per-query work/logical_work/rows match on {len(o7_q)} queries"
         )
 
     if args.update_baseline:
@@ -202,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
 
     base_q = {q["id"]: q for q in base["queries"]}
     print(
-        f"\n### Generic 20-Query Anti-Overfit Gate (`{cur['level']}`, scale={cur['scale']})"
+        f"\n### Generic 30-Query Anti-Overfit Gate (`{cur['level']}`, scale={cur['scale']})"
     )
     print(
         f"- Total Work: {base['total_work']} -> **{cur['total_work']}** "
@@ -223,8 +274,8 @@ def main(argv: list[str] | None = None) -> int:
         f"({pct(base['total_plan_us'], cur['total_plan_us'])})"
     )
     print(
-        f"- HolisticProgram coverage: {base.get('holistic', '?')}/20 -> "
-        f"{cur['holistic']}/20"
+        f"- HolisticProgram coverage: {base.get('holistic', '?')}/30 -> "
+        f"{cur['holistic']}/30"
     )
     print(
         "\n| Query | Work (base -> cur) | Logical (base -> cur) | Exec us (base -> cur) | Holistic |"

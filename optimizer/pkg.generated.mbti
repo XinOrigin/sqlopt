@@ -20,6 +20,10 @@ pub fn infer_transitive_predicates(Array[@plan.BExpr]) -> Array[@plan.BExpr]
 
 pub fn is_null_rejecting(@plan.BExpr, Array[@plan.ColMeta]) -> Bool
 
+pub fn like_prefix_of_pattern(String) -> String?
+
+pub fn like_prefix_successor(String) -> String?
+
 pub fn lower_baseline_physical(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog) -> @plan.PhysicalPlan raise @types.SqlOptError
 
 pub fn lower_dphyp_cbo(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog) -> (@plan.PhysicalPlan, Array[@plan.ColMeta], Int32) raise @types.SqlOptError
@@ -45,6 +49,8 @@ pub fn pushdown_predicates(@plan.LogicalPlan, Array[@plan.BExpr]) -> @plan.Logic
 pub fn pushdown_semi_anti_joins(@plan.LogicalPlan) -> @plan.LogicalPlan
 
 pub fn rewrite_and_pushdown_fast(@plan.LogicalPlan, Int32) -> @plan.LogicalPlan
+
+pub fn rewrite_like_prefix_plan(@plan.LogicalPlan) -> @plan.LogicalPlan
 
 pub fn rewrite_logical(@plan.LogicalPlan) -> @plan.LogicalPlan
 

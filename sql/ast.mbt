@@ -7,6 +7,8 @@ pub(all) enum JoinKind {
   Inner
   Cross
   Left
+  Right
+  Full
   Semi
   Anti
 }
@@ -51,6 +53,17 @@ pub(all) enum AggFunc {
 }
 
 ///|
+#derive(@debug.Debug, Eq, Hash)
+pub(all) enum WindowFunc {
+  RowNumber
+  Rank
+  Sum
+  Avg
+  Count
+  CountStar
+}
+
+///|
 #derive(@debug.Debug)
 pub(all) enum Expr {
   Lit(@types.Value)
@@ -62,6 +75,12 @@ pub(all) enum Expr {
   InSubquery(expr~ : Expr, negated~ : Bool, query~ : SelectStmt)
   Exists(negated~ : Bool, query~ : SelectStmt)
   Agg(func~ : AggFunc, distinct~ : Bool, arg~ : Expr?)
+  Window(
+    func~ : WindowFunc,
+    arg~ : Expr?,
+    partition_by~ : Array[Expr],
+    order_by~ : Array[OrderByItem],
+  )
   CaseWhen(branches~ : Array[(Expr, Expr)], else_expr~ : Expr?)
   Coalesce(Array[Expr])
 }
@@ -85,6 +104,7 @@ pub(all) enum TableRef {
     right~ : TableRef,
     on_cond~ : Expr?,
     using_cols~ : Array[String],
+    natural~ : Bool,
   )
 }
 
@@ -125,7 +145,9 @@ pub(all) struct SetOpBranch {
 #derive(@debug.Debug)
 pub(all) struct CteDef {
   name : String
+  columns : Array[String]
   query : SelectStmt
+  recursive : Bool
 }
 
 ///|
@@ -150,7 +172,18 @@ pub(all) enum Stmt {
   Select(SelectStmt)
   Explain(analyze~ : Bool, SelectStmt)
   CreateTable(name~ : String, columns~ : Array[@types.ColumnDef])
-  InsertValues(table~ : String, rows~ : Array[Array[Expr]])
+  CreateView(
+    name~ : String,
+    columns~ : Array[String],
+    query~ : SelectStmt,
+    query_sql~ : String,
+  )
+  InsertValues(
+    table~ : String,
+    columns~ : Array[String],
+    rows~ : Array[Array[Expr]],
+  )
+  InsertSelect(table~ : String, columns~ : Array[String], query~ : SelectStmt)
   Analyze(table~ : String?)
 }
 
@@ -180,6 +213,8 @@ pub fn JoinKind::label(self : JoinKind) -> String {
     Inner => "INNER JOIN"
     Cross => "CROSS JOIN"
     Left => "LEFT JOIN"
+    Right => "RIGHT JOIN"
+    Full => "FULL OUTER JOIN"
     Semi => "SEMI JOIN"
     Anti => "ANTI JOIN"
   }
@@ -194,6 +229,18 @@ pub fn AggFunc::label(self : AggFunc) -> String {
     Avg => "AVG"
     Min => "MIN"
     Max => "MAX"
+  }
+}
+
+///|
+pub fn WindowFunc::label(self : WindowFunc) -> String {
+  match self {
+    RowNumber => "ROW_NUMBER"
+    Rank => "RANK"
+    Sum => "SUM"
+    Avg => "AVG"
+    Count => "COUNT"
+    CountStar => "COUNT"
   }
 }
 
@@ -254,6 +301,46 @@ pub fn Expr::format(self : Expr) -> String {
       a.format() +
       ")"
     Agg(func~, distinct=_, arg=None) => func.label() + "()"
+    Window(func~, arg~, partition_by~, order_by~) => {
+      let buf = StringBuilder()
+      buf.write_string(func.label())
+      buf.write_string("(")
+      match func {
+        CountStar => buf.write_string("*")
+        _ =>
+          match arg {
+            Some(a) => buf.write_string(a.format())
+            None => ()
+          }
+      }
+      buf.write_string(") OVER (")
+      let mut wrote = false
+      if partition_by.length() > 0 {
+        buf.write_string("PARTITION BY ")
+        for i in 0..<partition_by.length() {
+          if i > 0 {
+            buf.write_string(", ")
+          }
+          buf.write_string(partition_by[i].format())
+        }
+        wrote = true
+      }
+      if order_by.length() > 0 {
+        if wrote {
+          buf.write_string(" ")
+        }
+        buf.write_string("ORDER BY ")
+        for i in 0..<order_by.length() {
+          if i > 0 {
+            buf.write_string(", ")
+          }
+          buf.write_string(order_by[i].expr.format())
+          buf.write_string(if order_by[i].asc { " ASC" } else { " DESC" })
+        }
+      }
+      buf.write_string(")")
+      buf.to_string()
+    }
     CaseWhen(branches~, else_expr~) => {
       let buf = StringBuilder()
       buf.write_string("CASE")

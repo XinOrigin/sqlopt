@@ -2,11 +2,14 @@
 
 This roadmap tracks the work planned for the 2026–2027 MoonBit Open-Source Hackathon (December 2026 season + Q2 quarterly review) and the longer-term direction of the project. Every item is tracked as a GitHub Issue; PRs are welcome.
 
-## Baseline — `v1.3.0` (published 2026-12-23)
+## Baseline — `v1.5.0` (published 2026-12-24)
 
-- Pure-MoonBit cost-based SQL optimizer with 8 progressive tiers (`O0_Baseline` → `O7_HolisticFusion`).
-- 6-state `NullAbs` rewrite, subquery unnesting, `DPhyp` hypergraph joins, Cascades `Memo`, `#valtype` arena, 64-bit SWAR columnar execution, `ColIndex` / `ClusteredCSR` / `UnclusteredCSR`, `HolisticProgram` whole-stage push fusion.
-- `moon prove` (Why3 + Z3) formal invariants, SQLite differential conformance (`108/108`), 4-target CI, zero-glue WasmGC browser workbench.
+- Pure-MoonBit cost-based SQL optimizer with 9 progressive tiers (`O0_Baseline` → `O8_CompiledPipeline`).
+- Round 10 SQL surface: `RIGHT`/`FULL OUTER`/`NATURAL` JOIN, `CREATE VIEW`, `INSERT ... SELECT`, window functions (`ROW_NUMBER`, `RANK`, `SUM`/`AVG`/`COUNT OVER`), `WITH` column aliases, `UNION DISTINCT`, and `WITH RECURSIVE`.
+- Round 10 optimizer rules: IN-list hash set, `LIKE 'prefix%'` range rewrite, `IS NULL` valid-bitmap probe, and bounded Top-K heap for `ORDER BY ... LIMIT`.
+- `moon prove` (Why3 + Z3): 44 live-wired theorems, 92/92 goals, 0 timeouts (`prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout).
+- SQLite 3.45.1 differential conformance: 180/180 (12 TPC-H + 168 adversarial, O0/O7/O8); genbench G01–G30 (30 queries, SF=50 O7 work 694,353 / logical 810,471, 14/30 holistic, O8 parity gate).
+- 248 tests × 4 backends = 992 executions; 4-target CI; zero-glue WasmGC browser workbench (596,650 B raw / 209,928 B gzip, 9 tiers, 12 TPC-H + 10 Round 10 feature presets).
 
 ## `v1.4.0` — SQL Surface & Developer Experience (December 2026 season)
 
@@ -25,12 +28,29 @@ Goal: close the most visible SQL feature gaps and make `sqlopt` usable as a stan
 
 Goal: deepen SQL coverage and grow the MoonBit ecosystem footprint.
 
-- [ ] **Outer join completeness** — `RIGHT JOIN` and `FULL OUTER JOIN` with ANSI 3VL semantics and SQLite conformance.
-- [ ] **Views & DML** — `CREATE VIEW`, `INSERT ... SELECT`.
-- [ ] **Optimizer rules** — `IN`-list hash set, `LIKE 'prefix%'` range rewrite, `IS NULL` index probe, Top-K heap for `ORDER BY ... LIMIT`.
-- [ ] **Window functions (stretch)** — `ROW_NUMBER`, `RANK`, `SUM/AVG/COUNT OVER (PARTITION BY ... ORDER BY ...)`.
-- [ ] **Formal verification** — `moon prove` theorems for the new rewrite rules and set-operation invariants.
-- [ ] **Community** — contribute the `sqlopt` agent skill to `moonbitlang/skills`, publish a technical walkthrough, and curate `good first issue` items.
+- [x] **Outer join completeness** — `RIGHT JOIN`, `FULL OUTER JOIN`, and `NATURAL JOIN` with ANSI 3VL semantics, `USING` convergence, and SQLite conformance.
+- [x] **Views & DML** — `CREATE VIEW` (column lists, nested, live re-evaluation) and `INSERT ... SELECT` (column lists, self-insert snapshot, aggregates, 0-row no-op).
+- [x] **Optimizer rules** — IN-list hash set, `LIKE 'prefix%'` range rewrite, `IS NULL` valid-bitmap probe, and bounded Top-K heap for `ORDER BY ... LIMIT`.
+- [x] **Window functions** — `ROW_NUMBER`, `RANK`, and `SUM`/`AVG`/`COUNT OVER (PARTITION BY ... ORDER BY ...)` with default `RANGE` peer frames.
+- [x] **Formal verification** — 17 new `moon prove` theorems for the new rewrite rules, set operations, and window helpers (44 total, 92/92 goals; `machine_int`: 116/125 proved).
+- [x] **Conformance & genbench** — `A97–A168` (180/180 total) and `G21–G30` (30-query genbench with per-query O8 parity gate).
+- [x] **Release** — publish `XinOrigin/sqlopt@0.15.0` to mooncakes.io, tag `v1.5.0`, and update the browser workbench version/presets (R10-W4-05).
+- [x] **Community** — contribute the `sqlopt` agent skill to `moonbitlang/skills`, publish a technical walkthrough, and curate `good first issue` items (R10-W4-04).
+
+## `v1.6.0` — Window Depth, CLI & Holistic Coverage (next quarterly cycle)
+
+Goal: close the remaining SQL surface gaps, make the CLI self-sufficient, and extend holistic compilation to the Round 10 shapes.
+
+- [ ] **Window functions** — `DENSE_RANK`, `NTILE`, `LAG`/`LEAD`, and explicit `ROWS`/`RANGE BETWEEN ...` frames.
+- [ ] **Views & DML** — `CREATE VIEW IF NOT EXISTS`, `DROP VIEW`, updatable views, `INSERT ... SELECT` with `ON CONFLICT` / `RETURNING`, and multi-table inserts.
+- [ ] **Recursive CTE** — `CYCLE`/`SEARCH` clauses and graph-traversal helpers.
+- [ ] **LIKE** — full `ESCAPE` clause semantics (with conformance coverage).
+- [ ] **CLI REPL & CSV** — interactive `sqlopt repl` with `.tables`, `.schema`, `.read`, `.import`, `.mode csv`, `.quit`; non-interactive `--csv` output (carried from `v1.4.0`).
+- [ ] **HolisticProgram coverage** — extend the data-free IR to window functions, `RIGHT`/`FULL OUTER`/`NATURAL` JOIN, `UNION DISTINCT`, and CTE aliases (currently 14/30 genbench queries).
+- [ ] **Distinct aggregates** — optimize `COUNT(DISTINCT)` / `SUM(DISTINCT)` (G14 dominates genbench work/exec time).
+- [ ] **O8 compiled pipeline** — compile the new shapes (`BPInSet`, windows, outer joins) instead of falling back to O7.
+- [ ] **Verification** — add conformance cases beyond `A168`, genbench queries beyond `G30`, and `moon prove` invariants for window frames and recursive CTE termination.
+- [ ] **Release** — publish `XinOrigin/sqlopt@0.16.0` / `v1.6.0`.
 
 ## Guiding Principles
 
