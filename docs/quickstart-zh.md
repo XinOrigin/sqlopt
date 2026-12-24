@@ -273,7 +273,7 @@ o_orderkey | items
 
   然后访问 <http://localhost:8080/>。
 
-工作台是单文件 `web/index.html`，直接加载同目录的 `web/sqlopt_engine.wasm`（`477 KB` / gzip 后 `175 KB`），不依赖任何 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
+工作台是单文件 `web/index.html`，直接加载同目录的 `web/sqlopt_engine.wasm`（`492 KB` / gzip 后 `176 KB`），不依赖任何 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
 
 ### 7.2 界面与操作步骤
 

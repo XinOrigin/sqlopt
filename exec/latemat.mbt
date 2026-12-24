@@ -4225,7 +4225,7 @@ fn exec_latemat_merge_join(
         match max_groups {
           Some(mg) =>
             if !has_last_em || last_em_k != lkv {
-              if emitted_groups >= mg {
+              if mg > 0 && emitted_groups >= mg {
                 break
               }
               emitted_groups += 1
@@ -4366,7 +4366,7 @@ fn exec_latemat_merge_join(
       match max_groups {
         Some(mg) =>
           if !has_last_em || last_em_k != lkv {
-            if emitted_groups >= mg {
+            if mg > 0 && emitted_groups >= mg {
               break
             }
             emitted_groups += 1
@@ -4385,7 +4385,7 @@ fn exec_latemat_merge_join(
       match max_groups {
         Some(mg) =>
           if !has_last_em || last_em_k != lkv {
-            if emitted_groups >= mg {
+            if mg > 0 && emitted_groups >= mg {
               break
             }
             emitted_groups += 1
@@ -4872,7 +4872,7 @@ fn exec_latemat_stream_agg(
     let kv = gdata[pr]
     if kv != cur_k {
       match max_groups {
-        Some(mg) if cur_g + 1 >= mg => {
+        Some(mg) if mg > 0 && cur_g + 1 >= mg => {
           active_rows = r
           break
         }

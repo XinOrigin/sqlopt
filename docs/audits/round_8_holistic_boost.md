@@ -1,4 +1,4 @@
-# Round 8 Deep Audit — Holistic Boost, 22 Machine-Int Z3 Proofs, 477 KB Zero-Glue WasmGC & SQLite 3.45.1 Conformance (`v1.3.0`)
+# Round 8 Deep Audit — Holistic Boost, 22 Z3 Proofs, 477 KB Zero-Glue WasmGC & SQLite 3.45.1 Conformance (`v1.3.0`)
 
 ## 1. Optimization & Engineering Summary
 
@@ -14,7 +14,7 @@ Round 8 (`v1.3.0`) targeted five architectural bottlenecks uncovered during a 20
 3. **Structural-Sharing Bitmask Rewriter + Streaming LL(1) SQL Parser + Generalized `FAffineMul`** (`optimizer/rewrite.mbt`, `sql/lexer.mbt`, `sql/parser.mbt`, `exec/latemat.mbt`):
    - Replaced `FMulOneMinus` with algebraic bilinear `FAffineMul` (`col_a * (c0 + c1 * col_b)`).
    - Upgraded `optimizer/rewrite.mbt` to structural sharing (`physical_equal`) + register-passed `UInt64` bitmask pruning + zero-alloc transitive predicate short-circuiting, cutting 12-query `O7` planner latency by **`-38.0%` (`native`: `828.58 → 513.43 µs`)** and **`-40.3%` (`wasm-gc`: `638.36 → 380.07 µs`)** vs Round 7 (`-40.6% / -42.9%` vs `O5`).
-4. **22/22 Live-Wired Z3 Formal Proofs (`70/70` Goals, 100% `prelude_proof_machine_int`)** (`verified/invariants.mbt`, `verified/specs.mbtp`):
+4. **22/22 Live-Wired Z3 Formal Proofs (`70/70` Goals; `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout)** (`verified/invariants.mbt`, `verified/specs.mbtp`):
    - Upgraded all 17 existing theorems + added 5 Round 8 theorems (`dense_pk_row_index_safe`, `pk_scan_window_contains`, `sorted_dict_cmp_lt_threshold`, `sorted_dict_cmp_le_threshold`, `topk_slice_bounds_safe`).
    - Universally quantified `cascades_prune_is_sound` and `order_sort_prune_is_sound`, removed all ceremonial calls, and wired **22/22** theorem functions into real production paths across `stats/`, `optimizer/`, `types/`, and `exec/`.
 5. **Zero-Glue `477 KB` (`175 KB` gz) WasmGC Bundle & External `SQLite 3.45.1` Conformance Oracle**:

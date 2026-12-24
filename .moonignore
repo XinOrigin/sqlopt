@@ -1,8 +1,9 @@
 # MoonBit package exclusions (`moon package`)
 # Note: `.moonignore` overrides `.gitignore` in the root directory, so build/cache
-# directories MUST be listed here alongside repo-only CI, web, scripts, and docs.
-# Kept in package: `moon.mod`, `README.mbt.md`, `README.md`, `LICENSE`, and all
-# MoonBit packages/tests/interfaces/proofs (`*.mbt`, `*.mbtp`, `*.mbti`, `moon.pkg`).
+# directories MUST be listed here alongside repo-only CI and agent instructions.
+# Kept in package: `moon.mod`, all MoonBit packages/tests/interfaces/proofs
+# (`*.mbt`, `*.mbtp`, `*.mbti`, `moon.pkg`), and the docs/scripts/web files linked
+# from `README.mbt.md` so mooncakes.io links resolve.
 
 # Build & local toolchain caches (from .gitignore)
 .DS_Store
@@ -17,20 +18,5 @@
 /.github/
 /.githooks/
 
-# Non-package directories (browser bundle, audit reports, conformance scripts)
-/docs/
-/web/
-/scripts/
-
-# Standalone engineering, benchmark & competition documents
-/PROPOSAL.md
-/DESIGN.md
-/BENCHMARK.md
-/CONFORMANCE.md
-/SKILL.md
+# Internal agent instructions
 /AGENTS.md
-
-# Roadmap, changelog & Chinese docs
-/ROADMAP.md
-/CHANGELOG.md
-/README.zh-CN.md

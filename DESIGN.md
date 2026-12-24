@@ -19,7 +19,7 @@ flowchart LR
   R7 --> Exec["exec/: Fused Push Engine / LateMat / SWAR / Row Oracle"]
   Stats["stats/: Zero-Sort ColTable ANALYZE (MCV + 16-Bucket Histogram)"] -.-> R3
   Stats -.-> R4
-  Prove["verified/: moon prove (70/70 Z3 Goals, 22 Theorems)"] -.-> R1
+  Prove["verified/: moon prove (75/75 Z3 Goals, 27 Theorems)"] -.-> R1
   Prove -.-> R3
   Prove -.-> R4
   Prove -.-> Exec
@@ -63,7 +63,7 @@ flowchart LR
 - **Honest Dual Telemetry (`ExecStats`)**: Tracks both 64-row SWAR batch/index work (`total_work()`, honestly counting batch hash probes) and uniform tuple-level work (`logical_work() >= total_work()`).
 
 ### 2.8 Formal Verification via `moon prove` (`verified/invariants.mbt`, `verified/specs.mbtp`)
-**70 WhyML proof obligations across 22 live-wired theorem functions** are mechanically discharged by **Why3 1.6.0 + Z3 4.8.12** (`moon prove --deny-warn verified`) with **0 timeouts** under BOTH default unbounded mathematical integers AND `prelude_proof_machine_int` (strict 32-bit signed overflow checking):
+**75 WhyML proof obligations across 27 live-wired theorem functions** are mechanically discharged by **Why3 1.6.0 + Z3 4.8.12** (`moon prove --deny-warn verified`) with **0 timeouts** under the default unbounded mathematical integers; under `prelude_proof_machine_int` (strict 32-bit signed overflow checking), 99/108 goals are proved and 9 nonlinear-arithmetic goals time out:
 1. `clamp_selectivity_bp` — basis-point selectivity clamping (`0 <= res <= 10_000` + idempotence).
 2. `and_selectivity_bp` — conjunctive `AND` monotonicity (`0 <= res <= min(s1, s2)`).
 3. `or_selectivity_bp` — disjunctive `OR` inclusion-exclusion bounds (De Morgan duality).
