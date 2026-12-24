@@ -543,13 +543,31 @@ fn Parser::parse_table_ref(self : Parser) -> TableRef raise @types.SqlOptError {
       _ => break
     }
     let right = self.parse_table_factor()
-    let on_cond = if self.tok is KwOn {
+    let mut on_cond : Expr? = None
+    let using_cols : Array[String] = []
+    if self.tok is KwOn {
       self.next_token()
-      Some(self.parse_expr())
-    } else {
-      None
+      on_cond = Some(self.parse_expr())
+    } else if self.tok is KwUsing {
+      if jk == Semi || jk == Anti {
+        raise @types.ParseError("USING is not supported for SEMI/ANTI JOIN")
+      }
+      self.next_token()
+      self.expect_lparen()
+      while true {
+        using_cols.push(self.expect_ident())
+        if !self.eat_comma() {
+          break
+        }
+      }
+      self.expect_rparen()
     }
-    left = JoinTable(left~, kind=jk, right~, on_cond~)
+    let eff_kind : JoinKind = if jk == Cross && using_cols.length() > 0 {
+      Inner
+    } else {
+      jk
+    }
+    left = JoinTable(left~, kind=eff_kind, right~, on_cond~, using_cols~)
   }
   left
 }

@@ -344,6 +344,41 @@ INSERT INTO adv_nums VALUES
   (9, NULL, -1, 2, 20.0),
   (10, NULL, 5, NULL, NULL);
 
+CREATE TABLE adv_u_l (
+  k1 INT,
+  k2 INT,
+  lv TEXT
+);
+INSERT INTO adv_u_l VALUES
+  (1, 10, 'L11'),
+  (1, 20, 'L12'),
+  (2, 10, 'L21'),
+  (3, 30, 'L31'),
+  (NULL, 10, 'LN1'),
+  (4, NULL, 'L4N');
+
+CREATE TABLE adv_u_r (
+  k1 INT,
+  k2 INT,
+  rv TEXT
+);
+INSERT INTO adv_u_r VALUES
+  (1, 10, 'R11a'),
+  (1, 10, 'R11b'),
+  (1, 30, 'R13'),
+  (2, 10, 'R21'),
+  (4, NULL, 'R4N'),
+  (NULL, 10, 'RN1');
+
+CREATE TABLE adv_u_m (
+  k1 INT,
+  mv TEXT
+);
+INSERT INTO adv_u_m VALUES
+  (1, 'M1'),
+  (2, 'M2'),
+  (3, 'M3');
+
 ANALYZE;
 """.strip()
 
@@ -702,6 +737,143 @@ FROM adv_emp
 WHERE d_id IS NOT NULL
 GROUP BY d_id
 ORDER BY d_id ASC""",
+    ),
+    # --- JOIN ... USING (col, ...) surface (INNER / LEFT / chained / qualified hidden cols) ---
+    QueryCase(
+        qid="A37",
+        suite="Adversarial",
+        category="INNER JOIN USING (single col)",
+        title="SELECT * over INNER JOIN USING (k1) emits one coalesced k1 column",
+        sql="SELECT * FROM adv_u_l l JOIN adv_u_r r USING (k1)",
+    ),
+    QueryCase(
+        qid="A38",
+        suite="Adversarial",
+        category="LEFT JOIN USING (single col)",
+        title="LEFT JOIN USING (k1) preserves unmatched left rows and NULL-pads right",
+        sql="SELECT * FROM adv_u_l l LEFT JOIN adv_u_r r USING (k1)",
+    ),
+    QueryCase(
+        qid="A39",
+        suite="Adversarial",
+        category="INNER JOIN USING (multi col)",
+        title="INNER JOIN USING (k1, k2) equates both keys and hides both right keys",
+        sql="SELECT * FROM adv_u_l l JOIN adv_u_r r USING (k1, k2)",
+    ),
+    QueryCase(
+        qid="A40",
+        suite="Adversarial",
+        category="LEFT JOIN USING (multi col)",
+        title="LEFT JOIN USING (k1, k2) pairs only matching multi-key tuples",
+        sql="SELECT * FROM adv_u_l l LEFT JOIN adv_u_r r USING (k1, k2)",
+    ),
+    QueryCase(
+        qid="A41",
+        suite="Adversarial",
+        category="USING unqualified vs qualified cols",
+        title="Unqualified k1/k2 resolves to left side while qualified r.k1/r.k2 stay accessible",
+        sql="""SELECT k1, l.k1 AS lk1, r.k1 AS rk1, k2, l.k2 AS lk2, r.k2 AS rk2, lv, rv
+FROM adv_u_l l LEFT JOIN adv_u_r r USING (k1, k2)""",
+    ),
+    QueryCase(
+        qid="A42",
+        suite="Adversarial",
+        category="Chained JOIN USING (3-way)",
+        title="Chained USING joins collapse each right-side key column exactly once",
+        sql="""SELECT *
+FROM adv_u_l l
+JOIN adv_u_r r USING (k1)
+JOIN adv_u_m m USING (k1)""",
+    ),
+    QueryCase(
+        qid="A43",
+        suite="Adversarial",
+        category="LEFT JOIN USING chain + COUNT",
+        title="LEFT JOIN USING chain followed by grouped COUNT on unqualified key",
+        sql="""SELECT k1, COUNT(*) AS cnt, COUNT(r.k1) AS matched_r, COUNT(m.mv) AS matched_m
+FROM adv_u_l l
+LEFT JOIN adv_u_r r USING (k1)
+LEFT JOIN adv_u_m m USING (k1)
+GROUP BY k1""",
+    ),
+    QueryCase(
+        qid="A44",
+        suite="Adversarial",
+        category="LEFT JOIN USING WHERE unqualified",
+        title="WHERE unqualified k1 = 1 filters merged left key, preserving left row",
+        sql="SELECT * FROM adv_u_l l LEFT JOIN adv_u_r r USING (k1) WHERE k1 = 1",
+    ),
+    QueryCase(
+        qid="A45",
+        suite="Adversarial",
+        category="LEFT JOIN USING WHERE right key IS NULL",
+        title="WHERE qualified r.k1 IS NULL selects unmatched LEFT JOIN USING rows",
+        sql="SELECT * FROM adv_u_l l LEFT JOIN adv_u_r r USING (k1) WHERE r.k1 IS NULL",
+    ),
+    QueryCase(
+        qid="A46",
+        suite="Adversarial",
+        category="LEFT JOIN USING WHERE merged key IS NULL",
+        title="WHERE unqualified k1 IS NULL selects left NULL key, unlike r.k1 IS NULL",
+        sql="SELECT * FROM adv_u_l l LEFT JOIN adv_u_r r USING (k1) WHERE k1 IS NULL",
+    ),
+    QueryCase(
+        qid="A47",
+        suite="Adversarial",
+        category="LEFT JOIN USING WHERE right key = const",
+        title="Null-rejecting r.k1 = 1 drops unmatched LEFT JOIN rows",
+        sql="SELECT * FROM adv_u_l l LEFT JOIN adv_u_r r USING (k1) WHERE r.k1 = 1",
+    ),
+    QueryCase(
+        qid="A48",
+        suite="Adversarial",
+        category="USING with table wildcards",
+        title="d.* and e.* keep each side's qualified USING column",
+        sql="SELECT l.*, r.* FROM adv_u_l l JOIN adv_u_r r USING (k1)",
+    ),
+    QueryCase(
+        qid="A49",
+        suite="Adversarial",
+        category="USING over derived subquery",
+        title="JOIN USING between a derived table and base table",
+        sql="""SELECT s.k1, s.lv, r.rv
+FROM (SELECT k1, lv FROM adv_u_l WHERE k1 IS NOT NULL) AS s
+JOIN adv_u_r r USING (k1)""",
+    ),
+    QueryCase(
+        qid="A50",
+        suite="Adversarial",
+        category="USING + LEFT JOIN + GROUP BY/HAVING",
+        title="Grouped aggregate over LEFT JOIN USING with HAVING",
+        sql="""SELECT l.k1, COUNT(*) AS cnt, SUM(CASE WHEN r.rv IS NULL THEN 1 ELSE 0 END) AS nulls
+FROM adv_u_l l
+LEFT JOIN adv_u_r r USING (k1)
+GROUP BY l.k1
+HAVING COUNT(*) >= 1""",
+    ),
+    QueryCase(
+        qid="A51",
+        suite="Adversarial",
+        category="USING + ORDER BY select alias",
+        title="ORDER BY alias of unqualified merged USING column",
+        sql="""SELECT k1 AS kk, r.rv
+FROM adv_u_l l
+JOIN adv_u_r r USING (k1)
+ORDER BY kk ASC, r.rv ASC""",
+    ),
+    QueryCase(
+        qid="A52",
+        suite="Adversarial",
+        category="USING case-insensitive identifier",
+        title="USING (K1) matches lowercase column k1",
+        sql="SELECT k1, COUNT(*) FROM adv_u_l l JOIN adv_u_r r USING (K1) GROUP BY k1",
+    ),
+    QueryCase(
+        qid="A53",
+        suite="Adversarial",
+        category="CROSS JOIN ... USING",
+        title="CROSS JOIN with USING behaves as equi-join (SQLite-compatible)",
+        sql="SELECT * FROM adv_u_l l CROSS JOIN adv_u_r r USING (k1)",
     ),
 ]
 

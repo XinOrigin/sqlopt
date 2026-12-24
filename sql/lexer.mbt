@@ -71,6 +71,7 @@ priv enum TokKind {
   KwSemi
   KwAnti
   KwOn
+  KwUsing
   KwGroup
   KwBy
   KwHaving
@@ -399,6 +400,12 @@ fn match_keyword(input : String, start : Int32, len : Int32) -> TokKind {
         116 =>
           if pack4_lo(input, start + 1) == 0x61626c65 {
             KwTable
+          } else {
+            TokIdent
+          }
+        117 =>
+          if pack4_lo(input, start + 1) == 0x73696e67 {
+            KwUsing
           } else {
             TokIdent
           }
@@ -1179,6 +1186,7 @@ fn Parser::to_public_token(self : Parser) -> Token {
     KwSemi => Kw("SEMI")
     KwAnti => Kw("ANTI")
     KwOn => Kw("ON")
+    KwUsing => Kw("USING")
     KwGroup => Kw("GROUP")
     KwBy => Kw("BY")
     KwHaving => Kw("HAVING")
