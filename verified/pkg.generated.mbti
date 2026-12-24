@@ -10,11 +10,17 @@ pub fn clamp_selectivity_bp(Int32) -> Int32
 
 pub fn containment_join_card(Int32, Int32, Int32) -> Int32
 
+pub fn csr_probe_run_len(Int32, Int32, Int32, Int32, Int32) -> Int32
+
 pub fn csr_run_slice_len(Int32, Int32, Int32) -> Int32
+
+pub fn csr_scan_clamp_end(Int32, Int32, Int32) -> Int32
 
 pub fn dense_pk_row_index_safe(Int32, Int32, Int32) -> Int32
 
 pub fn direct_hash_offset_safe(Int32, Int32, Int32) -> Int32
+
+pub fn hash_chain_step_terminates(Int32, FixedArray[Int32], Int32) -> Int32
 
 pub fn lower_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
 
@@ -39,6 +45,10 @@ pub fn sorted_dict_cmp_le_threshold(Int32, Int32, Bool, Int32) -> Bool
 pub fn sorted_dict_cmp_lt_threshold(Int32, Int32, Int32) -> Bool
 
 pub fn swar_valid_word_count(Int32) -> Int32
+
+pub fn swar_word_bit_range(Int32, Int32, Int32) -> Int32
+
+pub fn topk_heap_accept(Int32, Int32, Bool) -> Bool
 
 pub fn topk_slice_bounds_safe(Int32, Int32, Int32) -> Int32
 

@@ -3339,7 +3339,11 @@ fn exec_steps_for_build(
                 cur_rows[live_leaves[j]] = entry_rows[base_off + j]
               }
               exec_steps_for_build(si + 1, steps, cur_rows, col, catalog, stats)
-              eid = next_eid[eid]
+              eid = @verified.hash_chain_step_terminates(
+                eid,
+                next_eid,
+                next_eid.length(),
+              )
             }
           } else if is_left_join {
             for rl in right_all_leaves {
@@ -4329,7 +4333,11 @@ fn exec_steps_for_sink(
               if sink.stopped {
                 return
               }
-              eid = next_eid[eid]
+              eid = @verified.hash_chain_step_terminates(
+                eid,
+                next_eid,
+                next_eid.length(),
+              )
             }
           } else if is_left_join {
             for rl in right_all_leaves {
@@ -5085,6 +5093,7 @@ fn exec_pk_pipeline_into_sink(
   let mut c_off : FixedArray[Int32] = []
   let mut c_s0 = 0
   let mut c_e0 = 0
+  let mut c_nrows = 0
   let mut c_ptag = 0
   let mut c_idata : FixedArray[Int32] = []
   let mut c_iop : @sql.BinOp = Eq
@@ -5117,6 +5126,7 @@ fn exec_pk_pipeline_into_sink(
         c_off = csr.offsets
         c_s0 = cl.s0
         c_e0 = cl.e0
+        c_nrows = cl.ct.nrows
         hoist_csr = sink.group_hoistable_over_csr(
           c_lid,
           csr.col_idx,
@@ -5357,17 +5367,18 @@ fn exec_pk_pipeline_into_sink(
       }
       logical_probes += 1
       let kd = kv - c_min
-      let mut r_lo = c_off[kd]
-      let mut r_hi = c_off[kd + 1]
-      if r_lo < c_s0 {
-        r_lo = c_s0
-      }
-      if r_hi > c_e0 {
-        r_hi = c_e0
-      }
-      if r_lo >= r_hi {
+      let r_lo = if c_off[kd] < c_s0 { c_s0 } else { c_off[kd] }
+      let r_len = @verified.csr_probe_run_len(
+        c_off[kd],
+        c_off[kd + 1],
+        c_s0,
+        c_e0,
+        c_nrows,
+      )
+      if r_len <= 0 {
         continue
       }
+      let r_hi = r_lo + r_len
       c_touched += 1
       if hoist_csr {
         if c_ptag == 0 {
@@ -6670,7 +6681,11 @@ fn exec_root_linear_into_sink(
                     cur_rows[live_leaves[j]] = entry_rows[base_off + j]
                   }
                   sink.update_aggs_at_gid(gid, cur_rows)
-                  eid = next_eid[eid]
+                  eid = @verified.hash_chain_step_terminates(
+                    eid,
+                    next_eid,
+                    next_eid.length(),
+                  )
                 }
               } else {
                 for rl in right_all_leaves {
@@ -6688,7 +6703,11 @@ fn exec_root_linear_into_sink(
                 if sink.stopped {
                   break
                 }
-                eid = next_eid[eid]
+                eid = @verified.hash_chain_step_terminates(
+                  eid,
+                  next_eid,
+                  next_eid.length(),
+                )
               }
             } else {
               for rl in right_all_leaves {
@@ -6786,17 +6805,18 @@ fn exec_root_linear_into_sink(
               continue
             }
             let kd = kv - cs_min
-            let mut r_lo = cs_off[kd]
-            let mut r_hi = cs_off[kd + 1]
-            if r_lo < cs_s0 {
-              r_lo = cs_s0
-            }
-            if r_hi > cs_e0 {
-              r_hi = cs_e0
-            }
-            if r_lo >= r_hi {
+            let r_lo = if cs_off[kd] < cs_s0 { cs_s0 } else { cs_off[kd] }
+            let r_len = @verified.csr_probe_run_len(
+              cs_off[kd],
+              cs_off[kd + 1],
+              cs_s0,
+              cs_e0,
+              csr_leaf.ct.nrows,
+            )
+            if r_len <= 0 {
               continue
             }
+            let r_hi = r_lo + r_len
             cn.touched_runs += 1
             if hoist {
               if no_preds {
@@ -7197,17 +7217,18 @@ fn exec_root_linear_into_sink(
                 }
                 csr_probed += 1
                 let kd = kv - cs_min
-                r_lo = cs_off[kd]
-                r_hi = cs_off[kd + 1]
-                if r_lo < cs_s0 {
-                  r_lo = cs_s0
-                }
-                if r_hi > cs_e0 {
-                  r_hi = cs_e0
-                }
-                if r_lo >= r_hi {
+                r_lo = if cs_off[kd] < cs_s0 { cs_s0 } else { cs_off[kd] }
+                let r_len = @verified.csr_probe_run_len(
+                  cs_off[kd],
+                  cs_off[kd + 1],
+                  cs_s0,
+                  cs_e0,
+                  csr_leaf.ct.nrows,
+                )
+                if r_len <= 0 {
                   continue
                 }
+                r_hi = r_lo + r_len
                 cur_rows[d_lid] = dr
                 if is_map0 {
                   cur_rows[live0] = a0
@@ -7265,17 +7286,18 @@ fn exec_root_linear_into_sink(
                 }
                 csr_probed += 1
                 let kd = kv - cs_min
-                r_lo = cs_off[kd]
-                r_hi = cs_off[kd + 1]
-                if r_lo < cs_s0 {
-                  r_lo = cs_s0
-                }
-                if r_hi > cs_e0 {
-                  r_hi = cs_e0
-                }
-                if r_lo >= r_hi {
+                r_lo = if cs_off[kd] < cs_s0 { cs_s0 } else { cs_off[kd] }
+                let r_len = @verified.csr_probe_run_len(
+                  cs_off[kd],
+                  cs_off[kd + 1],
+                  cs_s0,
+                  cs_e0,
+                  csr_leaf.ct.nrows,
+                )
+                if r_len <= 0 {
                   continue
                 }
+                r_hi = r_lo + r_len
               }
               cn.touched_runs += 1
               if hoist {
@@ -9267,15 +9289,19 @@ fn try_exec_holistic_prog(
               }
               for i in s_hi..<ng {
                 let cg = active_gids[i]
-                if cmp_gid_slot(
-                    sink,
-                    g_arity,
-                    slot,
-                    asc,
-                    active_gids[s_hi - 1],
-                    cg,
-                  ) >
-                  0 {
+                if @verified.topk_heap_accept(
+                    s_hi,
+                    s_hi,
+                    cmp_gid_slot(
+                      sink,
+                      g_arity,
+                      slot,
+                      asc,
+                      active_gids[s_hi - 1],
+                      cg,
+                    ) >
+                    0,
+                  ) {
                   let mut j = s_hi - 2
                   while j >= 0 &&
                         cmp_gid_slot(
@@ -9371,7 +9397,7 @@ fn try_exec_holistic_prog(
                     )
                   }
                 }
-                if c_tail > 0 {
+                if @verified.topk_heap_accept(s_hi, s_hi, c_tail > 0) {
                   let mut j = s_hi - 2
                   while j >= 0 &&
                         ({

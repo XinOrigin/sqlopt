@@ -3,7 +3,7 @@
 
 Verifies bit/tolerance-exact semantic equivalence across:
   1. All 12 canonical skewed TPC-H / JOB analytical queries (Q01-Q12) at scale=2.
-  2. 72 adversarial SQL edge-case queries (A01-A72) covering ANSI three-valued
+  2. 96 adversarial SQL edge-case queries (A01-A96) covering ANSI three-valued
      logic (3VL), NOT IN with NULLs vs non-nulls vs empty subqueries, correlated
      EXISTS / NOT EXISTS, LEFT JOIN ON vs WHERE predicates, NULL = NULL join
      non-matching, COALESCE, searched CASE WHEN fallthrough, HAVING over NULL
@@ -15,7 +15,10 @@ Verifies bit/tolerance-exact semantic equivalence across:
      JOIN ... USING (single/multi/chained/LEFT/CROSS), non-recursive CTE
      (WITH ... AS (...)) queries (single, chained, self-join, ORDER BY/LIMIT,
      NULL/3VL, nested WITH in subqueries), and compound set operations
-     (UNION [ALL] / INTERSECT / EXCEPT with compound ORDER BY/LIMIT/OFFSET).
+     (UNION [ALL] / INTERSECT / EXCEPT with compound ORDER BY/LIMIT/OFFSET),
+     and Round 9 boundary cases (LIMIT 0, OFFSET past row count, LIMIT INT32_MAX
+     + OFFSET overflow, multi-key NULL ordering, empty joins/tables, duplicate
+     keys, duplicate IN lists, empty-string/lexical boundaries).
 
 CLI protocol expected from `cmd/main/main.exe`:
   - `main.exe --dump-tpch <scale>`
@@ -1052,6 +1055,279 @@ ORDER BY e_id ASC""",
         title="EXCEPT emits unmatched NULL once despite duplicate left rows",
         sql="SELECT d_id FROM adv_emp EXCEPT SELECT d_id FROM adv_dept ORDER BY 1 ASC",
         sqlite_sql="SELECT d_id FROM adv_emp EXCEPT SELECT d_id FROM adv_dept ORDER BY 1 ASC NULLS LAST",
+    ),
+    # --- LIMIT / OFFSET Boundary Cases ---
+    QueryCase(
+        qid="A73",
+        suite="Adversarial",
+        category="LIMIT 0 (No ORDER BY)",
+        title="LIMIT 0 on an unordered join returns zero rows with projected arity",
+        sql="""SELECT e.e_id, d.d_name
+FROM adv_emp e
+JOIN adv_dept d ON e.d_id = d.d_id
+LIMIT 0""",
+    ),
+    QueryCase(
+        qid="A74",
+        suite="Adversarial",
+        category="LIMIT INT32_MAX + OFFSET",
+        title="LIMIT 2147483647 with OFFSET 2 must not overflow s_lo + limit",
+        sql="""SELECT e_id, name
+FROM adv_emp
+ORDER BY e_id ASC
+LIMIT 2147483647 OFFSET 2""",
+    ),
+    QueryCase(
+        qid="A75",
+        suite="Adversarial",
+        category="OFFSET INT32_MAX",
+        title="OFFSET 2147483647 past row count returns zero rows without wraparound",
+        sql="""SELECT e_id
+FROM adv_emp
+ORDER BY e_id ASC
+LIMIT 2147483647 OFFSET 2147483647""",
+    ),
+    QueryCase(
+        qid="A76",
+        suite="Adversarial",
+        category="LIMIT 0 + OFFSET",
+        title="LIMIT 0 with non-zero OFFSET returns zero rows",
+        sql="""SELECT e_id
+FROM adv_emp
+ORDER BY e_id ASC
+LIMIT 0 OFFSET 3""",
+    ),
+    QueryCase(
+        qid="A77",
+        suite="Adversarial",
+        category="OFFSET == Row Count",
+        title="OFFSET equal to total row count returns zero rows",
+        sql="""SELECT e_id, name
+FROM adv_emp
+ORDER BY e_id ASC
+LIMIT 5 OFFSET 6""",
+    ),
+    # --- NULL Ordering & Multi-Key Tie-Breaking ---
+    QueryCase(
+        qid="A78",
+        suite="Adversarial",
+        category="Multi-Key Nullable ORDER BY + Slice",
+        title="Multi-key ORDER BY with NULLs and ties aligns ASC NULLS LAST / DESC NULLS FIRST",
+        sql="""SELECT e_id, bonus, salary
+FROM adv_emp
+ORDER BY bonus ASC, salary DESC, e_id ASC
+LIMIT 4 OFFSET 1""",
+        sqlite_sql="""SELECT e_id, bonus, salary
+FROM adv_emp
+ORDER BY bonus ASC NULLS LAST, salary DESC NULLS FIRST, e_id ASC
+LIMIT 4 OFFSET 1""",
+    ),
+    QueryCase(
+        qid="A79",
+        suite="Adversarial",
+        category="Nullable String ORDER BY + Slice",
+        title="Nullable string ORDER BY ASC (NULLS LAST) with tie-break and OFFSET",
+        sql="""SELECT s_id, code
+FROM adv_strings
+ORDER BY code ASC, s_id DESC
+LIMIT 5 OFFSET 2""",
+        sqlite_sql="""SELECT s_id, code
+FROM adv_strings
+ORDER BY code ASC NULLS LAST, s_id DESC
+LIMIT 5 OFFSET 2""",
+    ),
+    QueryCase(
+        qid="A80",
+        suite="Adversarial",
+        category="Nullable String ORDER BY DESC (NULLS FIRST)",
+        title="Nullable string ORDER BY DESC places NULLs first with LIMIT",
+        sql="""SELECT s_id, code
+FROM adv_strings
+ORDER BY code DESC, s_id ASC
+LIMIT 4""",
+        sqlite_sql="""SELECT s_id, code
+FROM adv_strings
+ORDER BY code DESC NULLS FIRST, s_id ASC
+LIMIT 4""",
+    ),
+    # --- Empty Table / Empty Join ---
+    QueryCase(
+        qid="A81",
+        suite="Adversarial",
+        category="Inner Join Empty Table",
+        title="INNER JOIN against an empty table yields zero rows",
+        sql="""SELECT e.e_id, x.id
+FROM adv_emp e
+JOIN adv_empty x ON e.e_id = x.id
+ORDER BY e.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A82",
+        suite="Adversarial",
+        category="LEFT JOIN Empty Table",
+        title="LEFT JOIN against an empty table preserves all outer rows with NULL extension",
+        sql="""SELECT e.e_id, x.id, x.v, x.label
+FROM adv_emp e
+LEFT JOIN adv_empty x ON e.e_id = x.id
+ORDER BY e.e_id ASC""",
+    ),
+    QueryCase(
+        qid="A83",
+        suite="Adversarial",
+        category="Scalar Agg over Empty Join",
+        title="Scalar COUNT/SUM over an empty inner join emits one summary row",
+        sql="""SELECT COUNT(*) AS c_star, COUNT(x.id) AS c_id, SUM(x.v) AS s_v
+FROM adv_emp e
+JOIN adv_empty x ON e.e_id = x.id""",
+    ),
+    QueryCase(
+        qid="A84",
+        suite="Adversarial",
+        category="Empty Table Scalar Aggregation",
+        title="Scalar COUNT/SUM/AVG/MIN/MAX over a truly empty table emits one row",
+        sql="""SELECT COUNT(*) AS c_star, COUNT(v) AS c_v, SUM(v) AS s_v, AVG(v) AS a_v, MIN(v) AS min_v, MAX(v) AS max_v
+FROM adv_empty""",
+    ),
+    QueryCase(
+        qid="A85",
+        suite="Adversarial",
+        category="Empty Table DISTINCT + ORDER BY",
+        title="DISTINCT with ORDER BY and LIMIT over an empty table yields zero rows",
+        sql="""SELECT DISTINCT v
+FROM adv_empty
+ORDER BY v ASC
+LIMIT 5""",
+    ),
+    # --- Duplicate Keys & Many-to-Many Joins ---
+    QueryCase(
+        qid="A86",
+        suite="Adversarial",
+        category="Duplicate Keys Self-Join",
+        title="Many-to-many self-join on duplicate keys emits all 3x3 pairs",
+        sql="""SELECT n1.n_id AS a_id, n2.n_id AS b_id
+FROM adv_nums n1
+JOIN adv_nums n2 ON n1.grp = n2.grp
+WHERE n1.grp = -10
+ORDER BY n1.n_id ASC, n2.n_id ASC""",
+    ),
+    QueryCase(
+        qid="A87",
+        suite="Adversarial",
+        category="Duplicate Keys Join + GROUP BY",
+        title="Duplicate-key join aggregated by group excludes NULL join keys",
+        sql="""SELECT n1.grp, COUNT(*) AS pairs
+FROM adv_nums n1
+JOIN adv_nums n2 ON n1.grp = n2.grp
+GROUP BY n1.grp
+ORDER BY n1.grp ASC""",
+    ),
+    QueryCase(
+        qid="A88",
+        suite="Adversarial",
+        category="LEFT JOIN Duplicate Keys + NULL Extension",
+        title="LEFT JOIN to duplicate-key table preserves unmatched outer rows with NULLs",
+        sql="""SELECT d.d_id, n.n_id
+FROM adv_dept d
+LEFT JOIN adv_nums n ON d.d_id = n.grp
+ORDER BY d.d_id ASC, n.n_id ASC""",
+        sqlite_sql="""SELECT d.d_id, n.n_id
+FROM adv_dept d
+LEFT JOIN adv_nums n ON d.d_id = n.grp
+ORDER BY d.d_id ASC, n.n_id ASC NULLS LAST""",
+    ),
+    QueryCase(
+        qid="A89",
+        suite="Adversarial",
+        category="Duplicate Keys + NULL Join Key Non-Match",
+        title="INNER JOIN on duplicate keys never matches NULL = NULL",
+        sql="""SELECT e.e_id, n.n_id
+FROM adv_emp e
+JOIN adv_nums n ON e.d_id = n.grp
+ORDER BY e.e_id ASC, n.n_id ASC""",
+    ),
+    # --- String Boundaries & Empty Strings ---
+    QueryCase(
+        qid="A90",
+        suite="Adversarial",
+        category="String Boundary Empty & Lexical Range",
+        title="Lexical range ['' , 'B') includes empty string and numeric strings before 'A'",
+        sql="""SELECT s_id, code
+FROM adv_strings
+WHERE code >= '' AND code < 'B'
+ORDER BY code ASC, s_id ASC""",
+    ),
+    QueryCase(
+        qid="A91",
+        suite="Adversarial",
+        category="Empty String vs NULL Predicate",
+        title="code = '' OR code IS NULL separates empty string from NULL values",
+        sql="""SELECT s_id, code
+FROM adv_strings
+WHERE code = '' OR code IS NULL
+ORDER BY s_id ASC""",
+    ),
+    QueryCase(
+        qid="A92",
+        suite="Adversarial",
+        category="GROUP BY Empty String & NULL Keys",
+        title="GROUP BY keeps empty string and NULL as distinct groups",
+        sql="""SELECT code, COUNT(*) AS cnt
+FROM adv_strings
+GROUP BY code
+ORDER BY code ASC""",
+        sqlite_sql="""SELECT code, COUNT(*) AS cnt
+FROM adv_strings
+GROUP BY code
+ORDER BY code ASC NULLS LAST""",
+    ),
+    QueryCase(
+        qid="A93",
+        suite="Adversarial",
+        category="LIKE '%' Matches Empty String",
+        title="LIKE '%' matches empty string but excludes NULL",
+        sql="""SELECT s_id, code
+FROM adv_strings
+WHERE code LIKE '%'
+ORDER BY s_id ASC""",
+    ),
+    # --- Duplicate IN Lists & HAVING Slice ---
+    QueryCase(
+        qid="A94",
+        suite="Adversarial",
+        category="Duplicate IN List Values",
+        title="IN list with duplicate literals does not duplicate matching rows",
+        sql="""SELECT e_id, d_id
+FROM adv_emp
+WHERE d_id IN (1, 1, 2, 2)
+ORDER BY e_id ASC""",
+    ),
+    QueryCase(
+        qid="A95",
+        suite="Adversarial",
+        category="Duplicate NOT IN List Values",
+        title="NOT IN list with duplicate literals keeps 3VL NULL rejection",
+        sql="""SELECT e_id, d_id
+FROM adv_emp
+WHERE d_id NOT IN (1, 1, 2)
+ORDER BY e_id ASC""",
+    ),
+    QueryCase(
+        qid="A96",
+        suite="Adversarial",
+        category="HAVING + LIMIT/OFFSET on Grouped Agg",
+        title="HAVING filter combined with nullable GROUP BY ordering and LIMIT/OFFSET",
+        sql="""SELECT grp, COUNT(*) AS cnt
+FROM adv_nums
+GROUP BY grp
+HAVING COUNT(*) >= 2
+ORDER BY grp ASC
+LIMIT 2 OFFSET 1""",
+        sqlite_sql="""SELECT grp, COUNT(*) AS cnt
+FROM adv_nums
+GROUP BY grp
+HAVING COUNT(*) >= 2
+ORDER BY grp ASC NULLS LAST
+LIMIT 2 OFFSET 1""",
     ),
 ]
 

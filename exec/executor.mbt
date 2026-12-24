@@ -1219,23 +1219,13 @@ pub fn exec_plan_rows(
     PLimit(input~, limit~, offset~, ..) => {
       let child_rows = exec_plan_rows(input, outer_env, catalog, stats)
       let out : Array[Array[@types.Value]] = []
-      let start = if offset < child_rows.length() {
-        offset
-      } else {
-        child_rows.length()
+      let ng = child_rows.length()
+      let start = if offset < 0 { 0 } else if offset > ng { ng } else { offset }
+      let out_len = match limit {
+        Some(lim) => @verified.topk_slice_bounds_safe(ng, offset, lim)
+        None => ng - start
       }
-      let end = match limit {
-        Some(lim) => {
-          let e = start + (if lim < 0 { 0 } else { lim })
-          if e < child_rows.length() {
-            e
-          } else {
-            child_rows.length()
-          }
-        }
-        None => child_rows.length()
-      }
-      for i in start..<end {
+      for i in start..<(start + out_len) {
         out.push(child_rows[i])
       }
       out

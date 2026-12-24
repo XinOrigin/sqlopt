@@ -135,3 +135,55 @@ predicate topk_slice_valid(
   (0 <= out_len) &&
   (0 <= ng - out_len)
 }
+
+///|
+/// 64-row SWAR predicate bitmap word bit-range witness: `[lo_bit, hi_bit)` lies in
+/// `[0, 64]` and maps exactly onto the clamped row window `[start_idx, end_idx)`.
+predicate swar_word_range_ok(
+  base : Int32,
+  start_idx : Int32,
+  end_idx : Int32,
+  lo_bit : Int32,
+  hi_bit : Int32,
+) {
+  (0 <= lo_bit) &&
+  (lo_bit <= hi_bit) &&
+  (hi_bit <= 64) &&
+  (base + lo_bit >= start_idx) &&
+  (base + hi_bit <= end_idx) &&
+  ((lo_bit < hi_bit) → (base + lo_bit < base + hi_bit))
+}
+
+///|
+/// Clustered CSR probe intersection run-length witness for offsets `[off_lo, off_hi)`
+/// clamped to scan window `[s0, e0)` within `nrows`.
+predicate csr_probe_run_ok(
+  off_lo : Int32,
+  off_hi : Int32,
+  s0 : Int32,
+  e0 : Int32,
+  nrows : Int32,
+  len : Int32,
+) {
+  (0 <= len) &&
+  (len <= nrows) &&
+  (len <= e0 - s0) &&
+  (len <= off_hi - off_lo) &&
+  ((0 < len) → ((s0 <= off_hi) && (off_lo <= e0))) &&
+  (∀ lo : Int32,
+    ((0 < len) && ((lo == off_lo) || (lo == s0)) && (lo >= off_lo) && (lo >= s0)) →
+    ((lo + len <= e0) && (lo + len <= off_hi) && (0 <= lo) && (lo + len <= nrows)))
+}
+
+///|
+/// Chained hash probe step witness: `next_eid[eid]` is either `-1` (end of chain)
+/// or a strictly larger in-range entry id, strictly decreasing remaining steps.
+predicate hash_chain_step_ok(
+  eid : Int32,
+  count : Int32,
+  nxt : Int32,
+) {
+  ((nxt == -1) || ((eid < nxt) && (nxt < count))) &&
+  ((nxt == -1) || (count - nxt < count - eid)) &&
+  ((nxt == -1) || (count - nxt >= 1))
+}
