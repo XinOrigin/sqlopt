@@ -1,8 +1,8 @@
 # `sqlopt` — Reproducible Benchmark Report (`v1.3.0`: `O0_Baseline` → `O7_HolisticFusion`)
 
 Every optimization round in `sqlopt` was gated by three non-negotiable invariants:
-1. **Bit-Exact Semantic Equivalence (`O_k === O0_Baseline`)**: Verified across all 12 canonical TPC-H analytical queries, Round 8 unit/boundary suites (`sqlopt_round8_test.mbt`), AND 150-seed randomized QuickCheck SQL queries over a 315-row adversarial catalog (`bench_suite/diff_fuzzer.mbt`) across all 4 backends (`wasm`, `wasm-gc`, `js`, `native` — **`49/49` tests passed per target, `196/196` total**).
-2. **External SQL Oracle Conformance (`SQLite 3.45.1`)**: Verified **48/48 (100%) PASS** (`12/12` TPC-H + `36/36` adversarial 3VL/NULL/outer-join/subquery/ordering/LIMIT queries) via [`scripts/sqlite_conformance.py`](scripts/sqlite_conformance.py) → [`CONFORMANCE.md`](CONFORMANCE.md).
+1. **Bit-Exact Semantic Equivalence (`O_k === O0_Baseline`)**: Verified across all 12 canonical TPC-H analytical queries, Round 8 unit/boundary suites (`sqlopt_round8_test.mbt`), AND 150-seed randomized QuickCheck SQL queries over a 315-row adversarial catalog (`bench_suite/diff_fuzzer.mbt`) across all 4 backends (`wasm`, `wasm-gc`, `js`, `native` — **`73/73` tests passed per target, `292/292` total**).
+2. **External SQL Oracle Conformance (`SQLite 3.45.1`)**: Verified **108/108 (100%) PASS** (`12/12` TPC-H + `96/96` adversarial 3VL/NULL/outer-join/subquery/ordering/LIMIT queries) via [`scripts/sqlite_conformance.py`](scripts/sqlite_conformance.py) → [`CONFORMANCE.md`](CONFORMANCE.md).
 3. **Strict ≥ 30% Per-Round Improvement**: Verified independently on `moon bench` (`native` and `wasm-gc`), `scale=2` analytical execution (`Work`, `Logical Work`, execution latency, and planner latency), `SF=20`/`SF=50` scaling, and end-to-end `parse + bind + plan + exec`.
 
 ---
@@ -10,7 +10,7 @@ Every optimization round in `sqlopt` was gated by three non-negotiable invariant
 ## 1. Environment & Reproduction Commands
 
 - **Toolchain**: `moon 0.1.20261207` / `moonc v1.0.0-rc2` (`--deny-warn` across `wasm`, `wasm-gc`, `js`, `native`)
-- **Formal Prover**: `Why3 1.6.0` + `Z3 4.8.12` (`moon prove --deny-warn verified` → **`70/70` goals proved across `22` live-wired theorems**, 100% `prelude_proof_machine_int` overflow-checked)
+- **Formal Prover**: `Why3 1.6.0` + `Z3 4.8.12` (`moon prove --deny-warn verified` → **`75/75` goals proved across `27` live-wired theorems**, 0 timeouts; `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout)
 - **External Oracle**: Python 3.12 stdlib `sqlite3` (**SQLite `3.45.1`**)
 - **OS**: Ubuntu 24.04 LTS (`x86_64`)
 
@@ -26,7 +26,7 @@ moon run cmd/main --target native --release
 moon test --deny-warn --target all
 moon prove --deny-warn verified
 
-# 4. Independent external SQLite 3.45.1 differential conformance suite (48/48)
+# 4. Independent external SQLite 3.45.1 differential conformance suite (108/108)
 moon build cmd/main --target native --release
 python3 scripts/sqlite_conformance.py --markdown-report CONFORMANCE.md
 ```
@@ -112,5 +112,5 @@ Cumulative `O0_Baseline` → `O7_HolisticFusion` (`scale=2`): **`7,669.3×` fast
 - [`round_5_vectorized.md`](docs/audits/round_5_vectorized.md) — `#valtype` Arena, 64-bit SWAR columnar engine, `moon prove` (`9/9` Z3 goals) & `Audit-5-Bug-1` (`LEFT JOIN` `-1` sentinel)
 - [`round_6_latemat_csr.md`](docs/audits/round_6_latemat_csr.md) — `SelBatch` late materialization, 64-row ZoneMaps, `ClusteredCSR`, dead-slot pruning & direct-address hashing
 - [`round_7_holistic_fusion.md`](docs/audits/round_7_holistic_fusion.md) — Data-free `HolisticProgram` IR, bitmask arena planner, fused push pipeline, `13/13` Z3 proofs & inner-loop tightening
-- [`round_8_holistic_boost.md`](docs/audits/round_8_holistic_boost.md) — Round 8 `v1.3.0`: `ColIndex` `LProbePK`, adaptive `UnclusteredCSR`, sorted `StrCol`, zero-sort `ANALYZE`, `70/70` `machine_int` Z3 proofs, `477 KB` zero-glue WasmGC, and `48/48` SQLite 3.45.1 conformance
+- [`round_8_holistic_boost.md`](docs/audits/round_8_holistic_boost.md) — Round 8 `v1.3.0`: `ColIndex` `LProbePK`, adaptive `UnclusteredCSR`, sorted `StrCol`, zero-sort `ANALYZE`, `70/70` Z3 proofs, `477 KB` zero-glue WasmGC, and `48/48` SQLite 3.45.1 conformance
 - [`final_acceptance_audit.md`](docs/audits/final_acceptance_audit.md) — Final `v1.3.0` release & Hackathon acceptance checklist

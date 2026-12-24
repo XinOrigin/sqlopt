@@ -1,8 +1,10 @@
 ///|
 /// Formally Verified Optimizer & Columnar Engine Invariants (`moon prove` + Why3 + Z3).
 /// Logic-side predicates live in `verified/specs.mbtp`.
-/// Mechanically proved with 0 timeouts under BOTH `prelude_proof` (unbounded Int) AND
-/// `prelude_proof_machine_int` (strict signed 32-bit overflow-checked machine Int).
+/// Mechanically proved with 0 timeouts under the default `prelude_proof` (unbounded Int):
+/// 75/75 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
+/// machine Int), 99/108 goals are proved and 9 nonlinear-arithmetic goals time out
+/// (`and_selectivity_bp`, `containment_join_card`, `semi_join_card_bound`).
 
 ///|
 /// 1. Basis-Point Selectivity Clamping (`0 .. 10_000` <=> `[0.00% .. 100.00%]`).

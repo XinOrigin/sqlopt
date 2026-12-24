@@ -1,16 +1,16 @@
 # SQLite Differential Conformance Report
 
-- **Overall Verdict**: **PASS (100%)** (54/54 queries verified)
-- **Reference Oracle**: SQLite `3.53.1` (Python `3.14.8` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)
+- **Overall Verdict**: **PASS (100%)** (108/108 queries verified)
+- **Reference Oracle**: SQLite `3.45.1` (Python `3.12.3` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)
 - **Verified Engine Tiers**: `O0`, `O7`
 - **TPC-H Analytical Suite (`scale=2`)**: **12/12** passed (2,050 catalog rows across 7 tables)
-- **Adversarial Edge-Case Suite**: **42/42** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL)
-- **Equivalence Rules**: Float tolerance `abs(a - b) <= 1e-06 * max(1.0, abs(a), abs(b))` (max observed scaled drift: `3.63e-16`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.
-- **Total Verification Wall Time**: `333.6 ms`
+- **Adversarial Edge-Case Suite**: **96/96** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries)
+- **Equivalence Rules**: Float tolerance `abs(a - b) <= 1e-09 * max(1.0, abs(a), abs(b))` (max observed scaled drift: `3.63e-16`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.
+- **Total Verification Wall Time**: `374.9 ms`
 
 ## Query-by-Query Differential Results
 
-| ID | Suite | Category | Rows | Order | SQLite `3.53.1` | `sqlopt O0` | `sqlopt O7` | Max Float Drift | Status |
+| ID | Suite | Category | Rows | Order | SQLite `3.45.1` | `sqlopt O0` | `sqlopt O7` | Max Float Drift | Status |
 | :--- | :--- | :--- | ---: | :---: | :---: | :---: | :---: | ---: | :---: |
 | `Q01` | TPC-H | 3-Way Star Join + Filter Pushdown | 10 | Ordered | OK (10) | OK (10) | OK (10) | `1.87e-16` | **PASS** |
 | `Q02` | TPC-H | 5-Way Fact-First Snowflake Reorder | 4 | Ordered | OK (4) | OK (4) | OK (4) | `3.63e-16` | **PASS** |
@@ -60,9 +60,63 @@
 | `A34` | Adversarial | ORDER BY + LIMIT 0 | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
 | `A35` | Adversarial | LEFT JOIN Always-False PK ON Filter | 6 | Ordered | OK (6) | OK (6) | OK (6) | `0` | **PASS** |
 | `A36` | Adversarial | Mixed NULL/Non-Null String MIN/MAX | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
-| `A37` | Adversarial | CTE Single + Join | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
-| `A38` | Adversarial | CTE Chained + Aggregate | 1 | Ordered | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
-| `A39` | Adversarial | CTE Self-Join (Two Refs) | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
-| `A40` | Adversarial | CTE ORDER BY + LIMIT | 1 | Multiset | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
-| `A41` | Adversarial | CTE + NULL/3VL Filter | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
-| `A42` | Adversarial | Nested WITH in IN Subquery | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A37` | Adversarial | INNER JOIN USING (single col) | 8 | Multiset | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A38` | Adversarial | LEFT JOIN USING (single col) | 10 | Multiset | OK (10) | OK (10) | OK (10) | `0` | **PASS** |
+| `A39` | Adversarial | INNER JOIN USING (multi col) | 3 | Multiset | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A40` | Adversarial | LEFT JOIN USING (multi col) | 7 | Multiset | OK (7) | OK (7) | OK (7) | `0` | **PASS** |
+| `A41` | Adversarial | USING unqualified vs qualified cols | 7 | Multiset | OK (7) | OK (7) | OK (7) | `0` | **PASS** |
+| `A42` | Adversarial | Chained JOIN USING (3-way) | 7 | Multiset | OK (7) | OK (7) | OK (7) | `0` | **PASS** |
+| `A43` | Adversarial | LEFT JOIN USING chain + COUNT | 5 | Multiset | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A44` | Adversarial | LEFT JOIN USING WHERE unqualified | 6 | Multiset | OK (6) | OK (6) | OK (6) | `0` | **PASS** |
+| `A45` | Adversarial | LEFT JOIN USING WHERE right key IS NULL | 2 | Multiset | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A46` | Adversarial | LEFT JOIN USING WHERE merged key IS NULL | 1 | Multiset | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A47` | Adversarial | LEFT JOIN USING WHERE right key = const | 6 | Multiset | OK (6) | OK (6) | OK (6) | `0` | **PASS** |
+| `A48` | Adversarial | USING with table wildcards | 8 | Multiset | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A49` | Adversarial | USING over derived subquery | 8 | Multiset | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A50` | Adversarial | USING + LEFT JOIN + GROUP BY/HAVING | 5 | Multiset | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A51` | Adversarial | USING + ORDER BY select alias | 8 | Ordered | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A52` | Adversarial | USING case-insensitive identifier | 3 | Multiset | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A53` | Adversarial | CROSS JOIN ... USING | 8 | Multiset | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A54` | Adversarial | CTE Single + Join | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A55` | Adversarial | CTE Chained + Aggregate | 1 | Ordered | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A56` | Adversarial | CTE Self-Join (Two Refs) | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A57` | Adversarial | CTE ORDER BY + LIMIT | 1 | Multiset | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A58` | Adversarial | CTE + NULL/3VL Filter | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A59` | Adversarial | Nested WITH in IN Subquery | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A60` | Adversarial | Set Op: UNION NULL Dedup | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A61` | Adversarial | Set Op: UNION ALL Bag | 6 | Ordered | OK (6) | OK (6) | OK (6) | `0` | **PASS** |
+| `A62` | Adversarial | Set Op: INTERSECT NULL Equality | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A63` | Adversarial | Set Op: EXCEPT Keeps NULL | 1 | Ordered | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A64` | Adversarial | Set Op: EXCEPT Empty Result | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A65` | Adversarial | Set Op: UNION Column Names | 10 | Ordered | OK (10) | OK (10) | OK (10) | `0` | **PASS** |
+| `A66` | Adversarial | Set Op: Compound ORDER/LIMIT/OFFSET | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A67` | Adversarial | Set Op: UNION ALL Tail Slice | 5 | Ordered | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A68` | Adversarial | Set Op: Left-Associative Chain | 1 | Ordered | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A69` | Adversarial | Set Op: EXCEPT then UNION | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A70` | Adversarial | Set Op: Aggregates in Branches | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A71` | Adversarial | Set Op: INTERSECT Dedup Left | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A72` | Adversarial | Set Op: EXCEPT Dedup Left | 1 | Ordered | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A73` | Adversarial | LIMIT 0 (No ORDER BY) | 0 | Multiset | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A74` | Adversarial | LIMIT INT32_MAX + OFFSET | 4 | Ordered | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A75` | Adversarial | OFFSET INT32_MAX | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A76` | Adversarial | LIMIT 0 + OFFSET | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A77` | Adversarial | OFFSET == Row Count | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A78` | Adversarial | Multi-Key Nullable ORDER BY + Slice | 4 | Ordered | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A79` | Adversarial | Nullable String ORDER BY + Slice | 5 | Ordered | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A80` | Adversarial | Nullable String ORDER BY DESC (NULLS FIRST) | 4 | Ordered | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A81` | Adversarial | Inner Join Empty Table | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A82` | Adversarial | LEFT JOIN Empty Table | 6 | Ordered | OK (6) | OK (6) | OK (6) | `0` | **PASS** |
+| `A83` | Adversarial | Scalar Agg over Empty Join | 1 | Multiset | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A84` | Adversarial | Empty Table Scalar Aggregation | 1 | Multiset | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A85` | Adversarial | Empty Table DISTINCT + ORDER BY | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A86` | Adversarial | Duplicate Keys Self-Join | 9 | Ordered | OK (9) | OK (9) | OK (9) | `0` | **PASS** |
+| `A87` | Adversarial | Duplicate Keys Join + GROUP BY | 3 | Ordered | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A88` | Adversarial | LEFT JOIN Duplicate Keys + NULL Extension | 5 | Ordered | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A89` | Adversarial | Duplicate Keys + NULL Join Key Non-Match | 0 | Ordered | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A90` | Adversarial | String Boundary Empty & Lexical Range | 5 | Ordered | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A91` | Adversarial | Empty String vs NULL Predicate | 4 | Ordered | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A92` | Adversarial | GROUP BY Empty String & NULL Keys | 8 | Ordered | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A93` | Adversarial | LIKE '%' Matches Empty String | 7 | Ordered | OK (7) | OK (7) | OK (7) | `0` | **PASS** |
+| `A94` | Adversarial | Duplicate IN List Values | 4 | Ordered | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A95` | Adversarial | Duplicate NOT IN List Values | 1 | Ordered | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A96` | Adversarial | HAVING + LIMIT/OFFSET on Grouped Agg | 2 | Ordered | OK (2) | OK (2) | OK (2) | `0` | **PASS** |

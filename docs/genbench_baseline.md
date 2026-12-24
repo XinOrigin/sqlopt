@@ -167,9 +167,9 @@ intentional, reviewed re-baseline.
 ## 7. Verification
 
 - `moon check --deny-warn --target all`: PASS (`0` warnings, `0` errors)
-- `moon test --deny-warn --target all`: **50/50 × 4 targets = 200/200 PASS**
+- `moon test --deny-warn --target all`: **73/73 × 4 targets = 292/292 PASS**
   (including the new `generic 20-query suite: O7_HolisticFusion === O0_Baseline`)
-- `python3 scripts/sqlite_conformance.py`: **48/48 PASS** vs SQLite 3.53.1
+- `python3 scripts/sqlite_conformance.py`: **108/108 PASS** vs SQLite 3.53.1
 - Independent 3-way check of all 20 generalized queries at `scale=2`:
   **20/20 PASS** (`SQLite === O0_Baseline === O7_HolisticFusion`, max float
   drift `1.58e-16`)

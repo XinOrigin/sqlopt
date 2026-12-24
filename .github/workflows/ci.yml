@@ -169,7 +169,9 @@ jobs:
 
             const ddl = JSON.parse(
               ex.exec_script_json(
-                "CREATE TABLE ci_smoke (id INT NOT NULL, tag TEXT); INSERT INTO ci_smoke VALUES (1, 'ok'); ANALYZE;"
+                "CREATE TABLE ci_smoke (id INT NOT NULL, tag TEXT); INSERT INTO ci_smoke VALUES (1, 'ok'); " +
+                  "CREATE TABLE ci_a (id INT NOT NULL, v TEXT); INSERT INTO ci_a VALUES (1, 'x'); INSERT INTO ci_a VALUES (2, 'y'); " +
+                  "CREATE TABLE ci_b (id INT NOT NULL, w TEXT); INSERT INTO ci_b VALUES (1, 'p'); INSERT INTO ci_b VALUES (3, 'q'); ANALYZE;"
               )
             );
             assert.equal(ddl.ok, true);
@@ -181,9 +183,26 @@ jobs:
               assert.equal(lv.exact_match, true, `Result mismatch at optimizer tier ${lv.name}`);
             }
 
+            const featureQueries = [
+              "WITH t AS (SELECT p_partkey, p_brand FROM part WHERE p_partkey <= 5) SELECT p_partkey, p_brand FROM t ORDER BY p_partkey",
+              "SELECT id, v, w FROM ci_a JOIN ci_b USING (id) ORDER BY id",
+              "SELECT p_partkey FROM part WHERE p_partkey <= 3 UNION SELECT p_partkey FROM part WHERE p_partkey = 7 ORDER BY p_partkey",
+              "SELECT p_partkey FROM part WHERE p_partkey <= 5 INTERSECT SELECT p_partkey FROM part WHERE p_partkey >= 3 ORDER BY p_partkey",
+              "SELECT p_partkey FROM part WHERE p_partkey <= 5 EXCEPT SELECT p_partkey FROM part WHERE p_partkey = 3 ORDER BY p_partkey",
+              "SELECT p_brand, COUNT(*) FROM part GROUP BY p_brand ORDER BY p_brand LIMIT 2147483647 OFFSET 1",
+            ];
+            for (const sql of featureQueries) {
+              const rep = JSON.parse(ex.inspect_query_json(sql));
+              assert.equal(rep.ok, true, `inspect_query_json failed for: ${sql} (${rep.error})`);
+              assert(Array.isArray(rep.levels) && rep.levels.length >= 8);
+              for (const lv of rep.levels) {
+                assert.equal(lv.exact_match, true, `Result mismatch at ${lv.name} for: ${sql}`);
+              }
+            }
+
             console.log(
               `WasmGC Node 22 smoke test PASSED: ${(wasmBytes.byteLength / 1024).toFixed(1)} KiB, ` +
-                `${presets.length} presets, ${report.levels.length} tiers verified.`
+                `${presets.length} presets, ${report.levels.length} tiers verified, ${featureQueries.length} feature queries verified.`
             );
           })().catch((err) => {
             console.error(err);
@@ -197,3 +216,6 @@ jobs:
           python3 --version
           python3 -c "import sqlite3; print('SQLite version:', sqlite3.sqlite_version)"
           python3 scripts/sqlite_conformance.py
+
+      - name: Anti-overfit generalized workload gate (G01–G20)
+        run: python3 scripts/genbench_gate.py

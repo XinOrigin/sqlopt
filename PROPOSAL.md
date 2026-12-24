@@ -10,7 +10,7 @@
 `sqlopt` — 纯 MoonBit 基于代价的 SQL 查询优化器（Cascades + `DPhyp`）、`ColIndex`/`ClusteredCSR` 列式引擎与全阶段融合推送执行引擎
 
 ### 2. 一句话简介
-零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O7` 八阶优化体系（6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **70/70** 项验证目标（22 个生产直连定理，100% 通过 `prelude_proof_machine_int` 机器整数溢出检查）及 **SQLite 3.45.1** 外部独立差分预言机 **48/48** 全部一致，全量支持 `wasm-gc`（**477 KB / 175 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台；已发布至 mooncakes.io（`XinOrigin/sqlopt@0.13.0`，内容与 GitHub `v1.3.0` 一致）。
+零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O7` 八阶优化体系（6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **75/75** 项验证目标（27 个生产直连定理，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 机器整数溢出检查下 99/108 通过，9 项非线性算术目标超时）及 **SQLite 3.45.1** 外部独立差分预言机 **108/108** 全部一致，全量支持 `wasm-gc`（**492 KB / 176 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台；已发布至 mooncakes.io（`XinOrigin/sqlopt@0.13.0`，内容与 GitHub `v1.3.0` 一致）。
 
 ### 3. 生态查重与立项价值说明（防“生态重叠”驳回核心段）
 经对 `mooncakes.io` 检索核验：现有 SQL 相关包主要是 SQLite C FFI 绑定或简易 SQL 字符串拼接器，未发现纯 MoonBit 原生实现的 Cost-Based SQL Query Optimizer（Cascades Memo + `DPhyp` 超图枚举 + 直方图代价模型 + `ColIndex`/`ClusteredCSR` / ZoneMap + 全阶段融合推送引擎），**生态重叠度为 0**。
@@ -26,12 +26,12 @@
    - `O5_Vectorized` → `O6_LateMat`（`SelBatch` 延迟物化 + 64 行 ZoneMap/Bloom 裁剪 + `ClusteredCSR` $O(1)$ 索引连接 + 通用双线性核 `FAffineMul` + 死槽裁剪 + 直寻址完美哈希）：**`-30.4%` (`native`) / `-42.7%` (`wasm-gc`)**，`scale=2` 工作量 **`520 → 359`（`-31.0%`）**
    - `O6_LateMat` → `O7_HolisticFusion`（Round 7 + Round 8：无数据快照 `HolisticProgram` IR + `UInt64` 零分配位掩码重写 + `ColIndex` `LProbePK` + 自适应按需 `UnclusteredCSR` + 有序 `StrCol` 字典 `PStrCmp` + 零递归静态索引推送 + 无装箱 `HAVING`/Top-K）：执行耗时 **`-43.5%` (`native`, `87.59 µs`) / `-36.2%` (`wasm-gc`, `78.61 µs`) / `-32.0%` (`scale=2`, `126.1 µs`)**，工作量 **`359 → 101`（`-71.9%` vs `O6`，`-49.2%` vs Round 7）**，统一元组级 `Logical Work` **`13,678 → 4,576`（`-66.5%`）**，`SF=20`/`SF=50` 稳定快 **`-36.5%` / `-36.0%`**，端到端 `parse+bind+plan+exec` 快 **`-30.5%`**，规划器较 `O5` 再降 **`-40.6%` (`native`, `513.4 µs`) / `-42.9%` (`wasm-gc`, `380.1 µs`)**（较 Round 7 规划器再降 **`-38.0%` / `-40.3%`**）！
 2. **形式化验证 + 外部 SQLite 预言机 + 差分模糊测试 + 卡特兰数最优性四重保障**：
-   - **`moon prove` 形式化证明**（`verified/invariants.mbt` + `verified/specs.mbtp`）：`Why3 + Z3` 自动证毕 **70/70** 项验证目标（**22 个生产直连定理函数**，同时通过无限精度整数与 `prelude_proof_machine_int` `Int32` 机器整数溢出安全检查，覆盖选择率单调性/De Morgan 闭包、连接基数上界、6 态 `NullAbs` 三值逻辑完备性、Cascades 与 Order-Aware 全称量化剪枝、SWAR 位图字数、`lower_bound`/`upper_bound` 有序分区循环不变式、6 算子三态 `IntZoneMap`、`DenseIdentityPK` / 直寻址 / CSR / 有序字典阈值 / Top-K 切片防溢出边界）。
-   - **SQLite 3.45.1 外部独立一致性预言机**（`scripts/sqlite_conformance.py` + `CONFORMANCE.md`）：对全部 12 条 TPC-H 查询及 36 条对抗性三值逻辑/`NULL`/外连接/子查询/`ORDER BY`/`LIMIT` 用例严格验证 `SQLite 3.45.1 === O0_Baseline === O7_HolisticFusion` **48/48（100%）一致**（最大浮点误差 `3.63e-16`）。
+   - **`moon prove` 形式化证明**（`verified/invariants.mbt` + `verified/specs.mbtp`）：`Why3 + Z3` 自动证毕 **75/75** 项验证目标（**27 个生产直连定理函数**，在默认无限精度整数下 0 超时；`prelude_proof_machine_int` `Int32` 机器整数溢出检查下 99/108 通过，9 项非线性算术目标超时，覆盖选择率单调性/De Morgan 闭包、连接基数上界、6 态 `NullAbs` 三值逻辑完备性、Cascades 与 Order-Aware 全称量化剪枝、SWAR 位图字数、`lower_bound`/`upper_bound` 有序分区循环不变式、6 算子三态 `IntZoneMap`、`DenseIdentityPK` / 直寻址 / CSR / 有序字典阈值 / Top-K 切片防溢出边界）。
+   - **SQLite 3.45.1 外部独立一致性预言机**（`scripts/sqlite_conformance.py` + `CONFORMANCE.md`）：对全部 12 条 TPC-H 查询及 96 条对抗性三值逻辑/`NULL`/外连接/子查询/`ORDER BY`/`LIMIT`/`USING`/CTE/集合运算 用例严格验证 `SQLite 3.45.1 === O0_Baseline === O7_HolisticFusion` **108/108（100%）一致**（最大浮点误差 `3.63e-16`）。
    - **卡特兰数暴力穷举最优性预言机**：在链式、星型、环状及三元超边连接图上穷举全部稠密连接树，验证 `DPhyp` 100% 命中全局最低代价解。
-   - **315 行对抗式 QuickCheck 差分模糊测试**：每次全后端 `moon test --deny-warn --target all` 执行 **49/49** 项测试（4 目标共 **196/196** 次执行），包含跨 `O0..O7` 的 150 种子随机对抗 SQL 差分测试与 Round 8 全边界单元测试。
+   - **315 行对抗式 QuickCheck 差分模糊测试**：每次全后端 `moon test --deny-warn --target all` 执行 **73/73** 项测试（4 目标共 **292/292** 次执行），包含跨 `O0..O7` 的 150 种子随机对抗 SQL 差分测试与 Round 8 全边界单元测试。
 3. **全四后端零警告 + 零 JS 胶水 WasmGC 浏览器工作台（`web/index.html`）**：
-   - `wasm`、`wasm-gc`、`js`、`native` 全部通过 `moon check --deny-warn` 与 `moon test --deny-warn`；`web/sqlopt_engine.wasm` 经 `moon-wasm-opt -Oz --strip-debug --strip-producers` 仅 **`477 KB`（`175 KB` gzip）**，直接通过浏览器原生 WasmGC `js-string` 内置加载，实时对比 `O0..O7` 计划、`Batch Ops` 与统一元组级 `Logical Work`。
+   - `wasm`、`wasm-gc`、`js`、`native` 全部通过 `moon check --deny-warn` 与 `moon test --deny-warn`；`web/sqlopt_engine.wasm` 经 `moon-wasm-opt -Oz --strip-debug --strip-producers` 仅 **`492 KB`（`176 KB` gzip）**，直接通过浏览器原生 WasmGC `js-string` 内置加载，实时对比 `O0..O7` 计划、`Batch Ops` 与统一元组级 `Logical Work`。
 
 ---
 
