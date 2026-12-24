@@ -1,5 +1,5 @@
 ///|
-/// Generalized anti-overfit analytical workload (`G01`–`G20`) built on the same
+/// Generalized anti-overfit analytical workload (`G01`–`G30`) built on the same
 /// deterministic 7-table TPC-H catalog (`build_tpch_catalog`).
 ///
 /// Deliberately covers query shapes that are NOT represented (or only lightly
@@ -14,9 +14,13 @@
 /// - lexical string filters (`LIKE`, `<`, `>=`, `<>`, `IN` list, `IS NULL`)
 /// - derived table in `FROM`, comma cross-join rewrite, multi-branch `CASE WHEN`
 /// - bounded Top-K with `OFFSET` and deterministic tie-breakers
+/// - Round 10 shapes: RIGHT/FULL OUTER/NATURAL JOIN, window functions
+///   (`ROW_NUMBER`/`RANK`/`SUM`/`AVG`/`COUNT OVER`), large `IN` lists, `LIKE`
+///   prefix ranges, `IS NULL` probes, Top-K heaps, CTE column aliases and
+///   `UNION DISTINCT`
 
 ///|
-/// Return the 20 generalized anti-overfit benchmark queries (`G01`–`G20`).
+/// Return the 30 generalized anti-overfit benchmark queries (`G01`–`G30`).
 pub fn generic_queries() -> Array[BenchmarkQuery] {
   let g01 =
     #|SELECT DISTINCT c.c_mktsegment, c.c_nationkey
@@ -186,6 +190,92 @@ pub fn generic_queries() -> Array[BenchmarkQuery] {
     #|HAVING COUNT(*) >= 2
     #|ORDER BY urgent_cnt DESC, c.c_nationkey ASC
     #|LIMIT 10 OFFSET 1
+  let g21 =
+    #|SELECT c.c_mktsegment, COUNT(*) AS rows_all, COUNT(o.o_orderkey) AS ord_cnt, SUM(COALESCE(o.o_totalprice, 0.0)) AS total
+    #|FROM orders o
+    #|RIGHT JOIN customer c ON o.o_custkey = c.c_custkey AND o.o_orderstatus <> 'P'
+    #|WHERE c.c_acctbal > 1000.0
+    #|GROUP BY c.c_mktsegment
+    #|ORDER BY c.c_mktsegment ASC
+  let g22 =
+    #|SELECT COALESCE(c.c_nationkey, -1) AS nkey, COUNT(*) AS rows_all, COUNT(c.c_custkey) AS cust_cnt, COUNT(o.o_orderkey) AS ord_cnt, SUM(CASE WHEN c.c_custkey IS NULL THEN 1 ELSE 0 END) AS orphan_orders
+    #|FROM customer c
+    #|FULL OUTER JOIN orders o ON c.c_custkey = o.o_custkey AND o.o_orderstatus <> 'P'
+    #|WHERE c.c_acctbal > 5000.0 OR o.o_totalprice > 2000.0
+    #|GROUP BY COALESCE(c.c_nationkey, -1)
+    #|ORDER BY nkey ASC
+  let g23 =
+    #|SELECT l_orderkey, l_linenumber, l_extendedprice, rn
+    #|FROM (
+    #|  SELECT l_orderkey, l_linenumber, l_extendedprice,
+    #|    ROW_NUMBER() OVER (PARTITION BY l_orderkey ORDER BY l_extendedprice DESC, l_linenumber ASC) AS rn
+    #|  FROM lineitem
+    #|  WHERE l_shipdate >= 100
+    #|) t
+    #|WHERE rn <= 3
+    #|ORDER BY l_orderkey ASC, rn ASC
+  let g24 =
+    #|SELECT o_orderpriority, o_orderdate, day_total,
+    #|  SUM(day_total) OVER (PARTITION BY o_orderpriority ORDER BY o_orderdate ASC) AS cum_total,
+    #|  RANK() OVER (PARTITION BY o_orderpriority ORDER BY day_total DESC) AS day_rank
+    #|FROM (
+    #|  SELECT o_orderpriority, o_orderdate, SUM(o_totalprice) AS day_total
+    #|  FROM orders
+    #|  WHERE o_orderdate BETWEEN 30 AND 120
+    #|  GROUP BY o_orderpriority, o_orderdate
+    #|) d
+    #|ORDER BY o_orderpriority ASC, o_orderdate ASC
+  let g25 =
+    #|SELECT c_custkey, c_mktsegment, c_acctbal,
+    #|  AVG(c_acctbal) OVER (PARTITION BY c_mktsegment) AS seg_avg,
+    #|  COUNT(*) OVER (PARTITION BY c_mktsegment) AS seg_cnt
+    #|FROM customer
+    #|WHERE c_acctbal > 0.0
+    #|ORDER BY c_mktsegment ASC, c_acctbal DESC, c_custkey ASC
+    #|LIMIT 25
+  let g26 =
+    #|SELECT p_brand, COUNT(*) AS cnt, SUM(p_retailprice) AS total
+    #|FROM part
+    #|WHERE p_partkey IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 1, 2, 64, -1, -2)
+    #|GROUP BY p_brand
+    #|ORDER BY cnt DESC, p_brand ASC
+  let g27 =
+    #|SELECT p_partkey, p_name, p_retailprice
+    #|FROM part
+    #|WHERE p_name LIKE 'Part_1%'
+    #|  AND p_retailprice >= 100.0
+    #|ORDER BY p_retailprice DESC, p_partkey ASC
+    #|LIMIT 15
+  let g28 =
+    #|SELECT o_orderstatus, COUNT(*) AS cnt, SUM(o_totalprice) AS total
+    #|FROM orders
+    #|WHERE o_comment IS NULL
+    #|GROUP BY o_orderstatus
+    #|ORDER BY o_orderstatus ASC
+  let g29 =
+    #|SELECT o.o_orderkey, o.o_custkey, o.o_totalprice, o.o_orderdate
+    #|FROM orders o
+    #|JOIN customer c ON o.o_custkey = c.c_custkey
+    #|WHERE c.c_mktsegment IN ('BUILDING', 'MACHINERY')
+    #|  AND o.o_orderdate BETWEEN 50 AND 300
+    #|ORDER BY o.o_totalprice DESC, o.o_orderdate ASC, o.o_orderkey ASC
+    #|LIMIT 20 OFFSET 5
+  let g30 =
+    #|WITH seg_cust(k, seg, bal) AS (
+    #|  SELECT c_custkey, c_mktsegment, c_acctbal FROM customer WHERE c_acctbal > 2000.0
+    #|),
+    #|seg_ord(k, total) AS (
+    #|  SELECT o_custkey, SUM(o_totalprice) FROM orders WHERE o_orderdate <= 200 GROUP BY o_custkey
+    #|)
+    #|SELECT k, seg, bal, total
+    #|FROM seg_cust NATURAL JOIN seg_ord
+    #|WHERE total > 500.0
+    #|UNION DISTINCT
+    #|SELECT c_custkey, c_mktsegment, c_acctbal, 0.0
+    #|FROM customer
+    #|WHERE c_custkey <= 5
+    #|ORDER BY k ASC
+    #|LIMIT 30
   [
     {
       id: "G01",
@@ -307,11 +397,71 @@ pub fn generic_queries() -> Array[BenchmarkQuery] {
       category: "LEFT JOIN BETWEEN ON + IN List + CASE + HAVING + OFFSET",
       sql: g20,
     },
+    {
+      id: "G21",
+      title: "Customer Order Coverage via RIGHT JOIN",
+      category: "RIGHT JOIN + ON Filter + Nullable Aggregates",
+      sql: g21,
+    },
+    {
+      id: "G22",
+      title: "Customer-Order Full Outer Reconciliation",
+      category: "FULL OUTER JOIN + ON Filter + COALESCE + CASE",
+      sql: g22,
+    },
+    {
+      id: "G23",
+      title: "Top-3 Lineitems per Order by Extended Price",
+      category: "Window ROW_NUMBER + PARTITION BY + Derived Top-N",
+      sql: g23,
+    },
+    {
+      id: "G24",
+      title: "Order Priority Daily Revenue Rank with Cumulative Window Sum",
+      category: "Window RANK + SUM OVER (PARTITION BY ORDER BY) over Derived Aggregate",
+      sql: g24,
+    },
+    {
+      id: "G25",
+      title: "Segment Balance vs Segment Average",
+      category: "Window AVG/COUNT OVER (PARTITION BY) + Top-K LIMIT",
+      sql: g25,
+    },
+    {
+      id: "G26",
+      title: "Large Partkey IN-List Promotion",
+      category: "Large IN List (64+ literals) + GROUP BY",
+      sql: g26,
+    },
+    {
+      id: "G27",
+      title: "Part Prefix Range with Top-K",
+      category: "LIKE 'prefix%' Range Rewrite + ORDER BY/LIMIT",
+      sql: g27,
+    },
+    {
+      id: "G28",
+      title: "Orders with Missing Comments by Status",
+      category: "IS NULL Index Probe + Grouped Agg",
+      sql: g28,
+    },
+    {
+      id: "G29",
+      title: "Top-K Segment Orders by Total Price with Offset",
+      category: "Top-K Heap + Join + Multi-Key ORDER BY + OFFSET",
+      sql: g29,
+    },
+    {
+      id: "G30",
+      title: "Segment Customer-Order Natural Join with CTE Aliases and UNION DISTINCT",
+      category: "WITH Column Aliases + NATURAL JOIN + UNION DISTINCT",
+      sql: g30,
+    },
   ]
 }
 
 ///|
-/// Run the 20-query generalized anti-overfit suite at `level`.
+/// Run the 30-query generalized anti-overfit suite at `level`.
 pub fn evaluate_generic_suite(
   catalog : @types.Catalog,
   stats : @stats.StatsCatalog,

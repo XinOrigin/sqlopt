@@ -2114,7 +2114,11 @@ pub fn bind_select(
     view_expansions: 0,
   }
   let col_types : Map[ColId, @types.DataType] = Map([])
-  let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)
+  let (logical, out_names) = if sel.set_ops.length() > 0 {
+    ctx.bind_set_op_plan(sel, None, col_types)
+  } else {
+    ctx.bind_select_internal(sel, None, col_types)
+  }
   {
     logical,
     out_names,
