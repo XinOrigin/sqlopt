@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential SQL Conformance Harness: SQLite 3.45+ Oracle vs sqlopt (O0..O7).
+"""Differential SQL Conformance Harness: SQLite 3.45+ Oracle vs sqlopt (O0..O8).
 
 Verifies bit/tolerance-exact semantic equivalence across:
   1. All 12 canonical skewed TPC-H / JOB analytical queries (Q01-Q12) at scale=2.

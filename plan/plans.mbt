@@ -13,6 +13,7 @@ pub(all) enum OptLevel {
   O5_Vectorized
   O6_LateMat
   O7_HolisticFusion
+  O8_CompiledPipeline
 }
 
 ///|
@@ -26,6 +27,7 @@ pub fn OptLevel::name(self : OptLevel) -> String {
     O5_Vectorized => "O5_Vectorized"
     O6_LateMat => "O6_LateMat"
     O7_HolisticFusion => "O7_HolisticFusion"
+    O8_CompiledPipeline => "O8_CompiledPipeline"
   }
 }
 
@@ -123,6 +125,7 @@ pub fn LogicalPlan::rel_set(self : LogicalPlan) -> RelSet {
 ///|
 /// Verified clustered-column binary-search range metadata (`O4_Cascades`+).
 /// Present ONLY when `ANALYZE` verified `is_sorted_asc && null_count == 0 && ts.row_count == tbl.row_count()`.
+#valtype
 #derive(@debug.Debug)
 pub(all) struct ClusteredScanRange {
   base_col : Int32
@@ -640,6 +643,8 @@ fn format_physical_rec(
     PVectorTier(tier~, input~, cost~, ..) => {
       let label = if tier == 6 {
         "LateMatZoneMapPipeline(tier=O6)"
+      } else if tier == 8 {
+        "CompiledPipeline(tier=O8)"
       } else {
         "HolisticPushPipeline(tier=O7)"
       }

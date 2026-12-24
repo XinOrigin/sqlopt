@@ -1412,6 +1412,8 @@ pub fn execute_physical(
   match plan {
     PVectorTier(tier=6, input~, ..) =>
       return execute_latemat_physical(input, out_names, catalog)
+    PVectorTier(tier=8, input~, prog~, ..) =>
+      return execute_holistic_physical_o8(input, prog, out_names, catalog)
     PVectorTier(input~, prog~, ..) =>
       return execute_holistic_physical(input, prog, out_names, catalog)
     _ => ()

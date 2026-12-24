@@ -273,13 +273,13 @@ o_orderkey | items
 
   然后访问 <http://localhost:8080/>。
 
-工作台是单文件 `web/index.html`，直接加载同目录的 `web/sqlopt_engine.wasm`（`492 KB` / gzip 后 `176 KB`），不依赖任何 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
+工作台是单文件 `web/index.html`，直接加载同目录的 `web/sqlopt_engine.wasm`（`515 KB` / gzip 后 `183 KB`），不依赖任何 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
 
 ### 7.2 界面与操作步骤
 
 1. **等待引擎就绪**：页面右上角徽标从 `Loading WasmGC Engine...` 变为 `WasmGC Engine Ready (xx ms)` 后，按钮才可点击。页面会自动加载第 2 条 TPC-H 预设查询并执行。
 2. **选择预设查询与数据规模**：左侧 `12 Canonical TPC-H Queries` 面板列出 `Q01`–`Q12`，点击任意卡片即可切换查询并立即运行。右上角 `Scale` 下拉框可切换 `SF=1 (1,040 rows)` / `SF=2 (2,050 rows)` / `SF=3 (3,060 rows)` / `SF=5 (5,080 rows)`；切换 Scale 会重置 TPC-H 目录并重新执行当前查询。
-3. **编辑并运行 SQL**：在 `Interactive SQL Editor` 文本框中修改查询，按 `Ctrl+Enter`（macOS 为 `⌘+Enter`）或点击 `Run & Compare O0 → O7` 运行。SQL 出错时，编辑器下方会显示红色错误横幅。
+3. **编辑并运行 SQL**：在 `Interactive SQL Editor` 文本框中修改查询，按 `Ctrl+Enter`（macOS 为 `⌘+Enter`）或点击 `Run & Compare O0 → O8` 运行。SQL 出错时，编辑器下方会显示红色错误横幅。
 4. **查看多阶优化进展**：`Multi-Round Optimizer Progression` 区域展示 `O0`..`O7` 共 8 张卡片，每张卡片显示该阶的 `Batch Ops`、`Logical Work`、相对上一阶的降幅与工作量条形图。点击任意卡片即可在下方查看该阶的计划。区域右上角显示等价性状态，例如 `✓ Bit-Exact Verified (O0 === O7) · N× Batch Ops (...) · M× Logical Work (...)`。
 5. **查看计划与差异**：计划面板提供 `Physical Plan`、`Logical Plan`、`O0 vs O7 Diff` 三个标签页；标题栏显示 `Memo: N groups / M exprs · Est Cost=...`，遥测栏显示 `Batch Ops`、`Logical Work`、`Scanned`、`Join Cmps`、`Hash Probes`、`Subq Evals`。
 6. **查看查询结果**：`Verified Query Output` 面板展示 `O7` 的执行结果表格（`NULL` 显示为 `NULL`，最多展示前 100 行，并显示总行数与执行耗时）。

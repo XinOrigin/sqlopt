@@ -22,6 +22,8 @@ pub fn execute_columnar_physical(@plan.PhysicalPlan, Array[String], @types.Catal
 
 pub fn execute_holistic_physical(@plan.PhysicalPlan, @plan.HolisticProgram?, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
 
+pub fn execute_holistic_physical_o8(@plan.PhysicalPlan, @plan.HolisticProgram?, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
+
 pub fn execute_latemat_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError
 
 pub fn execute_physical(@plan.PhysicalPlan, Array[String], @types.Catalog) -> @types.QueryResult raise @types.SqlOptError

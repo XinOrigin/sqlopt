@@ -388,6 +388,7 @@ fn inspect_set_op_query_json(
       O5_Vectorized,
       O6_LateMat,
       O7_HolisticFusion,
+      O8_CompiledPipeline,
     ]
     let ordered = bound.order_by.length() > 0
     let results : Array[@types.QueryResult] = []
@@ -501,7 +502,7 @@ fn inspect_set_op_query_json(
 }
 
 ///|
-/// Optimize & execute `sql_text` across all optimization levels (`O0_Baseline` .. `O7_HolisticFusion`),
+/// Optimize & execute `sql_text` across all optimization levels (`O0_Baseline` .. `O8_CompiledPipeline`),
 /// verifying bit-identical result equivalence and returning plans, costs, Memo counts, and operator work.
 #export_name("inspect_query_json")
 pub fn inspect_query_json(sql_text : String) -> String {
@@ -521,6 +522,7 @@ pub fn inspect_query_json(sql_text : String) -> String {
       O5_Vectorized,
       O6_LateMat,
       O7_HolisticFusion,
+      O8_CompiledPipeline,
     ]
 
     let opt_o7 = @optimizer.optimize_bound(
@@ -534,6 +536,17 @@ pub fn inspect_query_json(sql_text : String) -> String {
       opt_o7.out_names,
       db.catalog,
     )
+    let opt_o8 = @optimizer.optimize_bound(
+      bound,
+      db.catalog,
+      db.stats,
+      O8_CompiledPipeline,
+    )
+    let res_o8 = @exec.execute_physical(
+      opt_o8.physical,
+      opt_o8.out_names,
+      db.catalog,
+    )
 
     let rw1 = @optimizer.rewrite_logical(bound.logical)
     let rw3 = @optimizer.pushdown_semi_anti_joins(rw1)
@@ -541,6 +554,7 @@ pub fn inspect_query_json(sql_text : String) -> String {
     let log_rw1 = @plan.format_logical_plan(rw1, bound.col_names)
     let log_rw3 = @plan.format_logical_plan(rw3, bound.col_names)
     let log_o7 = @plan.format_logical_plan(opt_o7.logical, opt_o7.col_names)
+    let log_o8 = @plan.format_logical_plan(opt_o8.logical, opt_o8.col_names)
 
     let sb = StringBuilder(capacity=8192)
     sb.write_string("{\"ok\":true,\"columns\":[")
@@ -739,6 +753,7 @@ pub fn inspect_query_json(sql_text : String) -> String {
             }
           }
         O7_HolisticFusion => (opt_o7, log_o7)
+        O8_CompiledPipeline => (opt_o8, log_o8)
       }
 
       let pcost = opt.physical.cost()
@@ -748,6 +763,8 @@ pub fn inspect_query_json(sql_text : String) -> String {
         (None, true, false)
       } else if lv == O7_HolisticFusion {
         (Some(res_o7), false, !has_o0_ref)
+      } else if lv == O8_CompiledPipeline {
+        (Some(res_o8), false, !has_o0_ref)
       } else {
         let r = @exec.execute_physical(opt.physical, opt.out_names, db.catalog)
         if lv == O0_Baseline {
