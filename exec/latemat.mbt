@@ -1158,9 +1158,11 @@ fn exec_latemat_scan_range(
   let ncols = col_indices.length()
   let proj_cols : Array[@types.ColVec] = []
   let proj_syns : Array[@types.ColSynopsis] = []
+  let col_types : Array[@types.DataType] = Array(capacity=ncols)
   for ci in col_indices {
     proj_cols.push(ct.cols[ci])
     proj_syns.push(ct.synopses[ci])
+    col_types.push(tbl.columns[ci].col_type)
   }
   if start_idx >= end_idx {
     return { len: 0, sel: Some([]), cols: proj_cols, }
@@ -1192,7 +1194,7 @@ fn exec_latemat_scan_range(
 
   let fast_preds : Array[FastColPred] = []
   for p in pushed_preds {
-    let fp = compile_fast_col_pred(p, proj_cols)
+    let fp = compile_fast_col_pred(p, proj_cols, col_types=Some(col_types))
     if fp is AlwaysFalse {
       return { len: 0, sel: Some([]), cols: proj_cols, }
     }
@@ -1355,6 +1357,25 @@ fn exec_latemat_scan_range(
           }
           _ => ()
         }
+      InSet(slot~, set~, has_unknown~, negated~) => {
+        let sel_buf = FixedArray::make(end_idx - start_idx, 0)
+        let sel_cnt = in_set_scan_direct(
+          set,
+          has_unknown,
+          negated,
+          proj_cols[slot],
+          start_idx,
+          end_idx,
+          cfg.zonemap_csr,
+          sel_buf,
+          stats,
+        )
+        return finalize_scan_batch(
+          { len: sel_cnt, sel: Some(sel_buf), cols: proj_cols, },
+          cfg.late_mat,
+          stats,
+        )
+      }
       _ => ()
     }
   } else if fast_preds.length() == 2 {
@@ -1620,6 +1641,15 @@ fn exec_latemat_scan_range(
             }
             _ => ()
           }
+        InSet(slot~, set~, has_unknown~, negated~) =>
+          mask = in_set_word_mask(
+            set,
+            has_unknown,
+            negated,
+            proj_cols[slot],
+            base,
+            mask,
+          )
         Fallback(pe) => {
           let empty_env : Map[@plan.ColId, @types.Value] = Map([])
           let mut rem = mask
@@ -1678,9 +1708,11 @@ fn exec_latemat_probe_int(
   let base_key_col = col_indices[key_slot]
   let proj_cols : Array[@types.ColVec] = []
   let proj_syns : Array[@types.ColSynopsis] = []
+  let col_types : Array[@types.DataType] = Array(capacity=col_indices.length())
   for ci in col_indices {
     proj_cols.push(ct.cols[ci])
     proj_syns.push(ct.synopses[ci])
+    col_types.push(tbl.columns[ci].col_type)
   }
   let (s0, e0) = compute_csr_scan_bounds(tbl, ct, scan_range, cfg.zonemap_csr)
   if build_len == 0 || s0 >= e0 {
@@ -1718,7 +1750,7 @@ fn exec_latemat_probe_int(
 
   let fast_preds : Array[FastColPred] = []
   for p in pushed_preds {
-    let fp = compile_fast_col_pred(p, proj_cols)
+    let fp = compile_fast_col_pred(p, proj_cols, col_types=Some(col_types))
     if fp is AlwaysFalse {
       return { len: 0, sel: Some([]), cols: proj_cols, }
     }
@@ -2076,6 +2108,15 @@ fn exec_latemat_bloom_range(
                 mask = mask & valid[w]
               }
           }
+        InSet(slot~, set~, has_unknown~, negated~) =>
+          mask = in_set_word_mask(
+            set,
+            has_unknown,
+            negated,
+            proj_cols[slot],
+            base,
+            mask,
+          )
         Fallback(pe) => {
           let empty_env : Map[@plan.ColId, @types.Value] = Map([])
           let mut r2 = mask
@@ -2207,6 +2248,10 @@ fn eval_fast_preds_row(
       ColIsNull(slot~) => if proj_cols[slot].is_valid(r_idx) { return false }
       ColIsNotNull(slot~) =>
         if !proj_cols[slot].is_valid(r_idx) {
+          return false
+        }
+      InSet(slot~, set~, has_unknown~, negated~) =>
+        if !in_set_pass_row(set, has_unknown, negated, proj_cols[slot], r_idx) {
           return false
         }
       Fallback(pe) => {
@@ -2529,9 +2574,13 @@ fn exec_latemat_plan(
                       )
                       let r_proj_cols : Array[@types.ColVec] = []
                       let r_proj_syns : Array[@types.ColSynopsis] = []
+                      let r_col_types : Array[@types.DataType] = Array(
+                        capacity=col_indices.length(),
+                      )
                       for ci in col_indices {
                         r_proj_cols.push(rct.cols[ci])
                         r_proj_syns.push(rct.synopses[ci])
+                        r_col_types.push(rtbl.columns[ci].col_type)
                       }
                       if s0 >= e0 {
                         return { len: 0, sel: None, cols: [], }
@@ -2539,7 +2588,11 @@ fn exec_latemat_plan(
                       let r_fast_preds : Array[FastColPred] = []
                       let mut r_always_false = false
                       for p in pushed_preds {
-                        let fp = compile_fast_col_pred(p, r_proj_cols)
+                        let fp = compile_fast_col_pred(
+                          p,
+                          r_proj_cols,
+                          col_types=Some(r_col_types),
+                        )
                         if fp is AlwaysFalse {
                           r_always_false = true
                           break
@@ -4124,12 +4177,16 @@ fn exec_latemat_merge_join(
   }
   let (r_start, r_end) = compute_col_scan_bounds(rtbl, rct, Some(rsr))
   let r_proj_cols : Array[@types.ColVec] = []
+  let r_col_types : Array[@types.DataType] = Array(capacity=r_cols.length())
   for ci in r_cols {
     r_proj_cols.push(rct.cols[ci])
+    r_col_types.push(rtbl.columns[ci].col_type)
   }
   let r_fast_preds : Array[FastColPred] = []
   for p in r_preds {
-    r_fast_preds.push(compile_fast_col_pred(p, r_proj_cols))
+    r_fast_preds.push(
+      compile_fast_col_pred(p, r_proj_cols, col_types=Some(r_col_types)),
+    )
   }
 
   let lb = match (max_groups, left) {

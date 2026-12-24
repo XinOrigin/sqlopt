@@ -59,6 +59,12 @@ priv enum HBoundPred {
   )
   BPColIsNull(valid~ : FixedArray[UInt64], has_nulls~ : Bool)
   BPColIsNotNull(valid~ : FixedArray[UInt64], has_nulls~ : Bool)
+  BPInSet(
+    base_col~ : Int32,
+    has_unknown~ : Bool,
+    negated~ : Bool,
+    set~ : InSetRepr,
+  )
   BPFallback(expr~ : @plan.PExpr)
 }
 
@@ -202,7 +208,11 @@ priv enum HLinearStep {
 }
 
 ///|
-fn bind_pred_ir(pir : @plan.HPredIR, ct : @types.ColTable) -> HBoundPred {
+fn bind_pred_ir(
+  pir : @plan.HPredIR,
+  ct : @types.ColTable,
+  tbl : @types.Table,
+) -> HBoundPred {
   match pir {
     PAlwaysFalse => BPAlwaysFalse
     PIntConst(base_col~, op~, rhs~, orig~, ..) =>
@@ -315,6 +325,23 @@ fn bind_pred_ir(pir : @plan.HPredIR, ct : @types.ColTable) -> HBoundPred {
         | BoolCol(valid~, has_nulls~, ..)
         | StrCol(valid~, has_nulls~, ..) => BPColIsNotNull(valid~, has_nulls~)
       }
+    PInSet(base_col~, values~, negated~, orig~, ..) =>
+      if base_col >= 0 &&
+        base_col < ct.cols.length() &&
+        base_col < tbl.columns.length() {
+        match
+          build_in_set_repr_for_col(
+            tbl.columns[base_col].col_type,
+            ct.cols[base_col],
+            values,
+          ) {
+          Some((set, has_unknown)) =>
+            BPInSet(base_col~, has_unknown~, negated~, set~)
+          None => BPFallback(expr=orig)
+        }
+      } else {
+        BPFallback(expr=orig)
+      }
     PFallback(expr~) => BPFallback(expr~)
   }
 }
@@ -335,7 +362,7 @@ fn bind_leaf_ir(lir : @plan.HLeafIR, catalog : @types.Catalog) -> HLeafBound? {
   let preds : Array[HBoundPred] = Array::make(np, BPAlwaysFalse)
   let mut always_false = false
   for i in 0..<np {
-    let bp = bind_pred_ir(lir.preds[i], ct)
+    let bp = bind_pred_ir(lir.preds[i], ct, tbl)
     if bp is BPAlwaysFalse {
       always_false = true
     }
@@ -582,6 +609,16 @@ fn eval_bound_preds_row(
         if has_nulls && !@types.bitmap_is_valid(valid, r) {
           return false
         }
+      BPInSet(base_col~, has_unknown~, negated~, set~) =>
+        if !in_set_pass_row(
+            set,
+            has_unknown,
+            negated,
+            leaf.ct.cols[base_col],
+            r,
+          ) {
+          return false
+        }
       BPFallback(expr~) => {
         let empty_env : Map[@plan.ColId, @types.Value] = Map([])
         let ncols = leaf.col_indices.length()
@@ -781,6 +818,16 @@ fn fill_blk_sel(
               blk_sel[cnt] = r
               cnt += 1
             }
+          }
+        }
+        return cnt
+      }
+      BPInSet(base_col~, has_unknown~, negated~, set~) => {
+        let cv = leaf.ct.cols[base_col]
+        for r in b_lo..<b_hi {
+          if in_set_pass_row(set, has_unknown, negated, cv, r) {
+            blk_sel[cnt] = r
+            cnt += 1
           }
         }
         return cnt

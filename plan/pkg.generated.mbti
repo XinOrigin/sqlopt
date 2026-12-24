@@ -38,6 +38,10 @@ pub fn format_logical_plan(LogicalPlan, Map[ColId, String]) -> String
 
 pub fn format_physical_plan(PhysicalPlan) -> String
 
+pub let inlist_hash_threshold : Int32
+
+pub fn inlist_literal_values(Array[PExpr]) -> Array[@types.Value]?
+
 pub fn match_like(String, String) -> Bool
 
 pub fn split_conjuncts(BExpr, Array[BExpr]) -> Unit
@@ -181,6 +185,7 @@ pub(all) enum HPredIR {
   PColIsNotNull(base_col~ : Int32, slot~ : Int32)
   PAlwaysFalse
   PFallback(expr~ : PExpr)
+  PInSet(base_col~ : Int32, slot~ : Int32, values~ : Array[@types.Value], negated~ : Bool, orig~ : PExpr)
 }
 
 #derive(@debug.Debug)

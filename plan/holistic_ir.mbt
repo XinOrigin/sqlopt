@@ -5,6 +5,10 @@
 /// at execution time.
 
 ///|
+/// Minimum literal `IN`-list length for hash-set probing (`R10-1`).
+pub let inlist_hash_threshold : Int32 = 8
+
+///|
 #derive(@debug.Debug)
 pub(all) enum HPredIR {
   PIntConst(
@@ -42,6 +46,13 @@ pub(all) enum HPredIR {
   PColIsNotNull(base_col~ : Int32, slot~ : Int32)
   PAlwaysFalse
   PFallback(expr~ : PExpr)
+  PInSet(
+    base_col~ : Int32,
+    slot~ : Int32,
+    values~ : Array[@types.Value],
+    negated~ : Bool,
+    orig~ : PExpr,
+  )
 }
 
 ///|
@@ -245,6 +256,18 @@ fn flip_bin_op_ir(op : @sql.BinOp) -> @sql.BinOp {
 }
 
 ///|
+pub fn inlist_literal_values(list : Array[PExpr]) -> Array[@types.Value]? {
+  let vals : Array[@types.Value] = Array(capacity=list.length())
+  for item in list {
+    match item {
+      PLit(v) => vals.push(v)
+      _ => return None
+    }
+  }
+  Some(vals)
+}
+
+///|
 fn compile_pred_ir(expr : PExpr, col_indices : FixedArray[Int32]) -> HPredIR {
   match expr {
     PUnary(op=IsNull, PSlot(s)) if s >= 0 && s < col_indices.length() =>
@@ -270,6 +293,14 @@ fn compile_pred_ir(expr : PExpr, col_indices : FixedArray[Int32]) -> HPredIR {
         rslot=s2,
         orig=expr,
       )
+    PInList(expr=PSlot(s), negated~, list~) if s >= 0 &&
+      s < col_indices.length() &&
+      list.length() >= inlist_hash_threshold =>
+      match inlist_literal_values(list) {
+        Some(values) =>
+          PInSet(base_col=col_indices[s], slot=s, values~, negated~, orig=expr)
+        None => PFallback(expr~)
+      }
     _ => PFallback(expr~)
   }
 }
