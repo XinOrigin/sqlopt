@@ -178,7 +178,8 @@ jobs:
 
             const report = JSON.parse(ex.inspect_query_json(presets[0].sql));
             assert.equal(report.ok, true);
-            assert(Array.isArray(report.levels) && report.levels.length >= 8);
+            assert(Array.isArray(report.levels) && report.levels.length >= 9);
+            assert.equal(report.levels[report.levels.length - 1].name, "O8_CompiledPipeline");
             for (const lv of report.levels) {
               assert.equal(lv.exact_match, true, `Result mismatch at optimizer tier ${lv.name}`);
             }
@@ -194,7 +195,7 @@ jobs:
             for (const sql of featureQueries) {
               const rep = JSON.parse(ex.inspect_query_json(sql));
               assert.equal(rep.ok, true, `inspect_query_json failed for: ${sql} (${rep.error})`);
-              assert(Array.isArray(rep.levels) && rep.levels.length >= 8);
+              assert(Array.isArray(rep.levels) && rep.levels.length >= 9);
               for (const lv of rep.levels) {
                 assert.equal(lv.exact_match, true, `Result mismatch at ${lv.name} for: ${sql}`);
               }

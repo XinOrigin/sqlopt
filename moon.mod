@@ -22,4 +22,4 @@ keywords = [
 
 preferred_target = "wasm-gc"
 
-description = "Pure-MoonBit cost-based SQL query optimizer (O0..O7: 6-state NullAbs, Cascades Memo, DPhyp hypergraph bushy joins, ColIndex PK/UnclusteredCSR, sorted StrCol dictionaries, 64-row ZoneMaps, Whole-Stage Push Fusion, 75/75 moon prove Z3 goals across 27 theorems, and SQLite 3.45.1 108/108 differential conformance)."
+description = "Pure-MoonBit cost-based SQL query optimizer (O0..O8: 6-state NullAbs, Cascades Memo, DPhyp hypergraph bushy joins, ColIndex PK/UnclusteredCSR, sorted StrCol dictionaries, 64-row ZoneMaps, Whole-Stage Push Fusion, O8 flat compiled pipeline, 75/75 moon prove Z3 goals across 27 theorems, and SQLite 3.45.1 108/108 differential conformance)."

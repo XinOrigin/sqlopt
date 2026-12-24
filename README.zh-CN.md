@@ -10,9 +10,9 @@
 
 [English](README.mbt.md) | 简体中文
 
-`sqlopt`（GitHub 发布版本 **`v1.3.0`**，mooncakes.io 注册表版本 **`0.13.0`**，两者内容一致）是一个**零外部依赖、纯 MoonBit** 的分析型 SQL 查询优化器与列式向量化执行引擎，面向浏览器内嵌 OLAP（`wasm-gc` 仅 **`492 KB`** / gzip 后 **`176 KB`**，通过 WasmGC `js-string` 内置直接加载，零 JS 胶水）、边缘分析与数据库编译器研究。
+`sqlopt`（GitHub 发布版本 **`v1.3.0`**，mooncakes.io 注册表版本 **`0.13.0`**，两者内容一致）是一个**零外部依赖、纯 MoonBit** 的分析型 SQL 查询优化器与列式向量化执行引擎，面向浏览器内嵌 OLAP（`wasm-gc` 仅 **`515 KB`** / gzip 后 **`183 KB`**，通过 WasmGC `js-string` 内置直接加载，零 JS 胶水）、边缘分析与数据库编译器研究。
 
-它完整实现了 **8 阶优化体系（`O0_Baseline` → `O7_HolisticFusion`）**，组合了 **6 态 `NullAbs` 代数重写**、**关联子查询解嵌套**、**无排序列式 `ANALYZE`（Top-K MCV + 16 桶等深直方图）**、**Moerkotte-Neumann `DPhyp` 超图稠密连接枚举**、**Columbia/Cascades 自顶向下属性驱动 `Memo` 搜索**、**64-bit SWAR 有效位图列式执行**、**64 行 ZoneMap + $O(1)$ `ClusteredCSR` / `ColIndex`（`DenseIdentityPK`、`UniqueDirect`、`MultiCSR`）/ 惰性 `UnclusteredCSR` + 有序 `StrCol` 字典**、**无数据快照 `HolisticProgram` 全阶段融合推送**、**`moon prove`（`Why3` + `Z3`）形式化验证不变量（`27` 个生产直连定理，`75/75` 项验证目标，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 下 99/108 通过，9 项非线性算术目标超时）**，以及 **独立的 `SQLite 3.45.1` 差分一致性验证（`108/108` 通过）**。
+它完整实现了 **8 阶优化体系（`O0_Baseline` → `O7_HolisticFusion`）与第 9 阶 `O8_CompiledPipeline` 扁平编译管线**，组合了 **6 态 `NullAbs` 代数重写**、**关联子查询解嵌套**、**无排序列式 `ANALYZE`（Top-K MCV + 16 桶等深直方图）**、**Moerkotte-Neumann `DPhyp` 超图稠密连接枚举**、**Columbia/Cascades 自顶向下属性驱动 `Memo` 搜索**、**64-bit SWAR 有效位图列式执行**、**64 行 ZoneMap + $O(1)$ `ClusteredCSR` / `ColIndex`（`DenseIdentityPK`、`UniqueDirect`、`MultiCSR`）/ 惰性 `UnclusteredCSR` + 有序 `StrCol` 字典**、**无数据快照 `HolisticProgram` 全阶段融合推送**、**`moon prove`（`Why3` + `Z3`）形式化验证不变量（`27` 个生产直连定理，`75/75` 项验证目标，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 下 99/108 通过，9 项非线性算术目标超时）**，以及 **独立的 `SQLite 3.45.1` 差分一致性验证（`108/108` 通过）**。
 
 > **版本说明**：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表以 **`XinOrigin/sqlopt@0.13.0`** 发布，内容与 GitHub 发布 **`v1.3.0`** 完全一致。`moon add XinOrigin/sqlopt` 会安装 `0.13.0`。
 
@@ -115,7 +115,7 @@ Storage | 1 | 190
 | [`exec/`](exec/) | 参考行执行器（`executor.mbt`）、64-bit SWAR 列式引擎（`columnar.mbt`）、延迟物化 `ClusteredCSR` + `FAffineMul` 引擎（`latemat.mbt`），以及带 `LProbePK`、`LProbeUnclusteredCSR`、`BPStrCmp` 与无装箱 `HAVING`/Top-K 的融合推送管线（`holistic.mbt`）。 |
 | [`verified/`](verified/) | 27 个生产直连定理，覆盖优化器、6 态 `NullAbs`、6 算子 `IntZoneMap`、循环不变式二分查找、`DenseIdentityPK`、`ClusteredCSR`、有序字典与 Top-K（`invariants.mbt` + `specs.mbtp`，经 `moon prove --deny-warn verified` 证毕 **`75/75`** 项验证目标，`prelude_proof_machine_int` 下 99/108 通过，9 项非线性算术目标超时）。 |
 | [`bench_suite/`](bench_suite/) | 确定性倾斜 7 表 TPC-H 负载（`Q01`–`Q12`，`30 + 1,010 * s` 行）+ 315 行对抗式 SQL 生成器（`diff_fuzzer.mbt`），用于 QuickCheck 差分模糊测试。 |
-| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` 外部库桥接（**`492 KB`** `.wasm` / **`176 KB`** gz，零 JS 胶水）+ 自包含浏览器 SQL 计划浏览器（`web/index.html`）。 |
+| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` 外部库桥接（**`515 KB`** `.wasm` / **`183 KB`** gz，零 JS 胶水）+ 自包含浏览器 SQL 计划浏览器（`web/index.html`）。 |
 
 ---
 
@@ -154,7 +154,7 @@ python3 -m http.server 8080 -d web
 - **在线 Demo**：**https://xinorigin.github.io/sqlopt/**（由 GitHub Pages 部署 `web/`）
 - **本地启动**：`python3 -m http.server 8080 -d web`，然后打开 `http://localhost:8080/`
 
-工作台直接加载 `web/sqlopt_engine.wasm`（`492 KB` / `176 KB` gzip），无需任何 JS 胶水或 CDN。页面提供 12 条 TPC-H 预设查询（`SF=1/2/3/5`）、可编辑 SQL 编辑器（`Ctrl/⌘+Enter` 运行）、`O0` → `O7` 多阶计划卡片、`Physical Plan` / `Logical Plan` / `O0 vs O7 Diff` 视图、`Batch Ops` 与 `Logical Work` 遥测、`ANALYZE` 目录统计（NDV、聚簇键、Top-K MCV、16 桶直方图），以及可执行 `CREATE TABLE` / `INSERT` / `ANALYZE` 的自定义 DDL 草稿区。详细操作步骤见 [`docs/quickstart-zh.md`](docs/quickstart-zh.md#7-浏览器工作台使用说明)。
+工作台直接加载 `web/sqlopt_engine.wasm`（`515 KB` / `183 KB` gzip），无需任何 JS 胶水或 CDN。页面提供 12 条 TPC-H 预设查询（`SF=1/2/3/5`）、可编辑 SQL 编辑器（`Ctrl/⌘+Enter` 运行）、`O0` → `O8` 多阶计划卡片、`Physical Plan` / `Logical Plan` / `O0 vs O8 Diff` 视图、`Batch Ops` 与 `Logical Work` 遥测、`ANALYZE` 目录统计（NDV、聚簇键、Top-K MCV、16 桶直方图），以及可执行 `CREATE TABLE` / `INSERT` / `ANALYZE` 的自定义 DDL 草稿区。详细操作步骤见 [`docs/quickstart-zh.md`](docs/quickstart-zh.md#7-浏览器工作台使用说明)。
 
 ---
 

@@ -473,7 +473,7 @@
     }
 
     .levels-grid {
-      --tier-count: 8;
+      --tier-count: 9;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.625rem;
@@ -869,11 +869,11 @@
         <div class="panel-header">
           <div>
             <h2 id="active-title" class="editor-meta-title">Interactive SQL Editor</h2>
-            <p id="active-category" class="editor-meta-sub">Edit any SELECT query and run live across all optimizer tiers (O0 → O7)</p>
+            <p id="active-category" class="editor-meta-sub">Edit any SELECT query and run live across all optimizer tiers (O0 → O8)</p>
           </div>
           <div class="editor-actions">
             <span class="kbd-hint" title="Press Ctrl+Enter or Cmd+Enter in the SQL editor to run">Ctrl/⌘+Enter</span>
-            <button id="run-btn" type="button" class="btn-primary" disabled>Run &amp; Compare O0 → O7</button>
+            <button id="run-btn" type="button" class="btn-primary" disabled>Run &amp; Compare O0 → O8</button>
           </div>
         </div>
         <textarea id="sql-input" class="sql-textarea" rows="8" spellcheck="false" aria-label="SQL SELECT query input"></textarea>
@@ -897,7 +897,7 @@ ANALYZE;</textarea>
     <!-- Multi-Round Optimizer Progression Cards -->
     <section class="panel" aria-label="Multi-Round Optimizer Progression">
       <div class="panel-header">
-        <h2 id="progression-heading" class="section-eyebrow">Multi-Round Optimizer Progression (Click Any Tier O0..O7 to Inspect Plan)</h2>
+        <h2 id="progression-heading" class="section-eyebrow">Multi-Round Optimizer Progression (Click Any Tier O0..O8 to Inspect Plan)</h2>
         <span id="equiv-status" class="equiv-status equiv-ok"></span>
       </div>
       <div id="levels-grid" class="levels-grid"></div>
@@ -911,7 +911,7 @@ ANALYZE;</textarea>
           <div class="tab-group" role="tablist" aria-label="Plan view mode">
             <button id="tab-phys" type="button" role="tab" aria-selected="true" class="tab-btn is-active">Physical Plan</button>
             <button id="tab-log" type="button" role="tab" aria-selected="false" class="tab-btn">Logical Plan</button>
-            <button id="tab-diff" type="button" role="tab" aria-selected="false" class="tab-btn">O0 vs O7 Diff</button>
+            <button id="tab-diff" type="button" role="tab" aria-selected="false" class="tab-btn">O0 vs O8 Diff</button>
           </div>
         </div>
         <div id="plan-telemetry" class="plan-telemetry">Select a query to inspect Memo search space and operator counters.</div>
@@ -938,7 +938,7 @@ ANALYZE;</textarea>
   </main>
 
   <script type="module">
-    const WASM_SIZE_BADGE = 'wasm-gc: 492 KB (176 KB gz)';
+    const WASM_SIZE_BADGE = 'wasm-gc: 515 KB (183 KB gz)';
     const PROVE_BADGE = 'moon prove: 75/75 Z3 Goals (27 Theorems)';
 
     document.getElementById('wasm-size-badge').textContent = WASM_SIZE_BADGE;
@@ -1380,7 +1380,7 @@ ANALYZE;</textarea>
         activeTitle.textContent = 'Custom Interactive SQL Query';
         const tierSpan = currentReport
           ? `${splitTierName(currentReport.levels[0].name).code} → ${splitTierName(currentReport.levels[currentReport.levels.length - 1].name).code}`
-          : 'O0 → O7';
+          : 'O0 → O8';
         activeCategory.textContent = `Live multi-tier plan & equivalence inspection (${tierSpan})`;
       }
     });

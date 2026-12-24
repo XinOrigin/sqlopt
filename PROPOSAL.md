@@ -10,7 +10,7 @@
 `sqlopt` — 纯 MoonBit 基于代价的 SQL 查询优化器（Cascades + `DPhyp`）、`ColIndex`/`ClusteredCSR` 列式引擎与全阶段融合推送执行引擎
 
 ### 2. 一句话简介
-零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O7` 八阶优化体系（6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **75/75** 项验证目标（27 个生产直连定理，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 机器整数溢出检查下 99/108 通过，9 项非线性算术目标超时）及 **SQLite 3.45.1** 外部独立差分预言机 **108/108** 全部一致，全量支持 `wasm-gc`（**492 KB / 176 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台；已发布至 mooncakes.io（`XinOrigin/sqlopt@0.13.0`，内容与 GitHub `v1.3.0` 一致）。
+零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O8` 九阶优化体系（含 `O8_CompiledPipeline` 扁平编译管线；6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **75/75** 项验证目标（27 个生产直连定理，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 机器整数溢出检查下 99/108 通过，9 项非线性算术目标超时）及 **SQLite 3.45.1** 外部独立差分预言机 **108/108** 全部一致，全量支持 `wasm-gc`（**515 KB / 183 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台；已发布至 mooncakes.io（`XinOrigin/sqlopt@0.13.0`，内容与 GitHub `v1.3.0` 一致）。
 
 ### 3. 生态查重与立项价值说明（防“生态重叠”驳回核心段）
 经对 `mooncakes.io` 检索核验：现有 SQL 相关包主要是 SQLite C FFI 绑定或简易 SQL 字符串拼接器，未发现纯 MoonBit 原生实现的 Cost-Based SQL Query Optimizer（Cascades Memo + `DPhyp` 超图枚举 + 直方图代价模型 + `ColIndex`/`ClusteredCSR` / ZoneMap + 全阶段融合推送引擎），**生态重叠度为 0**。
@@ -31,7 +31,7 @@
    - **卡特兰数暴力穷举最优性预言机**：在链式、星型、环状及三元超边连接图上穷举全部稠密连接树，验证 `DPhyp` 100% 命中全局最低代价解。
    - **315 行对抗式 QuickCheck 差分模糊测试**：每次全后端 `moon test --deny-warn --target all` 执行 **73/73** 项测试（4 目标共 **292/292** 次执行），包含跨 `O0..O7` 的 150 种子随机对抗 SQL 差分测试与 Round 8 全边界单元测试。
 3. **全四后端零警告 + 零 JS 胶水 WasmGC 浏览器工作台（`web/index.html`）**：
-   - `wasm`、`wasm-gc`、`js`、`native` 全部通过 `moon check --deny-warn` 与 `moon test --deny-warn`；`web/sqlopt_engine.wasm` 经 `moon-wasm-opt -Oz --strip-debug --strip-producers` 仅 **`492 KB`（`176 KB` gzip）**，直接通过浏览器原生 WasmGC `js-string` 内置加载，实时对比 `O0..O7` 计划、`Batch Ops` 与统一元组级 `Logical Work`。
+   - `wasm`、`wasm-gc`、`js`、`native` 全部通过 `moon check --deny-warn` 与 `moon test --deny-warn`；`web/sqlopt_engine.wasm` 经 `moon-wasm-opt -Oz --strip-debug --strip-producers` 仅 **`515 KB`（`183 KB` gzip）**，直接通过浏览器原生 WasmGC `js-string` 内置加载，实时对比 `O0..O8` 计划、`Batch Ops` 与统一元组级 `Logical Work`。
 
 ---
 

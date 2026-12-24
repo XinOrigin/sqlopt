@@ -17,6 +17,7 @@ Goal: close the most visible SQL feature gaps and make `sqlopt` usable as a stan
 - [x] **`JOIN ... USING (col)`** — desugared to an equi-join with coalesced output column.
 - [ ] **CLI REPL & CSV** — `sqlopt repl` with `.tables`, `.schema`, `.read`, `.import`, `.mode csv`, `.quit`; non-interactive `--csv` output.
 - [x] **Conformance expansion** — add CTE / set-op / `USING` / CSV cases to `scripts/sqlite_conformance.py` (target ≥ 60 differential queries).
+- [x] **`O8_CompiledPipeline`** — flat `#valtype` compiled pipeline (`CPred` / `CStep`) with O7 fallback, exposed in the CLI, `EXPLAIN` and the WasmGC browser bridge.
 - [x] **Docs** — Chinese README (`README.zh-CN.md`) and a step-by-step quickstart tutorial.
 - [ ] **Release** — publish `XinOrigin/sqlopt@0.14.0` to mooncakes.io, tag `v1.4.0`, update the browser workbench presets.
 

@@ -12,10 +12,12 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 - 20-query generalized anti-overfit benchmark (`G01`–`G20`) and `scripts/genbench_gate.py` gate.
 - Chinese README (`README.zh-CN.md`) and quickstart tutorial (`docs/quickstart-zh.md`).
 - 5 new `moon prove` obligations (75 goals total) and 60 new SQLite differential conformance cases (108 total).
+- `O8_CompiledPipeline` tier: flat `#valtype` compiled pipeline (`CPred` / `CStep`) with O7 fallback, exposed in the CLI (`--genbench`, `--conformance`), `EXPLAIN` (`CompiledPipeline(tier=O8)`), and the WasmGC browser bridge (9 tiers).
 
 ### Fixed
 
 - `LIMIT INT32_MAX + OFFSET` overflow in limit/offset slicing (optimizer `sub_limit` saturation + executor/late-materialization `max_groups > 0` guards).
+- `O8_CompiledPipeline`: hoisted-CSR grouping now uses `csr.col_idx` instead of a default `0` base column (wrong aggregate results when grouping by column 0 of a table whose CSR is on another column); O8 falls back to O7 fast paths for `LSemiAnti*` steps and small driving scans (< 256 rows); `hash_probes` telemetry now matches O7; `EXPLAIN` labels tier 8 as `CompiledPipeline(tier=O8)`; bridge no longer aliases O8 to O7.
 - `ORDER BY` above `LIMIT` no longer pushed below the limit in `LLimit` (`O4`–`O7` returned wrong rows for `WITH`/`derived table ORDER BY ... LIMIT` + outer `ORDER BY`).
 - Parser recursion depth guard (256) and 256-term chain limit for `NOT`/`-`/parenthesized expressions and binary operator chains (prevents stack overflow on adversarial input).
 - `WITH` is no longer rejected as an identifier in `SELECT with FROM t`-style queries.
