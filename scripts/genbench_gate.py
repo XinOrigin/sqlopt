@@ -123,6 +123,24 @@ def main(argv: list[str] | None = None) -> int:
         q["plan_us"] = min(r["queries"][i]["plan_us"] for r in runs)
     cur["holistic"] = sum(1 for q in cur["queries"] if q["holistic"])
 
+    # 2b. O8 compiled pipeline must match O7 deterministic work/logical work.
+    if args.level == "O7":
+        o8 = parse_genbench_json(run_cli(args.bin, ["--genbench", str(args.scale), "O8"]))
+        if (
+            o8["total_work"] != cur["total_work"]
+            or o8["total_logical_work"] != cur["total_logical_work"]
+        ):
+            print(
+                f"[FAIL] O8 work mismatch: O7 work={cur['total_work']} "
+                f"logical={cur['total_logical_work']} vs O8 work={o8['total_work']} "
+                f"logical={o8['total_logical_work']}"
+            )
+            return 1
+        print(
+            f"[PASS] O8_CompiledPipeline work == O7 work "
+            f"({o8['total_work']} / {o8['total_logical_work']})"
+        )
+
     if args.update_baseline:
         args.baseline.parent.mkdir(parents=True, exist_ok=True)
         args.baseline.write_text(json.dumps(cur, indent=2) + "\n")

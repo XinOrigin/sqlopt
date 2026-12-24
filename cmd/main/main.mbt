@@ -340,6 +340,13 @@ fn run_genbench_check_cli(
     repeats=1,
     reference=Some(ref_res),
   )
+  let (s8, _) = @bench_suite.evaluate_generic_suite(
+    cat,
+    stats,
+    O8_CompiledPipeline,
+    repeats=1,
+    reference=Some(ref_res),
+  )
   println(
     "GENBENCH_EQ:PASS scale=" +
     scale.to_string() +
@@ -349,10 +356,14 @@ fn run_genbench_check_cli(
     s0.total_work.to_string() +
     " o7_work=" +
     s7.total_work.to_string() +
+    " o8_work=" +
+    s8.total_work.to_string() +
     " o0_logical=" +
     s0.total_logical_work.to_string() +
     " o7_logical=" +
-    s7.total_logical_work.to_string(),
+    s7.total_logical_work.to_string() +
+    " o8_logical=" +
+    s8.total_logical_work.to_string(),
   )
 }
 

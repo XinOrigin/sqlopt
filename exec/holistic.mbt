@@ -9989,11 +9989,21 @@ fn try_exec_holistic_prog(
   hoist_1to1_before_csr(steps)
   let mut o8_ok = o8
   if o8_ok {
+    let (ds0, de0) = tighten_bounds_by_kr(dleaf, kh)
+    if de0 - ds0 < 256 {
+      o8_ok = false
+    }
+  }
+  if o8_ok {
     for st in steps {
       match st {
         LProbePK(is_left_join=true, ..)
         | LProbeUnclusteredCSR(is_left_join=true, ..)
-        | LHashLookup(is_left_join=true, ..) => {
+        | LHashLookup(is_left_join=true, ..)
+        | LSemiAntiCSR(..)
+        | LSemiAntiOffsets(..)
+        | LSemiAntiUnclusteredCSR(..)
+        | LSemiAntiBits(..) => {
           o8_ok = false
           break
         }

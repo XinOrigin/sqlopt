@@ -30,6 +30,34 @@ test "generic 20-query suite: O7_HolisticFusion === O0_Baseline (scale=1)" {
 }
 
 ///|
+test "generic 20-query suite: O8_CompiledPipeline === O0_Baseline (scale=1)" {
+  let (cat, stats) = @bench_suite.build_tpch_catalog(scale=1)
+  let (_, ref_res) = @bench_suite.evaluate_generic_suite(
+    cat,
+    stats,
+    O0_Baseline,
+    repeats=1,
+  )
+  let (s7, _) = @bench_suite.evaluate_generic_suite(
+    cat,
+    stats,
+    O7_HolisticFusion,
+    repeats=1,
+    reference=Some(ref_res),
+  )
+  let (s8, _) = @bench_suite.evaluate_generic_suite(
+    cat,
+    stats,
+    O8_CompiledPipeline,
+    repeats=1,
+    reference=Some(ref_res),
+  )
+  assert_eq(s8.queries.length(), 20)
+  assert_eq(s8.total_work, s7.total_work)
+  assert_eq(s8.total_logical_work, s7.total_logical_work)
+}
+
+///|
 fn run_generic_suite_bench_scale(
   b : @bench.T,
   level : @plan.OptLevel,

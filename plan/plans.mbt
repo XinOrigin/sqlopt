@@ -643,6 +643,8 @@ fn format_physical_rec(
     PVectorTier(tier~, input~, cost~, ..) => {
       let label = if tier == 6 {
         "LateMatZoneMapPipeline(tier=O6)"
+      } else if tier == 8 {
+        "CompiledPipeline(tier=O8)"
       } else {
         "HolisticPushPipeline(tier=O7)"
       }

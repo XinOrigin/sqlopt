@@ -562,6 +562,7 @@ fn compile_csteps(steps : Array[HLinearStep]) -> FixedArray[CStep]? {
           leaf_id: csr_leaf.leaf_id,
           min_k: csr.min_key,
           max_k: csr.max_key,
+          base_k: csr.col_idx,
           arr: csr.offsets,
           s0: csr_leaf.s0,
           e0: csr_leaf.e0,
@@ -742,6 +743,7 @@ priv struct CExecCtx {
   sink : HolisticAggSink
   nsteps : Int32
   mut logical_probes : Int32
+  mut hash_probes : Int32
   touched : FixedArray[Int32]
   hoist_csr : Bool
   tc_kl : Int32
@@ -988,6 +990,7 @@ fn CExecCtx::run(self : CExecCtx, si : Int32) -> Unit {
       return
     }
     self.logical_probes += 1
+    self.hash_probes += 1
     let d = d_u.reinterpret_as_int()
     let p_lo = self.csteps.unsafe_get(si).arr.unsafe_get(d)
     let p_hi = self.csteps.unsafe_get(si).arr.unsafe_get(d + 1)
@@ -1032,6 +1035,7 @@ fn CExecCtx::run(self : CExecCtx, si : Int32) -> Unit {
       return
     }
     self.logical_probes += 1
+    self.hash_probes += 1
     let kd = d_u.reinterpret_as_int()
     let mut r_lo = self.csteps.unsafe_get(si).arr.unsafe_get(kd)
     let mut r_hi = self.csteps.unsafe_get(si).arr.unsafe_get(kd + 1)
@@ -1061,6 +1065,7 @@ fn CExecCtx::run(self : CExecCtx, si : Int32) -> Unit {
     }
   } else if k == 3 {
     self.logical_probes += 1
+    self.hash_probes += 1
     let kr = self.cur_rows.unsafe_get(self.csteps.unsafe_get(si).key_leaf)
     let mut matched = false
     if kr >= 0 &&
@@ -1121,6 +1126,7 @@ fn CExecCtx::run(self : CExecCtx, si : Int32) -> Unit {
     }
   } else if k == 4 {
     self.logical_probes += 1
+    self.hash_probes += 1
     let kr = self.cur_rows.unsafe_get(self.csteps.unsafe_get(si).key_leaf)
     let mut matched = false
     if kr >= 0 &&
@@ -1142,6 +1148,7 @@ fn CExecCtx::run(self : CExecCtx, si : Int32) -> Unit {
     }
   } else if k == 5 {
     self.logical_probes += 1
+    self.hash_probes += 1
     let kr = self.cur_rows.unsafe_get(self.csteps.unsafe_get(si).key_leaf)
     let mut matched = false
     if kr >= 0 &&
@@ -1205,6 +1212,7 @@ fn CExecCtx::run(self : CExecCtx, si : Int32) -> Unit {
     }
   } else if k == 6 {
     self.logical_probes += 1
+    self.hash_probes += 1
     let mut matched = false
     if self.csteps.unsafe_get(si).has_any {
       let kr = self.cur_rows.unsafe_get(self.csteps.unsafe_get(si).key_leaf)
@@ -1338,6 +1346,7 @@ fn exec_compiled_pipeline_into_sink(
     sink,
     nsteps,
     logical_probes: 0,
+    hash_probes: 0,
     touched: FixedArray::make(nsteps, 0),
     hoist_csr,
     tc_kl,
@@ -1490,6 +1499,9 @@ fn exec_compiled_pipeline_into_sink(
       }
     }
     base += 64
+  }
+  if ctx.hash_probes > 0 {
+    stats.hash_probes += @types.valid_word_count(ctx.hash_probes)
   }
   if ctx.logical_probes > 0 {
     stats.logical_hash_probes += ctx.logical_probes
