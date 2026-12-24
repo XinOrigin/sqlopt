@@ -48,7 +48,7 @@ moon test --deny-warn --target all
 - 根包 Round 10 测试文件共 **151** 个 `test` 声明，全部在 4 后端执行，覆盖：
   - 字符串/UTF-16：`sqlopt_round10_like_test.mbt`（`like_prefix_successor` 0xFFFF 进位、补充平面 emoji、反斜杠字面量）、`sqlopt_round10_audit_fixes_test.mbt`（引号/反斜杠/换行/制表/CR/控制字符/中文/emoji JSON 转义）。
   - 浮点/NaN：`sqlopt_round10_inlist_test.mbt`（FLOAT IN-list、NaN 3VL）、`sqlopt_round10_isnull_test.mbt`（NaN 不是 NULL）、`sqlopt_round10_topk_test.mbt`（NaN 排序、字符串键）、`sqlopt_round10_window_agg_test.mbt`（浮点窗口聚合）、`sqlopt_round10_orderby_test.mbt` / `sqlopt_round10_setops_test.mbt`（浮点排序与集合运算）。
-  - 递归/深度：`sqlopt_round10_syntax_test.mbt`（`WITH RECURSIVE` 拒绝、`WITH recursive AS` 兼容、CTE 自引用拒绝）、解析器 128 层深度上限与绑定器 64 层 CTE/视图深度上限。
+  - 递归/深度：`sqlopt_round10_syntax_test.mbt`（`WITH RECURSIVE` 线性递归/UNION 去重/多列状态/层级遍历、`WITH recursive AS` 兼容、CTE 自引用拒绝）、解析器 128 层深度上限与绑定器 64 层 CTE/视图深度上限。
 
 ### 2.4 Release 构建（4 后端）
 
@@ -76,7 +76,7 @@ moon build --target all --release
 - **字符串/浮点/JSON**：UTF-8 中文与 emoji、SQL `''` 引号转义、反斜杠、字符串内换行、`-0.0`、`1e10`、浮点聚合 `SUM/AVG/MIN/MAX`、浮点窗口聚合、字符串排序。
 - **新 SQL 表面**：`RIGHT JOIN`、`FULL OUTER JOIN`、`NATURAL JOIN`、`CREATE VIEW`、`INSERT ... SELECT`、`ROW_NUMBER/RANK`、`SUM/AVG/COUNT OVER`、`WITH` 列别名、`UNION DISTINCT`、`UNION ALL`。
 - **Wave 2 优化器/修复**：IN-list（含重复值）、`LIKE 'a%'` / `NOT LIKE` 3VL、`IS NULL`、Top-K（`LIMIT/OFFSET`、浮点键）、复合 `ORDER BY`、负 `OFFSET`、重复列名、`NOT IN (1, NULL)` 3VL、子查询 `IN`。
-- **递归/深度**：`WITH RECURSIVE c(x) AS (...)` 返回 `ParseError: Recursive CTEs are not supported`；130 层括号嵌套返回 `ParseError: Expression or query nesting depth exceeded`，4 后端错误文案一致。
+- **递归/深度**：`WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5) SELECT x FROM c` 在 4 后端均返回 `1..5`（W3-03 实现）；130 层括号嵌套返回 `ParseError: Expression or query nesting depth exceeded`，4 后端错误文案一致。
 
 > **JS CLI argv 说明（既有行为，非 Round 10 回归）**：MoonBit JS 后端的 `@env.args()` 直接返回 `process.argv`（含 `node` 可执行文件与脚本路径），而 native / wasm / wasm-gc 返回 `[program, ...args]`。因此直接 `moon run cmd/main --target js -- ...` 时 CLI 子命令不会命中；本次差分在 JS 侧通过 `process.argv = [argv0, ...args]` 归一化后执行。该问题不影响库 API、`moon test --target all` 或 WasmGC 浏览器桥；建议后续在 `cmd/main/main.mbt` 增加 `#cfg(target="js")` 参数归一化（本次审计未修改 `cmd/main/main.mbt`，避免超出 W3-06 文件所有权）。
 
@@ -108,7 +108,7 @@ WasmGC Node 22 smoke test PASSED: 572.0 KiB, 12 presets, 9 tiers verified, 19 fe
 - 5 个导出齐全：`get_presets_json`、`reset_tpch_json`、`get_catalog_stats_json`、`exec_script_json`、`inspect_query_json`。
 - 12 presets、9 档（末档 `O8_CompiledPipeline`）、每档 `exact_match === true`。
 - 19 条 `featureQueries`（6 条既有 CTE/USING/UNION/INTERSECT/EXCEPT/LIMIT overflow + 13 条 Round 10 新特性：RIGHT/FULL/NATURAL JOIN、窗口函数、IN-list、LIKE prefix、IS NULL、Top-K、WITH 列别名、UNION DISTINCT、负 OFFSET、重复列名、JSON 转义）全部 `exact_match`；视图 + `INSERT ... SELECT` 冒烟通过。
-- **契约偏差说明**：验证契约 §4.2 的 `featureQueries` 仍包含 `WITH RECURSIVE` 递归查询；SQL 契约 §4.3 明确要求拒绝 `WITH RECURSIVE`（`ParseError: Recursive CTEs are not supported`），当前实现与测试均按 SQL 契约执行。本次冒烟将该条改为断言拒绝错误，其余 19 条按 §4.2 验证。W4-02 更新 CI 冒烟时应同步移除/改写该条。
+- **契约偏差说明（已解决）**：W3-03 按验证契约 A161–A164 实现了 `WITH RECURSIVE`（线性递归、UNION 去重终止、多列状态、层级遍历、迭代/行数上限）；W4-02 已将 CI Node 22 冒烟改为正向验证递归 CTE 结果（`exec_script_json` 物化后检查 9 档 `exact_match`）。
 
 ## 5. 打包审计
 
@@ -158,6 +158,6 @@ moon publish --dry-run
 
 ## 7. 未完成项 / 后续归属
 
-1. **W4-02**：更新 `.github/workflows/ci.yml` 的 Node 22 冒烟 `featureQueries`（移除/改写 `WITH RECURSIVE` 为拒绝断言，追加 §4.2 其余新特性与视图/INSERT SELECT 断言）；CI 分支过滤 `round10/**`；conformance `--levels O0,O7,O8`；genbench G01–G30。
+1. **W4-02（已完成）**：更新 `.github/workflows/ci.yml` 的 Node 22 冒烟 `featureQueries`（`WITH RECURSIVE` 改为正向验证递归 CTE 结果，追加 §4.2 其余新特性与视图/INSERT SELECT 断言）；CI 分支过滤 `round10/**`；conformance `--levels O0,O7,O8`；genbench G01–G30。
 2. **W4-03 / W4-05**：更新 `moon.mod` description、README/CHANGELOG/BENCHMARK/CONFORMANCE、`web/index.html` 版本与 Round 10 presets（当前 `get_presets_json` 返回 12 条，与现有 `web/index.html` 一致）。
 3. **可选后续**：`cmd/main/main.mbt` 增加 JS 后端 `@env.args()` 归一化，使 `moon run cmd/main --target js -- <args>` 与 native/wasm/wasm-gc 行为一致（不影响本次 4 后端库测试与 WasmGC 冒烟）。

@@ -3,16 +3,15 @@
 Every optimization round in `sqlopt` is gated by three non-negotiable invariants:
 
 1. **Bit-Exact Semantic Equivalence (`O_k === O0_Baseline`)**: Verified across the
-   12 canonical TPC-H analytical queries, the 20-query generalized anti-overfit
-   suite (`G01–G20`), the Round 10 feature/optimizer suites, and the randomized
+   12 canonical TPC-H analytical queries, the 30-query generalized anti-overfit
+   suite (`G01–G30`), the Round 10 feature/optimizer suites, and the randomized
    differential fuzzer across all 4 backends (`wasm`, `wasm-gc`, `js`, `native`).
-   On this branch: `moon test --deny-warn --target native` → **237/237 PASS**.
-2. **External SQL Oracle Conformance (`SQLite 3.45.1`)**: **108/108 (100%) PASS**
-   on this branch (`12/12` TPC-H + `96/96` adversarial 3VL/NULL/outer-join/
-   subquery/ordering/LIMIT queries) via
+   On this branch: `moon test --deny-warn --target native` → **248/248 PASS**.
+2. **External SQL Oracle Conformance (`SQLite 3.45.1`)**: **180/180 (100%) PASS**
+   on this branch (`12/12` TPC-H + `168/168` adversarial 3VL/NULL/outer-join/
+   subquery/ordering/LIMIT/window/join/view/recursive-CTE queries) via
    [`scripts/sqlite_conformance.py`](scripts/sqlite_conformance.py) →
-   [`CONFORMANCE.md`](CONFORMANCE.md). The `A97–A168` (180-query) extension is
-   tracked separately in `R10-W3-03`.
+   [`CONFORMANCE.md`](CONFORMANCE.md). The `A97–A168` Round 10 extension is included.
 3. **Deterministic Work Gate + Advisory Wall-Clock**: `scripts/genbench_gate.py`
    enforces `O7 === O0` bit-exact equivalence, `O8 === O7` deterministic
    `work`/`logical_work`, and work/logical regression tolerances. Wall-clock is
@@ -56,7 +55,7 @@ moon run cmd/main --target native --release
 # 3. Quiet-machine O7/O8 interleaved per-query median (reps=15, warmup=2, 5 runs)
 python3 scripts/o8_bench.py --require-quiet
 
-# 4. Generalized anti-overfit gate (G01–G20, SF=50; O7===O0, O8===O7 work)
+# 4. Generalized anti-overfit gate (G01–G30, SF=50; O7===O0, O8===O7 work)
 python3 scripts/genbench_gate.py
 
 # 5. Full native test suite + external SQLite differential conformance
@@ -98,13 +97,13 @@ Representative quiet runs: native at loadavg `0.85 → 1.24`, wasm-gc at loadavg
 | **End-to-End `parse+bind+plan+exec` (`scale=1`, `native`)** | `450.91 µs ± 15.83 µs` | `308.84 µs ± 6.36 µs` | `312.01 µs ± 17.21 µs` | **-31.5% (1.46×)** | **+1.0% (0.99×)** |
 | **End-to-End `parse+bind+plan+exec` (`scale=1`, `wasm-gc`)** | `384.44 µs ± 14.67 µs` | `276.82 µs ± 9.21 µs` | `277.18 µs ± 9.31 µs` | **-28.0% (1.39×)** | **+0.1% (1.00×)** |
 
-### Generalized 20-Query Suite (`G01–G20`, `moon bench`)
+### Generalized 30-Query Suite (`G01–G30`, `moon bench`)
 
 | Benchmark (`sqlopt_genbench_test.mbt`) | `native` (`mean ± σ`) | `wasm-gc` (`mean ± σ`) |
 | :--- | ---: | ---: |
-| Generic 20-query exec (`scale=20`) | `17.52 ms ± 1.83 ms` | `13.02 ms ± 194.89 µs` |
-| Generic 20-query exec (`scale=50`) | `83.35 ms ± 1.62 ms` | `65.39 ms ± 2.21 ms` |
-| Generic 20-query planner (`scale=50`) | `125.28 µs ± 1.07 µs` | `90.69 µs ± 777.14 ns` |
+| Generic 30-query exec (`scale=20`) | `27.57 ms ± 2.30 ms` | `45.41 ms ± 8.15 ms` |
+| Generic 30-query exec (`scale=50`) | `107.87 ms ± 11.41 ms` | `115.04 ms ± 18.44 ms` |
+| Generic 30-query planner (`scale=50`) | `175.23 µs ± 5.30 µs` | `170.36 µs ± 32.93 µs` |
 
 ---
 
@@ -202,18 +201,18 @@ interleaved `optimize_bound` per-query median. Run 1: loadavg `1.97`
 
 ---
 
-## 6. Generalized Anti-Overfit Suite (`G01–G20`, `SF=50`)
+## 6. Generalized Anti-Overfit Suite (`G01–G30`, `SF=50`)
 
-`python3 scripts/genbench_gate.py` (quiet run, loadavg `3.54 → 3.34`):
+`python3 scripts/genbench_gate.py` (30-query suite, `O7_HolisticFusion`, `SF=50`):
 
 ```text
-[PASS] GENBENCH_EQ:PASS scale=2 queries=20 o0_work=4429162 o7_work=8025 o8_work=8025 o0_logical=2063267 o7_logical=26663 o8_logical=26663
-[PASS] O8_CompiledPipeline work == O7 work (210394 / 512367)
-- Total Work: 210394 -> 210394 (+0.0%)
-- Logical Work: 512367 -> 512367 (+0.0%)
-- Exec (us, min of 5): 77628.5 -> 70734.8 (-8.9%)
-- Plan (us, min of 5): 163.1 -> 172.8 (+5.9%)
-- HolisticProgram coverage: 12/20 -> 12/20
+[PASS] GENBENCH_EQ:PASS scale=2 queries=30 o0_work=4948107 o7_work=28498 o8_work=28498 o0_logical=2319805 o7_logical=39406 o8_logical=39406
+[PASS] O8_CompiledPipeline work == O7 work (694353 / 810471); per-query work/logical_work/rows match on 30 queries
+- Total Work: 694353 -> 694353 (+0.0%)
+- Logical Work: 810471 -> 810471 (+0.0%)
+- Exec (us, min of 5): 102455.5 -> 104335.4 (+1.8%)
+- Plan (us, min of 5): 219.3 -> 234.6 (+6.9%)
+- HolisticProgram coverage: 14/30 -> 14/30
 [PASS] anti-overfit gate passed (equivalence + deterministic work/logical within tolerance)
 ```
 
@@ -221,47 +220,53 @@ interleaved `optimize_bound` per-query median. Run 1: loadavg `1.97`
 
 | Scale | `O7` Total Work | `O8` Total Work | `O7` Logical Work | `O8` Logical Work | HolisticProgram Coverage |
 | ---: | ---: | ---: | ---: | ---: | :---: |
-| `SF=2` | `8,025` | `8,025` | `26,663` | `26,663` | 12/20 |
-| `SF=20` | `82,382` | `82,382` | `208,896` | `208,896` | 12/20 |
-| `SF=50` | **`210,394`** | **`210,394`** | **`512,367`** | **`512,367`** | **12/20** |
+| `SF=2` | `28,498` | `28,498` | `39,406` | `39,406` | 14/30 |
+| `SF=20` | `278,712` | `278,712` | `330,103` | `330,103` | 14/30 |
+| `SF=50` | **`694,353`** | **`694,353`** | **`810,471`** | **`810,471`** | **14/30** |
 
-`O0_Baseline` at `SF=2`: Work `4,429,162`, Logical Work `2,063,267`
-(`O7` is `-99.8%` work / `-98.7%` logical work vs `O0` on the generalized
+`O0_Baseline` at `SF=2`: Work `4,948,107`, Logical Work `2,319,805`
+(`O7` is `-99.4%` work / `-98.3%` logical work vs `O0` on the generalized
 suite).
 
 ### Per-Query `SF=50` Baseline (`O7_HolisticFusion`; `O8` work/logical identical)
 
-Per-query `Exec` is the min of 5 process runs from the quiet gate run; the
-gate's total exec min of 5 is `70,734.8 µs` (not the sum of per-query mins).
+Per-query `Exec` is the min of 5 process runs from the gate run; the gate's
+total exec min of 5 is `104,335.4 µs` (not the sum of per-query mins).
 Work/logical work are deterministic.
 
-| Query | Rows Out | Work | Logical | Exec (µs, min of 5) | Holistic |
-| :--- | ---: | ---: | ---: | ---: | :---: |
-| G01 | 12 | 54,055 | 43,638 | 1,494.3 | no |
-| G02 | 15 | 330 | 20,909 | 584.5 | yes |
-| G03 | 10 | 10,383 | 46,445 | 1,290.4 | yes |
-| G04 | 5 | 443 | 36,060 | 330.8 | yes |
-| G05 | 25 | 100 | 6,482 | 179.7 | yes |
-| G06 | 3 | 64 | 4,426 | 46.9 | yes |
-| G07 | 10 | 5,474 | 21,626 | 280.1 | no |
-| G08 | 4 | 57 | 3,337 | 7.5 | yes |
-| G09 | 5 | 118 | 10,372 | 66.6 | yes |
-| G10 | 2 | 12,214 | 13,600 | 1,126.5 | yes |
-| G11 | 10 | 129 | 8,020 | 210.6 | yes |
-| G12 | 5 | 379 | 27,842 | 173.9 | no |
-| G13 | 5 | 3,076 | 5,246 | 90.1 | no |
-| G14 | 1 | 83,617 | 30,000 | 60,210.4 | no |
-| G15 | 15 | 500 | 31,911 | 472.1 | yes |
-| G16 | 20 | 18,065 | 13,631 | 557.4 | no |
-| G17 | 5 | 10,189 | 31,929 | 799.7 | no |
-| G18 | 12 | 6,401 | 60,649 | 762.1 | no |
-| G19 | 16 | 658 | 85,835 | 1,337.5 | yes |
-| G20 | 10 | 4,142 | 10,409 | 526.2 | yes |
-| **Sum** | **193** | **210,394** | **512,367** | **70,547.3** | **12/20** |
-
-> **30-query note**: base `c8d59cf` contains `G01–G20` only. `G21–G30`
-> (`R10-W3-04`) is a separate Wave 3 workstream not present in this branch;
-> refresh the 30-query totals after `R10-W3-04` is integrated.
+| Query | Work | Logical | Exec (µs, min of 5) | Holistic |
+| :--- | ---: | ---: | ---: | :---: |
+| G01 | 54,055 | 43,638 | 1,507.4 | no |
+| G02 | 330 | 20,909 | 595.8 | yes |
+| G03 | 10,383 | 46,445 | 1,303.6 | yes |
+| G04 | 443 | 36,060 | 333.3 | yes |
+| G05 | 100 | 6,482 | 182.5 | yes |
+| G06 | 64 | 4,426 | 47.6 | yes |
+| G07 | 5,474 | 21,626 | 290.9 | no |
+| G08 | 57 | 3,337 | 8.0 | yes |
+| G09 | 118 | 10,372 | 68.3 | yes |
+| G10 | 12,214 | 13,600 | 1,155.4 | yes |
+| G11 | 129 | 8,020 | 215.5 | yes |
+| G12 | 379 | 27,842 | 174.1 | no |
+| G13 | 3,076 | 5,246 | 88.8 | no |
+| G14 | 83,617 | 30,000 | 67,468.6 | no |
+| G15 | 500 | 31,911 | 470.9 | yes |
+| G16 | 18,065 | 13,631 | 580.8 | no |
+| G17 | 10,189 | 31,929 | 940.7 | no |
+| G18 | 6,401 | 60,649 | 783.1 | no |
+| G19 | 658 | 85,835 | 1,329.3 | yes |
+| G20 | 4,142 | 10,409 | 518.8 | yes |
+| G21 | 81,816 | 52,481 | 3,598.8 | no |
+| G22 | 115,707 | 52,198 | 5,093.0 | no |
+| G23 | 118,730 | 65,646 | 11,495.6 | no |
+| G24 | 42,128 | 21,879 | 1,459.1 | no |
+| G25 | 15,912 | 7,925 | 1,074.2 | no |
+| G26 | 50 | 3,079 | 14.1 | yes |
+| G27 | 3,131 | 4,019 | 283.9 | no |
+| G28 | 221 | 4,000 | 22.9 | yes |
+| G29 | 4,497 | 29,137 | 442.7 | no |
+| G30 | 101,767 | 57,740 | 2,787.8 | no |
+| **Sum** | **694,353** | **810,471** | — | **14/30** |
 
 ---
 
@@ -269,11 +274,11 @@ Work/logical work are deterministic.
 
 | Artifact | Raw bytes | Gzip -9 bytes | SHA256 |
 | :--- | ---: | ---: | :--- |
-| Fresh `web_api` wasm-gc release + `moon-wasm-opt -Oz --strip-debug --strip-producers` | **585,761** (`572.0 KiB`) | **206,110** (`201.3 KiB`) | `df2099eae0008353fecd0132bb0ea348d91b7708ffae4078e78988b6388a51e0` |
-| Checked-in `web/sqlopt_engine.wasm` (pre-Round-10) | 527,412 (`515.1 KiB`) | 186,970 (`182.6 KiB`) | `48bea046bb9bf966624ee8e38b0d74de22f4a6afa162f90c615d1b73ee98fdc7` |
+| Fresh `web_api` wasm-gc release + `moon-wasm-opt -Oz --strip-debug --strip-producers` (checked-in `web/sqlopt_engine.wasm`) | **596,650** (`582.7 KiB`) | **209,928** (`205.0 KiB`) | `c21010ec1f230f6bfcc33993464a7c688e3963863c9e36b73a4d2efb9f6d08f9` |
 
-The checked-in `web/sqlopt_engine.wasm` is stale (built before Round 10
-features); `R10-W3-06` owns rebuilding it. This report records both sizes.
+The checked-in `web/sqlopt_engine.wasm` is rebuilt from the final Round 10
+`web_api` sources and passes the Node 22 WasmGC smoke test (12 presets, 9 tiers,
+19 feature queries, recursive CTE + view/INSERT SELECT).
 
 ---
 
@@ -281,15 +286,15 @@ features); `R10-W3-06` owns rebuilding it. This report records both sizes.
 
 - `moon fmt` / `moon check --deny-warn --target native`: **PASS** (0 warnings,
   0 errors)
-- `moon test --deny-warn --target native`: **237/237 PASS** (includes 6 new
+- `moon test --deny-warn --target native`: **248/248 PASS** (includes 6 new
   `o8 bench` tests in `sqlopt_round10_o8_bench_test.mbt`)
 - `moon bench --target native --release`: **25/25 PASS**
 - `moon bench --target wasm-gc --release`: **25/25 PASS**
 - `python3 scripts/genbench_gate.py`: **PASS** (`O7 === O0`, `O8 === O7` work,
   deterministic work/logical within tolerance)
 - `python3 scripts/o8_bench.py --self-test`: **PASS**
-- `python3 scripts/sqlite_conformance.py --levels O0,O7,O8`: **108/108 PASS**
-  (TPC-H 12/12, Adversarial 96/96; `A97–A168` extension is `R10-W3-03`)
+- `python3 scripts/sqlite_conformance.py --levels O0,O7,O8`: **180/180 PASS**
+  (TPC-H 12/12, Adversarial 168/168)
 
 ---
 
@@ -304,5 +309,11 @@ features); `R10-W3-06` owns rebuilding it. This report records both sizes.
 - [`round_6_latemat_csr.md`](docs/audits/round_6_latemat_csr.md) — `SelBatch` late materialization, 64-row ZoneMaps, `ClusteredCSR`, dead-slot pruning & direct-address hashing
 - [`round_7_holistic_fusion.md`](docs/audits/round_7_holistic_fusion.md) — Data-free `HolisticProgram` IR, bitmask arena planner, fused push pipeline, `13/13` Z3 proofs & inner-loop tightening
 - [`round_8_holistic_boost.md`](docs/audits/round_8_holistic_boost.md) — Round 8 `v1.3.0`: `ColIndex` `LProbePK`, adaptive `UnclusteredCSR`, sorted `StrCol`, zero-sort `ANALYZE`, `70/70` Z3 proofs, `477 KB` zero-glue WasmGC, and `48/48` SQLite 3.45.1 conformance
-- [`round_10_o8_bench.md`](docs/audits/round_10_o8_bench.md) — Round 10 `v1.5.0`: quiet-machine O8 re-measurement, O7/O8 interleaved per-query median, 9-level progression, genbench G01–G20 gate, WasmGC size, environment/load metadata & deviations
+- [`round_10_o8_bench.md`](docs/audits/round_10_o8_bench.md) — Round 10 `v1.5.0`: quiet-machine O8 re-measurement, O7/O8 interleaved per-query median, 9-level progression, genbench gate, WasmGC size, environment/load metadata & deviations
+- [`round_10_backend_audit.md`](docs/audits/round_10_backend_audit.md) — Round 10 cross-backend & packaging audit
+- [`round_10_ci_update.md`](docs/audits/round_10_ci_update.md) — Round 10 CI gate update
+- [`round_10_review_a.md`](docs/audits/round_10_review_a.md) — Round 10 cross-review A (SQL surface)
+- [`round_10_review_b.md`](docs/audits/round_10_review_b.md) — Round 10 cross-review B (optimizer/executor/proofs)
+- [`release-0.15.0-checklist.md`](docs/release-0.15.0-checklist.md) — Round 10 release checklist
+- [`walkthrough.md`](docs/walkthrough.md) — Round 10 technical walkthrough
 - [`final_acceptance_audit.md`](docs/audits/final_acceptance_audit.md) — Final `v1.3.0` release & Hackathon acceptance checklist
