@@ -115,6 +115,7 @@ fn physical_arity(plan : @plan.PhysicalPlan) -> Int32 {
     PStreamAggregate(group_slots~, aggs~, ..) =>
       group_slots.length() + aggs.length()
     PDistinct(arity~, ..) => arity
+    PSetOp(arity~, ..) => arity
   }
 }
 

@@ -10,7 +10,7 @@ priv struct BindCtx {
   col_names : Map[ColId, String]
   col_to_rel : Map[ColId, Int32]
   hidden_cols : Map[ColId, Bool]
-  mut ctes : Map[String, @sql.SelectStmt]
+  mut ctes : Map[String, @sql.CteDef]
   resolving : Map[String, Bool]
   mut cte_depth : Int32
   mut cte_expansions : Int32
@@ -207,7 +207,7 @@ fn BindCtx::bind_table_ref(
     BaseTable(name~, tbl_alias~) => {
       let lname = name.to_lower()
       match self.ctes.get(lname) {
-        Some(cte_query) => {
+        Some(cte_def) => {
           match self.resolving.get(lname) {
             Some(true) =>
               raise @types.BindError("Circular CTE reference: " + name)
@@ -224,14 +224,34 @@ fn BindCtx::bind_table_ref(
             raise @types.BindError("CTE expansion limit exceeded: " + name)
           }
           self.resolving[lname] = true
-          let sub_bound = self.bind_select_internal(cte_query, None, col_types)
+          let sub_bound = if cte_def.query.set_ops.length() > 0 {
+            self.bind_set_op_plan(cte_def.query, None, col_types)
+          } else {
+            self.bind_select_internal(cte_def.query, None, col_types)
+          }
           self.resolving[lname] = false
           self.cte_depth -= 1
           let eff_alias = match tbl_alias {
             Some(a) => a.to_lower()
             None => lname
           }
-          self.wrap_derived(sub_bound, eff_alias, col_types)
+          let out_names : Array[String] = if cte_def.columns.length() > 0 {
+            if sub_bound.1.length() != cte_def.columns.length() {
+              raise @types.BindError(
+                "table " +
+                cte_def.name +
+                " has " +
+                sub_bound.1.length().to_string() +
+                " values for " +
+                cte_def.columns.length().to_string() +
+                " columns",
+              )
+            }
+            cte_def.columns
+          } else {
+            sub_bound.1
+          }
+          self.wrap_derived((sub_bound.0, out_names), eff_alias, col_types)
         }
         None =>
           match self.catalog.get_view(lname) {
@@ -834,6 +854,70 @@ fn BindCtx::bind_agg_expr(
 }
 
 ///|
+fn BindCtx::bind_set_op_plan(
+  self : BindCtx,
+  sel : @sql.SelectStmt,
+  outer_scope : Scope?,
+  col_types : Map[ColId, @types.DataType],
+) -> (LogicalPlan, Array[String]) raise @types.SqlOptError {
+  let first_core : @sql.SelectStmt = {
+    ..sel,
+    order_by: [],
+    limit: None,
+    offset: None,
+    set_ops: [],
+  }
+  let first = self.bind_select_internal(first_core, outer_scope, col_types)
+  let arity = first.1.length()
+  let branches : Array[(@sql.SetOpKind, LogicalPlan)] = []
+  for branch in sel.set_ops {
+    let branch_core : @sql.SelectStmt = {
+      ..branch.select,
+      ctes: sel.ctes,
+      order_by: [],
+      limit: None,
+      offset: None,
+      set_ops: [],
+    }
+    let b = self.bind_select_internal(branch_core, outer_scope, col_types)
+    if b.1.length() != arity {
+      raise @types.BindError(
+        "SELECTs to the left and right of " +
+        branch.op.label() +
+        " do not have the same number of result columns",
+      )
+    }
+    branches.push((branch.op, b.0))
+  }
+  let out_cols : Array[ColMeta] = []
+  for c in first.0.schema() {
+    out_cols.push(c)
+  }
+  let mut plan : LogicalPlan = LSetOp(first=first.0, ops=branches, out_cols~)
+  if sel.order_by.length() > 0 {
+    let items : Array[BoundSortItem] = []
+    for ob in sel.order_by {
+      let idx = resolve_set_op_order_col(ob.expr, first.1)
+      items.push({ expr: Col(out_cols[idx].col_id), asc: ob.asc, })
+    }
+    plan = LSort(input=plan, items~, out_cols=plan.schema().copy())
+  }
+  let off = match sel.offset {
+    Some(o) => if o < 0 { 0 } else { o }
+    None => 0
+  }
+  if sel.limit is Some(_) || off > 0 {
+    plan = LLimit(
+      input=plan,
+      limit=sel.limit,
+      offset=off,
+      out_cols=plan.schema().copy(),
+    )
+  }
+  (plan, first.1)
+}
+
+///|
 fn BindCtx::bind_select_internal(
   self : BindCtx,
   sel : @sql.SelectStmt,
@@ -852,7 +936,7 @@ fn BindCtx::bind_select_internal(
   let saved_ctes = self.ctes
   let saved_resolving : Map[String, Bool] = Map([])
   if sel.ctes.length() > 0 {
-    let next_ctes : Map[String, @sql.SelectStmt] = Map([])
+    let next_ctes : Map[String, @sql.CteDef] = Map([])
     for k, v in self.ctes {
       next_ctes[k] = v
     }
@@ -868,7 +952,7 @@ fn BindCtx::bind_select_internal(
         None => ()
       }
       self.resolving[ln] = false
-      next_ctes[ln] = cte.query
+      next_ctes[ln] = cte
     }
     self.ctes = next_ctes
   }

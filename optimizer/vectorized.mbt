@@ -411,6 +411,16 @@ pub fn mark_plan_columnar(plan : @plan.PhysicalPlan) -> @plan.PhysicalPlan {
         est_rows: cost.est_rows,
         total_cost: cost.total_cost * 0.45,
       })
+    PSetOp(first~, ops~, arity~, cost~) => {
+      let nops : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      for pair in ops {
+        nops.push((pair.0, mark_plan_columnar(pair.1)))
+      }
+      PSetOp(first=mark_plan_columnar(first), ops=nops, arity~, cost={
+        est_rows: cost.est_rows,
+        total_cost: cost.total_cost * 0.45,
+      })
+    }
     PVectorTier(tier~, input~, cost~, prog~) =>
       PVectorTier(tier~, input=mark_plan_columnar(input), cost~, prog~)
   }
@@ -3519,6 +3529,60 @@ fn optimize_holistic_core(
         None => (lp, [])
       }
       { ..child, physical: final_p, delivered_order: final_ord, }
+    }
+    LSetOp(first~, ops~, out_cols~) => {
+      let f = optimize_holistic_core(
+        first,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+        use_holistic~,
+      )
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = f.physical.cost().total_cost
+      let mut est_rows = f.physical.cost().est_rows
+      let mut memo_groups = f.memo_groups
+      let mut memo_exprs = f.memo_exprs
+      let mut tasks_explored = f.tasks_explored
+      let mut branches_pruned = f.branches_pruned
+      for pair in ops {
+        let b = optimize_holistic_core(
+          pair.1,
+          catalog,
+          stats,
+          req_order=[],
+          enable_pruning~,
+          use_holistic~,
+        )
+        total_cost += b.physical.cost().total_cost
+        est_rows += b.physical.cost().est_rows
+        memo_groups += b.memo_groups
+        memo_exprs += b.memo_exprs
+        tasks_explored += b.tasks_explored
+        branches_pruned += b.branches_pruned
+        bphys.push((pair.0, b.physical))
+      }
+      let sp = @plan.PhysicalPlan::PSetOp(
+        first=f.physical,
+        ops=bphys,
+        arity=out_cols.length(),
+        cost={ est_rows, total_cost, },
+      )
+      let (final_p, final_ord) = match
+        enforce_sort_order(sp, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (sp, [])
+      }
+      {
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+        memo_groups,
+        memo_exprs,
+        tasks_explored,
+        branches_pruned,
+      }
     }
   }
 }

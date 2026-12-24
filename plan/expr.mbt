@@ -366,6 +366,12 @@ pub fn collect_outer_cols_in_plan(
     }
     LDistinct(input~, ..) | LLimit(input~, ..) =>
       collect_outer_cols_in_plan(input, out)
+    LSetOp(first~, ops~, ..) => {
+      collect_outer_cols_in_plan(first, out)
+      for pair in ops {
+        collect_outer_cols_in_plan(pair.1, out)
+      }
+    }
   }
 }
 

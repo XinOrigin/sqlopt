@@ -1230,6 +1230,14 @@ pub fn exec_plan_rows(
       }
       out
     }
+    PSetOp(first~, ops~, ..) => {
+      let mut rows = exec_plan_rows(first, outer_env, catalog, stats)
+      for pair in ops {
+        let branch_rows = exec_plan_rows(pair.1, outer_env, catalog, stats)
+        rows = combine_set_op_rows(rows, branch_rows, pair.0, stats)
+      }
+      rows
+    }
   }
 }
 

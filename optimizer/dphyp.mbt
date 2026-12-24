@@ -39,6 +39,14 @@ pub fn pushdown_semi_anti_joins(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
       let c = pushdown_semi_anti_joins(input)
       LLimit(input=c, limit~, offset~, out_cols=c.schema().copy())
     }
+    LSetOp(first~, ops~, out_cols~) => {
+      let nf = pushdown_semi_anti_joins(first)
+      let nops : Array[(@sql.SetOpKind, @plan.LogicalPlan)] = []
+      for pair in ops {
+        nops.push((pair.0, pushdown_semi_anti_joins(pair.1)))
+      }
+      LSetOp(first=nf, ops=nops, out_cols~)
+    }
     LJoin(left~, right~, kind~, cond~, ..) => {
       let l = pushdown_semi_anti_joins(left)
       let r = pushdown_semi_anti_joins(right)
@@ -884,6 +892,26 @@ pub fn lower_dphyp_cbo(
       }
       let cost : @plan.PlanCost = { est_rows, total_cost: cc.total_cost, }
       (PLimit(input=child, limit~, offset~, cost~), c_sch, memo_cnt)
+    }
+    LSetOp(first~, ops~, out_cols~) => {
+      let (fp, fsch, c1) = lower_dphyp_cbo(first, catalog, stats)
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = fp.cost().total_cost
+      let mut est_rows = fp.cost().est_rows
+      let mut memo_cnt = c1
+      for pair in ops {
+        let (bp, _, bc) = lower_dphyp_cbo(pair.1, catalog, stats)
+        total_cost += bp.cost().total_cost
+        est_rows += bp.cost().est_rows
+        memo_cnt += bc
+        bphys.push((pair.0, bp))
+      }
+      let cost : @plan.PlanCost = { est_rows, total_cost, }
+      (
+        PSetOp(first=fp, ops=bphys, arity=out_cols.length(), cost~),
+        fsch,
+        memo_cnt,
+      )
     }
   }
 }

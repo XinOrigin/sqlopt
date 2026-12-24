@@ -226,6 +226,20 @@ pub fn lower_baseline_physical(
       let cost : @plan.PlanCost = { est_rows, total_cost: cc.total_cost, }
       PLimit(input=child, limit~, offset~, cost~)
     }
+    LSetOp(first~, ops~, out_cols~) => {
+      let fphys = lower_baseline_physical(first, catalog, stats)
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = fphys.cost().total_cost
+      let mut est_rows = fphys.cost().est_rows
+      for pair in ops {
+        let bp = lower_baseline_physical(pair.1, catalog, stats)
+        total_cost += bp.cost().total_cost
+        est_rows += bp.cost().est_rows
+        bphys.push((pair.0, bp))
+      }
+      let cost : @plan.PlanCost = { est_rows, total_cost, }
+      PSetOp(first=fphys, ops=bphys, arity=out_cols.length(), cost~)
+    }
   }
 }
 

@@ -126,6 +126,7 @@ pub(all) struct SetOpBranch {
 #derive(@debug.Debug)
 pub(all) struct CteDef {
   name : String
+  columns : Array[String]
   query : SelectStmt
 }
 

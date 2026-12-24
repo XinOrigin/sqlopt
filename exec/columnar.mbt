@@ -29,6 +29,7 @@ pub fn plan_uses_columnar(plan : @plan.PhysicalPlan) -> Bool {
       plan_uses_columnar(left) || plan_uses_columnar(right)
     PVectorTier(..) => true
     PSingleRow(..) => false
+    PSetOp(..) => false
   }
 }
 
