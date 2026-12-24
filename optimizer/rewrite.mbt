@@ -3621,8 +3621,9 @@ pub fn rewrite_and_pushdown_fast(
   } else {
     fold_plan_no_subquery(plan)
   }
+  let p1_like = rewrite_like_prefix_plan(p1)
   let empty_preds : Array[@plan.BExpr] = []
-  let p2 = pushdown_predicates_fast(p1, empty_preds, max_cid, true)
+  let p2 = pushdown_predicates_fast(p1_like, empty_preds, max_cid, true)
   let p3 = if max_cid >= 0 && max_cid < 63 {
     prune_columns_bits(p2, schema_bits(p2.schema()))
   } else {
@@ -3740,8 +3741,9 @@ pub fn rewrite_logical(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
   } else {
     fold_plan_no_subquery(plan)
   }
+  let p1_like = rewrite_like_prefix_plan(p1)
   let empty_preds : Array[@plan.BExpr] = []
-  let p2 = pushdown_predicates_fast(p1, empty_preds, max_cid, true)
+  let p2 = pushdown_predicates_fast(p1_like, empty_preds, max_cid, true)
   if max_cid >= 0 && max_cid < 63 {
     prune_columns_bits(p2, schema_bits(p2.schema()))
   } else {

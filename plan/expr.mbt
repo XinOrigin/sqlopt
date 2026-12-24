@@ -585,12 +585,12 @@ pub fn match_like(text : String, pattern : String) -> Bool {
   let mut star_pi = -1
   let mut match_si = 0
   while si < sn {
-    if pi < pn && (p[pi] == '_' || p[pi] == s[si]) {
-      si += 1
-      pi += 1
-    } else if pi < pn && p[pi] == '%' {
+    if pi < pn && p[pi] == '%' {
       star_pi = pi
       match_si = si
+      pi += 1
+    } else if pi < pn && (p[pi] == '_' || p[pi] == s[si]) {
+      si += 1
       pi += 1
     } else if star_pi >= 0 {
       pi = star_pi + 1
