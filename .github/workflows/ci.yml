@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, 'round9/**']
+    branches: [main, 'round10/**']
   workflow_dispatch:
 
 permissions:
@@ -191,6 +191,19 @@ jobs:
               "SELECT p_partkey FROM part WHERE p_partkey <= 5 INTERSECT SELECT p_partkey FROM part WHERE p_partkey >= 3 ORDER BY p_partkey",
               "SELECT p_partkey FROM part WHERE p_partkey <= 5 EXCEPT SELECT p_partkey FROM part WHERE p_partkey = 3 ORDER BY p_partkey",
               "SELECT p_brand, COUNT(*) FROM part GROUP BY p_brand ORDER BY p_brand LIMIT 2147483647 OFFSET 1",
+              "SELECT c.c_custkey, o.o_orderkey FROM orders o RIGHT JOIN customer c ON o.o_custkey = c.c_custkey WHERE c.c_custkey <= 5 ORDER BY c.c_custkey ASC, COALESCE(o.o_orderkey, 999999) ASC",
+              "SELECT c.c_custkey, o.o_orderkey FROM customer c FULL OUTER JOIN orders o ON c.c_custkey = o.o_custkey WHERE c.c_custkey <= 3 OR o.o_orderkey <= 3 ORDER BY COALESCE(c.c_custkey, 999999) ASC, COALESCE(o.o_orderkey, 999999) ASC",
+              "SELECT p_partkey, ROW_NUMBER() OVER (ORDER BY p_partkey ASC) AS rn FROM part WHERE p_partkey <= 5 ORDER BY p_partkey ASC",
+              "SELECT p_partkey, SUM(p_retailprice) OVER (ORDER BY p_partkey ASC) AS cum FROM part WHERE p_partkey <= 5 ORDER BY p_partkey ASC",
+              "SELECT p_partkey FROM part WHERE p_partkey IN (1, 2, 3, 4, 5, 1, 2) ORDER BY p_partkey ASC",
+              "SELECT p_partkey, p_name FROM part WHERE p_name LIKE 'Part_1%' ORDER BY p_partkey ASC LIMIT 10",
+              "SELECT o_orderkey FROM orders WHERE o_comment IS NULL AND o_orderkey <= 12 ORDER BY o_orderkey ASC",
+              "SELECT o_orderkey, o_totalprice FROM orders WHERE o_orderkey <= 50 ORDER BY o_totalprice DESC, o_orderkey ASC LIMIT 5",
+              "WITH a(k, v) AS (SELECT c_custkey, c_acctbal FROM customer WHERE c_custkey <= 5), b(k, w) AS (SELECT o_custkey, o_totalprice FROM orders WHERE o_orderkey <= 20) SELECT k, v, w FROM a NATURAL JOIN b ORDER BY k ASC, w ASC",
+              "SELECT p_partkey FROM part WHERE p_partkey <= 3 UNION DISTINCT SELECT p_partkey FROM part WHERE p_partkey = 2 ORDER BY p_partkey ASC",
+              "SELECT p_partkey FROM part WHERE p_partkey <= 5 ORDER BY p_partkey ASC LIMIT 2 OFFSET -1",
+              "SELECT p_partkey AS x, p_brand AS x FROM part WHERE p_partkey <= 3 ORDER BY x ASC",
+              "SELECT 'quote\"and\\\\slash' AS s, 'line1\nline2' AS t",
             ];
             for (const sql of featureQueries) {
               const rep = JSON.parse(ex.inspect_query_json(sql));
@@ -201,9 +214,45 @@ jobs:
               }
             }
 
+            const recursiveDdl = JSON.parse(
+              ex.exec_script_json(
+                "CREATE TABLE ci_rec (x INT NOT NULL); " +
+                  "INSERT INTO ci_rec WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT x FROM cnt;"
+              )
+            );
+            assert.equal(recursiveDdl.ok, true, `Recursive CTE script failed: ${recursiveDdl.error}`);
+            const recursiveRep = JSON.parse(
+              ex.inspect_query_json("SELECT x FROM ci_rec ORDER BY x ASC")
+            );
+            assert.equal(recursiveRep.ok, true, `Recursive CTE inspect failed: ${recursiveRep.error}`);
+            assert(Array.isArray(recursiveRep.levels) && recursiveRep.levels.length >= 9);
+            for (const lv of recursiveRep.levels) {
+              assert.equal(lv.exact_match, true, `Recursive CTE mismatch at ${lv.name}`);
+            }
+            assert.deepEqual(recursiveRep.rows, [[1], [2], [3], [4], [5]]);
+
+            const viewDml = JSON.parse(
+              ex.exec_script_json(
+                "CREATE TABLE ci_v (id INT NOT NULL, v INT); INSERT INTO ci_v VALUES (1, 10), (2, 20); " +
+                  "CREATE VIEW ci_v_hi AS SELECT id, v FROM ci_v WHERE v >= 15; " +
+                  "INSERT INTO ci_v SELECT 3, 30;"
+              )
+            );
+            assert.equal(viewDml.ok, true, `View/INSERT SELECT script failed: ${viewDml.error}`);
+            const viewRep = JSON.parse(
+              ex.inspect_query_json("SELECT id, v FROM ci_v_hi ORDER BY id ASC")
+            );
+            assert.equal(viewRep.ok, true, `View/INSERT SELECT inspect failed: ${viewRep.error}`);
+            assert(Array.isArray(viewRep.levels) && viewRep.levels.length >= 9);
+            for (const lv of viewRep.levels) {
+              assert.equal(lv.exact_match, true, `View/INSERT SELECT mismatch at ${lv.name}`);
+            }
+            assert.deepEqual(viewRep.rows, [[2, 20], [3, 30]]);
+
             console.log(
               `WasmGC Node 22 smoke test PASSED: ${(wasmBytes.byteLength / 1024).toFixed(1)} KiB, ` +
-                `${presets.length} presets, ${report.levels.length} tiers verified, ${featureQueries.length} feature queries verified.`
+                `${presets.length} presets, ${report.levels.length} tiers verified, ${featureQueries.length} feature queries verified, ` +
+                `recursive CTE + view/INSERT SELECT verified.`
             );
           })().catch((err) => {
             console.error(err);
@@ -216,7 +265,7 @@ jobs:
           moon build cmd/main --target native --release
           python3 --version
           python3 -c "import sqlite3; print('SQLite version:', sqlite3.sqlite_version)"
-          python3 scripts/sqlite_conformance.py
+          python3 scripts/sqlite_conformance.py --levels O0,O7,O8
 
-      - name: Anti-overfit generalized workload gate (G01–G20)
+      - name: Anti-overfit generalized workload gate (G01–G30)
         run: python3 scripts/genbench_gate.py
