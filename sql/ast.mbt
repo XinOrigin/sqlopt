@@ -157,7 +157,12 @@ pub(all) enum Stmt {
     query~ : SelectStmt,
     query_sql~ : String,
   )
-  InsertValues(table~ : String, rows~ : Array[Array[Expr]])
+  InsertValues(
+    table~ : String,
+    columns~ : Array[String],
+    rows~ : Array[Array[Expr]],
+  )
+  InsertSelect(table~ : String, columns~ : Array[String], query~ : SelectStmt)
   Analyze(table~ : String?)
 }
 

@@ -236,28 +236,42 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise @types.SqlOptError {
         raise @types.ParseError("Expected keyword INTO")
       }
       let table = self.expect_ident()
-      if self.tok is KwValues {
+      let columns : Array[String] = Array(capacity=4)
+      if self.tok is TokLParen {
         self.next_token()
-      } else {
-        raise @types.ParseError("Expected keyword VALUES")
-      }
-      let rows : Array[Array[Expr]] = Array(capacity=4)
-      while true {
-        self.expect_lparen()
-        let row : Array[Expr] = Array(capacity=4)
         while true {
-          row.push(self.parse_expr())
+          columns.push(self.expect_ident())
           if !self.eat_comma() {
             break
           }
         }
         self.expect_rparen()
-        rows.push(row)
-        if !self.eat_comma() {
-          break
-        }
       }
-      InsertValues(table~, rows~)
+      if self.tok is KwValues {
+        self.next_token()
+        let rows : Array[Array[Expr]] = Array(capacity=4)
+        while true {
+          self.expect_lparen()
+          let row : Array[Expr] = Array(capacity=4)
+          while true {
+            row.push(self.parse_expr())
+            if !self.eat_comma() {
+              break
+            }
+          }
+          self.expect_rparen()
+          rows.push(row)
+          if !self.eat_comma() {
+            break
+          }
+        }
+        InsertValues(table~, columns~, rows~)
+      } else if self.tok is KwSelect || self.tok is KwWith {
+        let query = self.parse_select()
+        InsertSelect(table~, columns~, query~)
+      } else {
+        raise @types.ParseError("Expected keyword VALUES or SELECT")
+      }
     }
     _ => Select(self.parse_select())
   }

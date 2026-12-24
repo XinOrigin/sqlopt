@@ -169,8 +169,10 @@ pub(all) struct Table {
 pub fn Table::col_count(Self) -> Int32
 pub fn Table::ensure_col_store(Self) -> ColTable
 pub fn Table::find_column(Self, String) -> Int32?
+pub fn Table::insert_normalized_rows(Self, Array[Array[Value]]) -> Unit
 pub fn Table::insert_row(Self, Array[Value]) -> Unit raise SqlOptError
 pub fn Table::new(String, Array[ColumnDef]) -> Self
+pub fn Table::normalize_row(Self, Array[Value]) -> Array[Value] raise SqlOptError
 pub fn Table::row_count(Self) -> Int32
 
 #derive(Eq, @debug.Debug)

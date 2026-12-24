@@ -375,10 +375,10 @@ pub fn Table::find_column(self : Table, col_name : String) -> Int32? {
 }
 
 ///|
-pub fn Table::insert_row(
+pub fn Table::normalize_row(
   self : Table,
   row : Array[Value],
-) -> Unit raise SqlOptError {
+) -> Array[Value] raise SqlOptError {
   if row.length() != self.columns.length() {
     raise ExecError(
       "Row arity mismatch on table '" +
@@ -419,13 +419,36 @@ pub fn Table::insert_row(
       }
     }
   }
+  normalized
+}
+
+///|
+pub fn Table::insert_row(
+  self : Table,
+  row : Array[Value],
+) -> Unit raise SqlOptError {
+  let normalized = self.normalize_row(row)
   self.col_store = None
   self.col_epoch = 0UL
   self.rows.push(normalized)
 }
 
 ///|
-/// Deferred view definition stored in the catalog (`query_sql` is parsed at bind time).
+pub fn Table::insert_normalized_rows(
+  self : Table,
+  rows : Array[Array[Value]],
+) -> Unit {
+  if rows.length() > 0 {
+    self.col_store = None
+    self.col_epoch = 0UL
+    for row in rows {
+      self.rows.push(row)
+    }
+  }
+}
+
+///|
+/// Stored view definition (lazily bound at query time).
 #derive(@debug.Debug, Eq)
 pub(all) struct ViewDef {
   name : String
