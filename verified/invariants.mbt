@@ -636,6 +636,30 @@ pub fn topk_heap_accept(
 }
 
 ///|
+/// 23b. Overflow-Safe Bounded Top-K Heap Capacity (`min(ng, offset + limit)`).
+pub fn topk_heap_capacity(
+  ng : Int32,
+  offset : Int32,
+  limit : Int32,
+) -> Int32 where {
+  proof_require: 0 <= ng && 0 <= offset && offset <= ng && 0 <= limit,
+  proof_ensure: cap => {
+    offset <= cap &&
+    cap <= ng &&
+    cap - offset <= limit &&
+    (cap < ng → cap == offset + limit) &&
+    (limit >= ng - offset → cap == ng)
+  },
+} {
+  let rem = ng - offset
+  if limit >= rem {
+    ng
+  } else {
+    offset + limit
+  }
+}
+
+///|
 /// 24. Clustered CSR Probe Window Intersection Run-Length Bounds.
 pub fn csr_probe_run_len(
   off_lo : Int32,

@@ -10355,7 +10355,6 @@ fn try_exec_holistic_prog(
       Some(lim) => @verified.topk_slice_bounds_safe(ng, prog.offset, lim)
       None => ng - s_lo
     }
-    let s_hi = s_lo + out_len
     if out_len <= 0 {
       stats.output_rows = 0
       return Some({ columns: out_names, rows: [], stats, })
@@ -10386,203 +10385,31 @@ fn try_exec_holistic_prog(
           HSSingleSlot(slot~, asc~) => {
             stats.sort_comparisons += @types.valid_word_count(ng)
             stats.logical_sort_cmps += ng
-            if prog.limit is Some(_) && s_hi <= 64 && ng > s_hi {
-              for i in 1..<s_hi {
-                let cg = active_gids[i]
-                let mut j = i - 1
-                while j >= 0 &&
-                      cmp_gid_slot(sink, g_arity, slot, asc, active_gids[j], cg) >
-                      0 {
-                  active_gids[j + 1] = active_gids[j]
-                  j -= 1
-                }
-                active_gids[j + 1] = cg
-              }
-              for i in s_hi..<ng {
-                let cg = active_gids[i]
-                if @verified.topk_heap_accept(
-                    s_hi,
-                    s_hi,
-                    cmp_gid_slot(
-                      sink,
-                      g_arity,
-                      slot,
-                      asc,
-                      active_gids[s_hi - 1],
-                      cg,
-                    ) >
-                    0,
-                  ) {
-                  let mut j = s_hi - 2
-                  while j >= 0 &&
-                        cmp_gid_slot(
-                          sink,
-                          g_arity,
-                          slot,
-                          asc,
-                          active_gids[j],
-                          cg,
-                        ) >
-                        0 {
-                    active_gids[j + 1] = active_gids[j]
-                    j -= 1
-                  }
-                  active_gids[j + 1] = cg
-                }
-              }
-            } else if ng <= 64 {
-              for i in 1..<ng {
-                let cg = active_gids[i]
-                let mut j = i - 1
-                while j >= 0 &&
-                      cmp_gid_slot(sink, g_arity, slot, asc, active_gids[j], cg) >
-                      0 {
-                  active_gids[j + 1] = active_gids[j]
-                  j -= 1
-                }
-                active_gids[j + 1] = cg
-              }
-            } else {
-              active_gids.sort_by((a, b) => {
-                cmp_gid_slot(sink, g_arity, slot, asc, a, b)
-              })
-            }
+            active_gids = topk_sort_gids(
+              active_gids,
+              ng,
+              prog.offset,
+              prog.limit,
+              (ga, gb) => cmp_gid_slot(sink, g_arity, slot, asc, ga, gb),
+            )
           }
           HSTwoSlots(s0~, asc0~, s1~, asc1~) => {
             stats.sort_comparisons += @types.valid_word_count(ng)
             stats.logical_sort_cmps += ng
-            if prog.limit is Some(_) && s_hi <= 64 && ng > s_hi {
-              for i in 1..<s_hi {
-                let cg = active_gids[i]
-                let mut j = i - 1
-                while j >= 0 &&
-                      ({
-                        let c0 = cmp_gid_slot(
-                          sink,
-                          g_arity,
-                          s0,
-                          asc0,
-                          active_gids[j],
-                          cg,
-                        )
-                        (if c0 != 0 {
-                          c0
-                        } else {
-                          cmp_gid_slot(
-                            sink,
-                            g_arity,
-                            s1,
-                            asc1,
-                            active_gids[j],
-                            cg,
-                          )
-                        }) >
-                        0
-                      }) {
-                  active_gids[j + 1] = active_gids[j]
-                  j -= 1
-                }
-                active_gids[j + 1] = cg
-              }
-              for i in s_hi..<ng {
-                let cg = active_gids[i]
-                let c_tail = {
-                  let c0 = cmp_gid_slot(
-                    sink,
-                    g_arity,
-                    s0,
-                    asc0,
-                    active_gids[s_hi - 1],
-                    cg,
-                  )
-                  if c0 != 0 {
-                    c0
-                  } else {
-                    cmp_gid_slot(
-                      sink,
-                      g_arity,
-                      s1,
-                      asc1,
-                      active_gids[s_hi - 1],
-                      cg,
-                    )
-                  }
-                }
-                if @verified.topk_heap_accept(s_hi, s_hi, c_tail > 0) {
-                  let mut j = s_hi - 2
-                  while j >= 0 &&
-                        ({
-                          let c0 = cmp_gid_slot(
-                            sink,
-                            g_arity,
-                            s0,
-                            asc0,
-                            active_gids[j],
-                            cg,
-                          )
-                          (if c0 != 0 {
-                            c0
-                          } else {
-                            cmp_gid_slot(
-                              sink,
-                              g_arity,
-                              s1,
-                              asc1,
-                              active_gids[j],
-                              cg,
-                            )
-                          }) >
-                          0
-                        }) {
-                    active_gids[j + 1] = active_gids[j]
-                    j -= 1
-                  }
-                  active_gids[j + 1] = cg
-                }
-              }
-            } else if ng <= 64 {
-              for i in 1..<ng {
-                let cg = active_gids[i]
-                let mut j = i - 1
-                while j >= 0 &&
-                      ({
-                        let c0 = cmp_gid_slot(
-                          sink,
-                          g_arity,
-                          s0,
-                          asc0,
-                          active_gids[j],
-                          cg,
-                        )
-                        (if c0 != 0 {
-                          c0
-                        } else {
-                          cmp_gid_slot(
-                            sink,
-                            g_arity,
-                            s1,
-                            asc1,
-                            active_gids[j],
-                            cg,
-                          )
-                        }) >
-                        0
-                      }) {
-                  active_gids[j + 1] = active_gids[j]
-                  j -= 1
-                }
-                active_gids[j + 1] = cg
-              }
-            } else {
-              active_gids.sort_by((a, b) => {
-                let c0 = cmp_gid_slot(sink, g_arity, s0, asc0, a, b)
+            active_gids = topk_sort_gids(
+              active_gids,
+              ng,
+              prog.offset,
+              prog.limit,
+              (ga, gb) => {
+                let c0 = cmp_gid_slot(sink, g_arity, s0, asc0, ga, gb)
                 if c0 != 0 {
                   c0
                 } else {
-                  cmp_gid_slot(sink, g_arity, s1, asc1, a, b)
+                  cmp_gid_slot(sink, g_arity, s1, asc1, ga, gb)
                 }
-              })
-            }
+              },
+            )
           }
           HSGeneral(..) => ()
         }
@@ -10755,40 +10582,155 @@ fn try_exec_holistic_prog(
     return Some({ columns: out_names, rows: [], stats, })
   }
   let nr = agg_rows.length()
+  let s_lo = if prog.offset < 0 {
+    0
+  } else if prog.offset > nr {
+    nr
+  } else {
+    prog.offset
+  }
+  let out_len = match prog.limit {
+    Some(lim) => @verified.topk_slice_bounds_safe(nr, prog.offset, lim)
+    None => nr - s_lo
+  }
+  let s_hi = s_lo + out_len
+  if out_len <= 0 {
+    stats.output_rows = 0
+    return Some({ columns: out_names, rows: [], stats, })
+  }
   if nr > 1 {
     if !(prog.sort_ir is HSNone) {
       stats.sort_comparisons += @types.valid_word_count(nr)
       stats.logical_sort_cmps += nr
     }
+    let use_heap = match prog.limit {
+      Some(_) => s_hi < nr
+      None => false
+    }
     match prog.sort_ir {
       HSNone => ()
       HSSingleSlot(slot~, asc~) =>
-        if nr <= 64 {
-          for i in 1..<nr {
-            let cr = agg_rows[i]
-            let cv = cr[slot]
-            let mut j = i - 1
-            while j >= 0 &&
-                  @types.value_order_cmp(agg_rows[j][slot], cv, asc) > 0 {
-              agg_rows[j + 1] = agg_rows[j]
-              j -= 1
+        if use_heap {
+          let top = topk_heap_select(nr, s_hi, (ia, ib) => {
+            let c = @types.value_order_cmp(
+              agg_rows[ia][slot],
+              agg_rows[ib][slot],
+              asc,
+            )
+            if c != 0 {
+              c < 0
+            } else {
+              ia < ib
             }
-            agg_rows[j + 1] = cr
-          }
-        } else {
-          agg_rows.sort_by((a, b) => {
-            @types.value_order_cmp(a[slot], b[slot], asc)
           })
+          let kept : Array[Array[@types.Value]] = Array::make(s_hi, [])
+          for t in 0..<s_hi {
+            kept[t] = agg_rows[top[t]]
+          }
+          agg_rows = kept
+        } else {
+          let ord : Array[Int32] = Array::make(nr, 0)
+          for i in 0..<nr {
+            ord[i] = i
+          }
+          if nr <= 64 {
+            for i in 1..<nr {
+              let cur = ord[i]
+              let cv = agg_rows[cur][slot]
+              let mut j = i - 1
+              while j >= 0 {
+                let pj = ord[j]
+                let c = @types.value_order_cmp(agg_rows[pj][slot], cv, asc)
+                let before = if c < 0 {
+                  true
+                } else if c > 0 {
+                  false
+                } else {
+                  pj < cur
+                }
+                if before {
+                  break
+                }
+                ord[j + 1] = ord[j]
+                j -= 1
+              }
+              ord[j + 1] = cur
+            }
+          } else {
+            ord.sort_by((ia, ib) => {
+              let c = @types.value_order_cmp(
+                agg_rows[ia][slot],
+                agg_rows[ib][slot],
+                asc,
+              )
+              if c != 0 {
+                c
+              } else if ia < ib {
+                -1
+              } else if ia > ib {
+                1
+              } else {
+                0
+              }
+            })
+          }
+          let sorted : Array[Array[@types.Value]] = Array::make(nr, [])
+          for i in 0..<nr {
+            sorted[i] = agg_rows[ord[i]]
+          }
+          agg_rows = sorted
         }
-      HSTwoSlots(s0~, asc0~, s1~, asc1~) =>
-        agg_rows.sort_by((a, b) => {
-          let c0 = @types.value_order_cmp(a[s0], b[s0], asc0)
+      HSTwoSlots(s0~, asc0~, s1~, asc1~) => {
+        let cmp_rows = (ia, ib) => {
+          let c0 = @types.value_order_cmp(
+            agg_rows[ia][s0],
+            agg_rows[ib][s0],
+            asc0,
+          )
           if c0 != 0 {
             c0
           } else {
-            @types.value_order_cmp(a[s1], b[s1], asc1)
+            @types.value_order_cmp(agg_rows[ia][s1], agg_rows[ib][s1], asc1)
           }
-        })
+        }
+        if use_heap {
+          let top = topk_heap_select(nr, s_hi, (ia, ib) => {
+            let c = cmp_rows(ia, ib)
+            if c != 0 {
+              c < 0
+            } else {
+              ia < ib
+            }
+          })
+          let kept : Array[Array[@types.Value]] = Array::make(s_hi, [])
+          for t in 0..<s_hi {
+            kept[t] = agg_rows[top[t]]
+          }
+          agg_rows = kept
+        } else {
+          let ord : Array[Int32] = Array::make(nr, 0)
+          for i in 0..<nr {
+            ord[i] = i
+          }
+          ord.sort_by((ia, ib) => {
+            let c = cmp_rows(ia, ib)
+            if c != 0 {
+              c
+            } else if ia < ib {
+              -1
+            } else if ia > ib {
+              1
+            } else {
+              0
+            }
+          })
+          let sorted : Array[Array[@types.Value]] = Array::make(nr, [])
+          for i in 0..<nr {
+            sorted[i] = agg_rows[ord[i]]
+          }
+          agg_rows = sorted
+        }
+      }
       HSGeneral(items~) => {
         let env = match empty_env_opt {
           Some(m) => m
@@ -10813,7 +10755,7 @@ fn try_exec_holistic_prog(
           key_mat[ri] = keys
           ord_idx[ri] = ri
         }
-        ord_idx.sort_by((ia, ib) => {
+        let cmp_keys = (ia, ib) => {
           let ka = key_mat[ia]
           let kb = key_mat[ib]
           for ki in 0..<nitems {
@@ -10823,31 +10765,42 @@ fn try_exec_holistic_prog(
             }
           }
           0
-        })
-        let sorted : Array[Array[@types.Value]] = Array::make(nr, [])
-        for ri in 0..<nr {
-          sorted[ri] = agg_rows[ord_idx[ri]]
         }
-        agg_rows = sorted
+        if use_heap {
+          let top = topk_heap_select(nr, s_hi, (ia, ib) => {
+            let c = cmp_keys(ia, ib)
+            if c != 0 {
+              c < 0
+            } else {
+              ia < ib
+            }
+          })
+          let sorted : Array[Array[@types.Value]] = Array::make(s_hi, [])
+          for t in 0..<s_hi {
+            sorted[t] = agg_rows[top[t]]
+          }
+          agg_rows = sorted
+        } else {
+          ord_idx.sort_by((ia, ib) => {
+            let c = cmp_keys(ia, ib)
+            if c != 0 {
+              c
+            } else if ia < ib {
+              -1
+            } else if ia > ib {
+              1
+            } else {
+              0
+            }
+          })
+          let sorted : Array[Array[@types.Value]] = Array::make(nr, [])
+          for ri in 0..<nr {
+            sorted[ri] = agg_rows[ord_idx[ri]]
+          }
+          agg_rows = sorted
+        }
       }
     }
-  }
-
-  let s_lo = if prog.offset < 0 {
-    0
-  } else if prog.offset > nr {
-    nr
-  } else {
-    prog.offset
-  }
-  let out_len = match prog.limit {
-    Some(lim) => @verified.topk_slice_bounds_safe(nr, prog.offset, lim)
-    None => nr - s_lo
-  }
-  let s_hi = s_lo + out_len
-  if out_len <= 0 {
-    stats.output_rows = 0
-    return Some({ columns: out_names, rows: [], stats, })
   }
   let final_rows : Array[Array[@types.Value]] = match prog.proj_ir {
     HPIdentity =>
