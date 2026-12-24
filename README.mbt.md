@@ -197,6 +197,17 @@ python3 scripts/genbench_gate.py
 python3 -m http.server 8080 -d web
 ```
 
+## Known Limitations
+
+`sqlopt` targets analytical SQL (TPC-H-style) and is not a drop-in SQLite replacement:
+
+- **SQL surface**: scalar subqueries in `SELECT`/`WHERE` are not supported; window functions support the default frame only (no explicit `ROWS`/`RANGE BETWEEN ... AND ...`), and `DENSE_RANK` / `LAG` / `LEAD` / `NTILE` are not implemented; `LIKE` has no `ESCAPE` clause.
+- **Recursive CTEs**: `WITH RECURSIVE` is supported at the top level of a `SELECT` only (not inside derived tables/subqueries); recursive terms must use `UNION` / `UNION ALL`.
+- **Views**: a view body may not contain set operations (`UNION`/`INTERSECT`/`EXCEPT`); nested view expansion is capped at 64 levels / 2000 expansions.
+- **Persistence & concurrency**: in-memory only — no transactions, WAL, or concurrent writers; DDL/DML are single-process.
+- **Optimizer trade-offs**: the `LIKE 'prefix%'` rewrite turns one predicate into two range comparisons; on non-clustered columns this can raise `predicate_evals` (e.g. genbench `G07` +26% vs v1.4.0) even though results are identical. The genbench baseline is refreshed per release.
+- **WasmGC bundle**: ~596 KB raw / ~210 KB gzip (grows with each new SQL feature).
+
 ## Documentation
 
 - [`README.zh-CN.md`](README.zh-CN.md) — 简体中文 README (installation, quickstart, 9-tier optimization table, verification commands, live demo, and documentation index).

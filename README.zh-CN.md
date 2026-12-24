@@ -213,6 +213,17 @@ python3 -m http.server 8080 -d web
 
 ---
 
+## 已知限制
+
+`sqlopt` 面向分析型 SQL（TPC-H 风格），不是 SQLite 的即插即用替代品：
+
+- **SQL 表面**：不支持 `SELECT`/`WHERE` 中的标量子查询；窗口函数仅支持默认帧（不支持显式 `ROWS`/`RANGE BETWEEN ... AND ...`），未实现 `DENSE_RANK` / `LAG` / `LEAD` / `NTILE`；`LIKE` 无 `ESCAPE` 子句。
+- **递归 CTE**：`WITH RECURSIVE` 仅在顶层 `SELECT` 支持（派生表/子查询内不支持）；递归项必须使用 `UNION` / `UNION ALL`。
+- **视图**：视图体不能包含集合运算（`UNION`/`INTERSECT`/`EXCEPT`）；嵌套视图展开上限为 64 层 / 2000 次。
+- **持久化与并发**：纯内存——无事务、WAL 或并发写；DDL/DML 为单进程。
+- **优化器权衡**：`LIKE 'prefix%'` 重写会把 1 个谓词变成 2 个范围比较；在非聚簇列上可能提高 `predicate_evals`（例如 genbench `G07` 相对 v1.4.0 +26%），但结果完全一致。genbench 基线按版本刷新。
+- **WasmGC 体积**：约 596 KB raw / 210 KB gzip（随新 SQL 特性增长）。
+
 ## 文档索引
 
 - [`docs/quickstart-zh.md`](docs/quickstart-zh.md) — 中文逐步教程：从 `CREATE TABLE` 到 `EXPLAIN ANALYZE`、Round 10 新特性，以及浏览器工作台使用说明。
