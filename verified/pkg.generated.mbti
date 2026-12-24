@@ -50,6 +50,8 @@ pub fn swar_word_bit_range(Int32, Int32, Int32) -> Int32
 
 pub fn topk_heap_accept(Int32, Int32, Bool) -> Bool
 
+pub fn topk_heap_capacity(Int32, Int32, Int32) -> Int32
+
 pub fn topk_slice_bounds_safe(Int32, Int32, Int32) -> Int32
 
 pub fn upper_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32

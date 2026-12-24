@@ -3914,7 +3914,7 @@ fn exec_latemat_plan(
       limit=Some(lim),
       offset~,
       cost=lc,
-    ) if lim >= 0 && offset >= 0 && lim <= 64 && offset <= 64 - lim => {
+    ) if lim >= 0 && offset >= 0 => {
       let mut proj_all_slots = true
       for pe in exprs {
         if !(pe is PSlot(_)) {
@@ -3946,9 +3946,8 @@ fn exec_latemat_plan(
         catalog,
         stats,
       )
-      let start = if offset < sb.len { offset } else { sb.len }
-      let end = if start + lim < sb.len { start + lim } else { sb.len }
-      let out_n = end - start
+      let start = if offset > sb.len { sb.len } else { offset }
+      let out_n = @verified.topk_slice_bounds_safe(sb.len, offset, lim)
       let out_sel = FixedArray::make(out_n, 0)
       for i in 0..<out_n {
         out_sel[i] = phys_idx(sb.sel, start + i)
@@ -3960,7 +3959,7 @@ fn exec_latemat_plan(
       limit=Some(lim),
       offset~,
       ..
-    ) if lim >= 0 && offset >= 0 && lim <= 64 && offset <= 64 - lim => {
+    ) if lim >= 0 && offset >= 0 => {
       let in_arity = physical_arity(sort_child)
       let child_needed = clone_or_all_needed(needed, in_arity)
       for it in items {
@@ -3973,8 +3972,11 @@ fn exec_latemat_plan(
         catalog,
         stats,
       )
-      let k = offset + lim
-      if sb.len == 0 || lim == 0 || offset >= sb.len {
+      if sb.len == 0 || lim == 0 {
+        return { len: 0, sel: None, cols: [], }
+      }
+      let out_len = @verified.topk_slice_bounds_safe(sb.len, offset, lim)
+      if out_len <= 0 {
         return { len: 0, sel: None, cols: [], }
       }
       let mut all_slots = true
@@ -3986,50 +3988,18 @@ fn exec_latemat_plan(
         }
       }
       if all_slots {
-        let cap = if k < sb.len { k } else { sb.len }
-        let top_phys = FixedArray::make(cap, 0)
-        let mut top_len = 0
-        for i in 0..<sb.len {
-          let pi = phys_idx(sb.sel, i)
-          if top_len < cap {
-            let mut pos = top_len
-            while pos > 0 &&
-                  cmp_multi_slots(sb.cols, slots, items, pi, top_phys[pos - 1]) <
-                  0 {
-              top_phys[pos] = top_phys[pos - 1]
-              pos -= 1
-            }
-            top_phys[pos] = pi
-            top_len += 1
-          } else if cmp_multi_slots(
-              sb.cols,
-              slots,
-              items,
-              pi,
-              top_phys[cap - 1],
-            ) <
-            0 {
-            let mut pos = cap - 1
-            while pos > 0 &&
-                  cmp_multi_slots(sb.cols, slots, items, pi, top_phys[pos - 1]) <
-                  0 {
-              top_phys[pos] = top_phys[pos - 1]
-              pos -= 1
-            }
-            top_phys[pos] = pi
-          }
-        }
+        let out_sel = topk_select_slots(
+          sb.cols,
+          slots,
+          items,
+          sb.sel,
+          sb.len,
+          offset,
+          lim,
+        )
         stats.sort_comparisons += @types.valid_word_count(sb.len)
         stats.logical_sort_cmps += sb.len
-        let out_n = top_len - offset
-        if out_n <= 0 {
-          return { len: 0, sel: None, cols: [], }
-        }
-        let out_sel = FixedArray::make(out_n, 0)
-        for i in 0..<out_n {
-          out_sel[i] = top_phys[offset + i]
-        }
-        return { len: out_n, sel: Some(out_sel), cols: sb.cols, }
+        return { len: out_len, sel: Some(out_sel), cols: sb.cols, }
       }
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
       { len: fb.len, sel: None, cols: fb.cols, }
@@ -4053,35 +4023,11 @@ fn exec_latemat_plan(
         }
       }
       if all_slots {
-        if sb.len <= 32 {
-          let out_sel = FixedArray::make(sb.len, 0)
-          out_sel[0] = phys_idx(sb.sel, 0)
-          for i in 1..<sb.len {
-            let pi = phys_idx(sb.sel, i)
-            let mut pos = i
-            while pos > 0 &&
-                  cmp_multi_slots(sb.cols, slots, items, pi, out_sel[pos - 1]) <
-                  0 {
-              out_sel[pos] = out_sel[pos - 1]
-              pos -= 1
-            }
-            out_sel[pos] = pi
-          }
-          stats.sort_comparisons += @types.valid_word_count(sb.len)
-          stats.logical_sort_cmps += sb.len
-          return { len: sb.len, sel: Some(out_sel), cols: sb.cols, }
-        }
-        let ord : Array[Int32] = Array::make(sb.len, 0)
-        for i in 0..<sb.len {
-          ord[i] = phys_idx(sb.sel, i)
-        }
-        ord.sort_by((pa, pb) => cmp_multi_slots(sb.cols, slots, items, pa, pb))
+        let out_sel = topk_sort_sel_phys(sb.sel, sb.len, (pa, pb) => {
+          cmp_multi_slots(sb.cols, slots, items, pa, pb)
+        })
         stats.sort_comparisons += @types.valid_word_count(sb.len)
         stats.logical_sort_cmps += sb.len
-        let out_sel = FixedArray::make(sb.len, 0)
-        for i in 0..<sb.len {
-          out_sel[i] = ord[i]
-        }
         return { len: sb.len, sel: Some(out_sel), cols: sb.cols, }
       }
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))

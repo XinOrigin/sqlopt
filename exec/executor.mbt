@@ -1220,14 +1220,14 @@ pub fn exec_plan_rows(
       let child_rows = exec_plan_rows(input, outer_env, catalog, stats)
       let n = child_rows.length()
       let m = items.length()
-      let keyed : Array[(Array[@types.Value], Array[@types.Value])] = []
+      let keyed : Array[(Array[@types.Value], Array[@types.Value], Int32)] = []
       for i in 0..<n {
         let r = child_rows[i]
         let keys = Array::make(m, @types.Value::Null)
         for k in 0..<m {
           keys[k] = eval_pexpr(items[k].expr, r, outer_env, catalog, stats)
         }
-        keyed.push((keys, r))
+        keyed.push((keys, r, i))
       }
       keyed.sort_by((a, b) => {
         stats.sort_comparisons += 1
@@ -1240,7 +1240,13 @@ pub fn exec_plan_rows(
             }
           }
         }
-        0
+        if a.2 < b.2 {
+          -1
+        } else if a.2 > b.2 {
+          1
+        } else {
+          0
+        }
       })
       let out : Array[Array[@types.Value]] = []
       for item in keyed {
@@ -1747,10 +1753,17 @@ pub fn sort_limit_set_op_rows(
   stats : @types.ExecStats,
 ) -> Array[Array[@types.Value]] {
   let sorted = rows.copy()
-  if order_by.length() > 0 {
-    sorted.sort_by((a, b) => {
+  let ordered = if order_by.length() > 0 {
+    let n = sorted.length()
+    let ord : Array[Int32] = Array::make(n, 0)
+    for i in 0..<n {
+      ord[i] = i
+    }
+    ord.sort_by((ia, ib) => {
       stats.sort_comparisons += 1
       stats.logical_sort_cmps += 1
+      let a = sorted[ia]
+      let b = sorted[ib]
       for item in order_by {
         let av = a[item.col_idx]
         let bv = b[item.col_idx]
@@ -1761,18 +1774,31 @@ pub fn sort_limit_set_op_rows(
           }
         }
       }
-      0
+      if ia < ib {
+        -1
+      } else if ia > ib {
+        1
+      } else {
+        0
+      }
     })
+    let reordered : Array[Array[@types.Value]] = Array::make(n, [])
+    for i in 0..<n {
+      reordered[i] = sorted[ord[i]]
+    }
+    reordered
+  } else {
+    sorted
   }
-  let n = sorted.length()
+  let n = ordered.length()
   let start = if offset < 0 { 0 } else if offset > n { n } else { offset }
   let out_len = match limit {
     Some(lim) => @verified.topk_slice_bounds_safe(n, offset, lim)
     None => n - start
   }
-  let out : Array[Array[@types.Value]] = Array(capacity=out_len)
+  let out : Array[Array[@types.Value]] = []
   for i in 0..<out_len {
-    out.push(sorted[start + i])
+    out.push(ordered[start + i])
   }
   out
 }
