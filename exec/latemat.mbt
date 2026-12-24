@@ -102,6 +102,7 @@ fn physical_arity(plan : @plan.PhysicalPlan) -> Int32 {
     | PLimit(input~, ..)
     | PVectorTier(input~, ..) => physical_arity(input)
     PProject(exprs~, ..) => exprs.length()
+    PWindow(input~, specs~, ..) => physical_arity(input) + specs.length()
     PNestedLoopJoin(kind~, left_arity~, right_arity~, ..)
     | PHashJoin(kind~, left_arity~, right_arity~, ..)
     | PMergeJoin(kind~, left_arity~, right_arity~, ..) =>
@@ -4010,6 +4011,10 @@ fn exec_latemat_plan(
         out_sel[i] = phys_idx(sb.sel, start + i)
       }
       { len: out_len, sel: Some(out_sel), cols: sb.cols, }
+    }
+    PWindow(..) => {
+      let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
+      { len: fb.len, sel: None, cols: fb.cols, }
     }
     _ => {
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))

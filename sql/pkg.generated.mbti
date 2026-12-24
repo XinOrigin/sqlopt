@@ -66,6 +66,7 @@ pub(all) enum Expr {
   InSubquery(expr~ : Expr, negated~ : Bool, query~ : SelectStmt)
   Exists(negated~ : Bool, query~ : SelectStmt)
   Agg(func~ : AggFunc, distinct~ : Bool, arg~ : Expr?)
+  Window(func~ : WindowFunc, arg~ : Expr?, partition_by~ : Array[Expr], order_by~ : Array[OrderByItem])
   CaseWhen(branches~ : Array[(Expr, Expr)], else_expr~ : Expr?)
   Coalesce(Array[Expr])
 }
@@ -180,6 +181,17 @@ pub(all) enum UnaryOp {
   IsNull
   IsNotNull
 }
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum WindowFunc {
+  RowNumber
+  Rank
+  Sum
+  Avg
+  Count
+  CountStar
+}
+pub fn WindowFunc::label(Self) -> String
 
 // Type aliases
 

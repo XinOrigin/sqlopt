@@ -634,6 +634,22 @@ fn outer_plan_col_bits(plan : @plan.LogicalPlan) -> UInt64 {
       }
       b
     }
+    LWindow(input~, specs~, ..) => {
+      let mut b = outer_plan_col_bits(input)
+      for spec in specs {
+        match spec.arg {
+          Some(a) => b = b | outer_expr_col_bits(a)
+          None => ()
+        }
+        for p in spec.partition_by {
+          b = b | outer_expr_col_bits(p)
+        }
+        for o in spec.order_by {
+          b = b | outer_expr_col_bits(o.expr)
+        }
+      }
+      b
+    }
     LDistinct(input~, ..) | LLimit(input~, ..) => outer_plan_col_bits(input)
     LSetOp(first~, ops~, ..) => {
       let mut b = outer_plan_col_bits(first)
@@ -722,7 +738,8 @@ fn extract_exists_subquery_fast(
     }
   }
   match cur {
-    LAggregate(..) | LLimit(..) | LSingleRow(..) | LProject(..) => return None
+    LAggregate(..) | LLimit(..) | LSingleRow(..) | LProject(..) | LWindow(..) =>
+      return None
     _ => ()
   }
   if outer_plan_col_bits(cur) != 0UL {
@@ -1054,6 +1071,55 @@ fn fold_and_unnest_plan_core(
         LSort(input=child, items~, out_cols~)
       }
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let child = fold_and_unnest_plan_core(input, max_cid, has_subq)
+      let mut changed = !physical_equal(child, input)
+      let fspecs : Array[@plan.WindowSpec] = Array(capacity=specs.length())
+      for spec in specs {
+        let farg : @plan.BExpr? = match spec.arg {
+          Some(a) => {
+            let fa = fold_expr(a)
+            if !physical_equal(fa, a) {
+              changed = true
+            }
+            Some(fa)
+          }
+          None => None
+        }
+        let fpart : Array[@plan.BExpr] = Array(
+          capacity=spec.partition_by.length(),
+        )
+        for p in spec.partition_by {
+          let fp = fold_expr(p)
+          if !physical_equal(fp, p) {
+            changed = true
+          }
+          fpart.push(fp)
+        }
+        let ford : Array[@plan.BoundSortItem] = Array(
+          capacity=spec.order_by.length(),
+        )
+        for o in spec.order_by {
+          let fo = fold_expr(o.expr)
+          if !physical_equal(fo, o.expr) {
+            changed = true
+          }
+          ford.push({ expr: fo, asc: o.asc, })
+        }
+        fspecs.push({
+          out_col: spec.out_col,
+          func: spec.func,
+          arg: farg,
+          partition_by: fpart,
+          order_by: ford,
+        })
+      }
+      if !changed {
+        plan
+      } else {
+        LWindow(input=child, specs=fspecs, out_cols~)
+      }
+    }
     LDistinct(input~, out_cols~) => {
       let child = fold_and_unnest_plan_core(input, max_cid, has_subq)
       if physical_equal(child, input) {
@@ -1288,6 +1354,25 @@ fn plan_has_subquery_fast(plan : @plan.LogicalPlan) -> Bool {
       }
       plan_has_subquery_fast(input)
     }
+    LWindow(input~, specs~, ..) => {
+      for spec in specs {
+        match spec.arg {
+          Some(a) => if @plan.contains_subquery(a) { return true }
+          None => ()
+        }
+        for p in spec.partition_by {
+          if @plan.contains_subquery(p) {
+            return true
+          }
+        }
+        for o in spec.order_by {
+          if @plan.contains_subquery(o.expr) {
+            return true
+          }
+        }
+      }
+      plan_has_subquery_fast(input)
+    }
     LDistinct(input~, ..) | LLimit(input~, ..) => plan_has_subquery_fast(input)
     LSetOp(first~, ops~, ..) => {
       if plan_has_subquery_fast(first) {
@@ -1399,6 +1484,24 @@ fn scan_max_col_id_plan(plan : @plan.LogicalPlan, cur : Int32) -> Int32 {
     LSort(input~, items~, ..) => {
       for it in items {
         m = scan_max_col_id_expr(it.expr, m)
+      }
+      scan_max_col_id_plan(input, m)
+    }
+    LWindow(input~, specs~, ..) => {
+      for spec in specs {
+        if spec.out_col.id > m {
+          m = spec.out_col.id
+        }
+        match spec.arg {
+          Some(a) => m = scan_max_col_id_expr(a, m)
+          None => ()
+        }
+        for p in spec.partition_by {
+          m = scan_max_col_id_expr(p, m)
+        }
+        for o in spec.order_by {
+          m = scan_max_col_id_expr(o.expr, m)
+        }
       }
       scan_max_col_id_plan(input, m)
     }
@@ -1542,6 +1645,21 @@ fn mark_outer_cols_in_plan_mask(
       }
       mark_outer_cols_in_plan_mask(input, mask)
     }
+    LWindow(input~, specs~, ..) => {
+      for spec in specs {
+        match spec.arg {
+          Some(a) => mark_outer_cols_in_expr_mask(a, mask)
+          None => ()
+        }
+        for p in spec.partition_by {
+          mark_outer_cols_in_expr_mask(p, mask)
+        }
+        for o in spec.order_by {
+          mark_outer_cols_in_expr_mask(o.expr, mask)
+        }
+      }
+      mark_outer_cols_in_plan_mask(input, mask)
+    }
     LDistinct(input~, ..) | LLimit(input~, ..) =>
       mark_outer_cols_in_plan_mask(input, mask)
     LSetOp(first~, ops~, ..) => {
@@ -1606,6 +1724,25 @@ fn outer_cols_covered_by_mask(
       for it in items {
         if !outer_expr_covered_by_mask(it.expr, avail) {
           return false
+        }
+      }
+      outer_cols_covered_by_mask(input, avail)
+    }
+    LWindow(input~, specs~, ..) => {
+      for spec in specs {
+        match spec.arg {
+          Some(a) => if !outer_expr_covered_by_mask(a, avail) { return false }
+          None => ()
+        }
+        for p in spec.partition_by {
+          if !outer_expr_covered_by_mask(p, avail) {
+            return false
+          }
+        }
+        for o in spec.order_by {
+          if !outer_expr_covered_by_mask(o.expr, avail) {
+            return false
+          }
         }
       }
       outer_cols_covered_by_mask(input, avail)
@@ -2827,6 +2964,26 @@ fn pushdown_predicates_fast(
         LSort(input=new_in, items~, out_cols=new_in.schema())
       }
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let empty_preds : Array[@plan.BExpr] = []
+      let new_in = pushdown_predicates_fast(
+        input, empty_preds, max_cid, already_folded,
+      )
+      let win_node = if physical_equal(new_in, input) {
+        plan
+      } else {
+        LWindow(input=new_in, specs~, out_cols~)
+      }
+      if incoming_preds.is_empty() {
+        win_node
+      } else {
+        LFilter(
+          input=win_node,
+          pred=@plan.combine_conjuncts(incoming_preds),
+          out_cols~,
+        )
+      }
+    }
     LDistinct(input~, ..) => {
       let new_in = pushdown_predicates_fast(
         input, incoming_preds, max_cid, already_folded,
@@ -3020,6 +3177,35 @@ fn prune_columns_bits(
         LSort(input=new_in, items~, out_cols=new_in.schema())
       }
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let mut child_req = req_bits
+      for spec in specs {
+        match spec.arg {
+          Some(a) => child_req = child_req | expr_col_bits(a)
+          None => ()
+        }
+        for p in spec.partition_by {
+          child_req = child_req | expr_col_bits(p)
+        }
+        for o in spec.order_by {
+          child_req = child_req | expr_col_bits(o.expr)
+        }
+      }
+      let new_in = prune_columns_bits(input, child_req)
+      if physical_equal(new_in, input) {
+        plan
+      } else {
+        let in_len = input.schema().length()
+        let new_out : Array[@plan.ColMeta] = []
+        for c in new_in.schema() {
+          new_out.push(c)
+        }
+        for i in in_len..<out_cols.length() {
+          new_out.push(out_cols[i])
+        }
+        LWindow(input=new_in, specs~, out_cols=new_out)
+      }
+    }
     LDistinct(input~, out_cols~) => {
       let all_req = schema_bits(out_cols)
       let new_in = prune_columns_bits(input, all_req)
@@ -3160,6 +3346,40 @@ fn prune_columns_fast(
         LSort(input=new_in, items~, out_cols=new_in.schema())
       }
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let child_req = FixedArray::make(max_cid + 1, false)
+      for i in 0..<child_req.length() {
+        if req_mask[i] {
+          child_req[i] = true
+        }
+      }
+      for spec in specs {
+        match spec.arg {
+          Some(a) => mark_bexpr_cols_mask(a, child_req)
+          None => ()
+        }
+        for p in spec.partition_by {
+          mark_bexpr_cols_mask(p, child_req)
+        }
+        for o in spec.order_by {
+          mark_bexpr_cols_mask(o.expr, child_req)
+        }
+      }
+      let new_in = prune_columns_fast(input, child_req, max_cid)
+      if physical_equal(new_in, input) {
+        plan
+      } else {
+        let in_len = input.schema().length()
+        let new_out : Array[@plan.ColMeta] = []
+        for c in new_in.schema() {
+          new_out.push(c)
+        }
+        for i in in_len..<out_cols.length() {
+          new_out.push(out_cols[i])
+        }
+        LWindow(input=new_in, specs~, out_cols=new_out)
+      }
+    }
     LDistinct(input~, out_cols~) => {
       let all_req = FixedArray::make(max_cid + 1, false)
       for c in out_cols {
@@ -3223,6 +3443,14 @@ fn pushdown_semi_anti_joins_fast(
         plan
       } else {
         LSort(input=c, items~, out_cols=c.schema())
+      }
+    }
+    LWindow(input~, specs~, out_cols~) => {
+      let c = pushdown_semi_anti_joins_fast(input, max_cid)
+      if physical_equal(c, input) {
+        plan
+      } else {
+        LWindow(input=c, specs~, out_cols~)
       }
     }
     LDistinct(input~, ..) => {
@@ -3416,6 +3644,7 @@ fn plan_has_semi_anti_fast(plan : @plan.LogicalPlan) -> Bool {
     | LProject(input~, ..)
     | LAggregate(input~, ..)
     | LSort(input~, ..)
+    | LWindow(input~, ..)
     | LDistinct(input~, ..)
     | LLimit(input~, ..) => plan_has_semi_anti_fast(input)
     LJoin(left~, right~, kind~, ..) =>

@@ -517,6 +517,41 @@ pub fn lower_physical_o2(
       }
       PSort(input=child, items=pitems, cost~)
     }
+    LWindow(input~, specs~, ..) => {
+      let child = lower_physical_o2(input, catalog, stats)
+      let in_schema = input.schema()
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(@plan.compile_pexpr(a, in_schema, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(@plan.compile_pexpr(p, in_schema, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          pord.push({
+            expr: @plan.compile_pexpr(o.expr, in_schema, rec_sub),
+            asc: o.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.cost()
+      let cost : @plan.PlanCost = {
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      }
+      PWindow(input=child, specs=pspecs, cost~)
+    }
     LDistinct(input~, out_cols~) => {
       let child = lower_physical_o2(input, catalog, stats)
       let cc = child.cost()
