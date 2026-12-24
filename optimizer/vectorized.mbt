@@ -401,6 +401,33 @@ pub fn mark_plan_columnar(plan : @plan.PhysicalPlan) -> @plan.PhysicalPlan {
         est_rows: cost.est_rows,
         total_cost: cost.total_cost * 0.45,
       })
+    PWindow(input~, specs~, cost~) => {
+      let nspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let narg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(mark_pexpr_columnar(a))
+          None => None
+        }
+        let npart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          npart.push(mark_pexpr_columnar(p))
+        }
+        let nord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          nord.push({ expr: mark_pexpr_columnar(o.expr), asc: o.asc, })
+        }
+        nspecs.push({
+          func: spec.func,
+          arg: narg,
+          partition_by: npart,
+          order_by: nord,
+        })
+      }
+      PWindow(input=mark_plan_columnar(input), specs=nspecs, cost={
+        est_rows: cost.est_rows,
+        total_cost: cost.total_cost * 0.45,
+      })
+    }
     PDistinct(input~, arity~, cost~) =>
       PDistinct(input=mark_plan_columnar(input), arity~, cost={
         est_rows: cost.est_rows,
@@ -2640,6 +2667,57 @@ fn optimize_holistic_core(
         total_cost: cc.total_cost + approx_sort_cost(cc.est_rows),
       })
       { ..child, physical: sp, delivered_order: [], }
+    }
+    LWindow(input~, specs~, out_cols~) => {
+      let child = optimize_holistic_core(
+        input,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+        use_holistic~,
+      )
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(compile_pexpr_fast(a, child.schema, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(compile_pexpr_fast(p, child.schema, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for o in spec.order_by {
+          pord.push({
+            expr: compile_pexpr_fast(o.expr, child.schema, rec_sub),
+            asc: o.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.physical.cost()
+      let pw = @plan.PhysicalPlan::PWindow(input=child.physical, specs=pspecs, cost={
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      })
+      let (final_p, final_ord) = match
+        enforce_sort_order(pw, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (pw, [])
+      }
+      {
+        ..child,
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+      }
     }
     LAggregate(input~, group_keys~, aggs~, out_cols~) => {
       let mut all_group_cols = !group_keys.is_empty()

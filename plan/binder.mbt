@@ -453,6 +453,10 @@ fn BindCtx::bind_expr(
       raise @types.BindError(
         "Aggregate function is not allowed in WHERE or JOIN ON clause",
       )
+    Window(..) =>
+      raise @types.BindError(
+        "Window functions are not allowed in WHERE, JOIN ON, GROUP BY, or HAVING",
+      )
     CaseWhen(branches~, else_expr~) => {
       let bbs : Array[(BExpr, BExpr)] = []
       for b in branches {
@@ -501,6 +505,23 @@ fn expr_contains_agg(expr : @sql.Expr) -> Bool {
     }
     InSubquery(expr=e, ..) => expr_contains_agg(e)
     Exists(..) => false
+    Window(arg~, partition_by~, order_by~, ..) => {
+      match arg {
+        Some(a) => if expr_contains_agg(a) { return true }
+        None => ()
+      }
+      for p in partition_by {
+        if expr_contains_agg(p) {
+          return true
+        }
+      }
+      for o in order_by {
+        if expr_contains_agg(o.expr) {
+          return true
+        }
+      }
+      false
+    }
     CaseWhen(branches~, else_expr~) => {
       for b in branches {
         if expr_contains_agg(b.0) || expr_contains_agg(b.1) {
@@ -515,6 +536,56 @@ fn expr_contains_agg(expr : @sql.Expr) -> Bool {
     Coalesce(args) => {
       for a in args {
         if expr_contains_agg(a) {
+          return true
+        }
+      }
+      false
+    }
+  }
+}
+
+///|
+fn expr_contains_window(expr : @sql.Expr) -> Bool {
+  match expr {
+    Window(..) => true
+    Lit(_) | ColRef(..) | Exists(..) => false
+    Agg(arg~, ..) =>
+      match arg {
+        Some(a) => expr_contains_window(a)
+        None => false
+      }
+    Unary(op=_, e) => expr_contains_window(e)
+    Binary(op=_, l, r) => expr_contains_window(l) || expr_contains_window(r)
+    Between(expr=e, low~, high~, ..) =>
+      expr_contains_window(e) ||
+      expr_contains_window(low) ||
+      expr_contains_window(high)
+    InList(expr=e, list~, ..) => {
+      if expr_contains_window(e) {
+        return true
+      }
+      for item in list {
+        if expr_contains_window(item) {
+          return true
+        }
+      }
+      false
+    }
+    InSubquery(expr=e, ..) => expr_contains_window(e)
+    CaseWhen(branches~, else_expr~) => {
+      for b in branches {
+        if expr_contains_window(b.0) || expr_contains_window(b.1) {
+          return true
+        }
+      }
+      match else_expr {
+        Some(el) => expr_contains_window(el)
+        None => false
+      }
+    }
+    Coalesce(args) => {
+      for a in args {
+        if expr_contains_window(a) {
           return true
         }
       }
@@ -745,6 +816,226 @@ fn BindCtx::bind_agg_expr(
       )
     InSubquery(..) | Exists(..) | Agg(..) =>
       raise @types.BindError("Unsupported expression in post-aggregate clause")
+    Window(..) =>
+      raise @types.BindError(
+        "Window functions are not supported with GROUP BY or aggregates",
+      )
+  }
+}
+
+///|
+fn BindCtx::bind_expr_with_windows(
+  self : BindCtx,
+  expr : @sql.Expr,
+  scope : Scope,
+  col_types : Map[ColId, @types.DataType],
+  specs : Array[WindowSpec],
+  window_cols : Array[ColMeta],
+) -> BExpr raise @types.SqlOptError {
+  match expr {
+    Window(func~, arg~, partition_by~, order_by~) => {
+      match arg {
+        Some(a) => {
+          if expr_contains_window(a) {
+            raise @types.BindError("Window functions cannot be nested")
+          }
+          if expr_contains_agg(a) {
+            raise @types.BindError(
+              "Window functions are not supported with GROUP BY or aggregates",
+            )
+          }
+        }
+        None => ()
+      }
+      for p in partition_by {
+        if expr_contains_window(p) {
+          raise @types.BindError("Window functions cannot be nested")
+        }
+        if expr_contains_agg(p) {
+          raise @types.BindError(
+            "Window functions are not supported with GROUP BY or aggregates",
+          )
+        }
+      }
+      for o in order_by {
+        if expr_contains_window(o.expr) {
+          raise @types.BindError("Window functions cannot be nested")
+        }
+        if expr_contains_agg(o.expr) {
+          raise @types.BindError(
+            "Window functions are not supported with GROUP BY or aggregates",
+          )
+        }
+      }
+      let barg : BExpr? = match arg {
+        Some(a) => Some(self.bind_expr(a, scope, col_types))
+        None => None
+      }
+      let bpart : Array[BExpr] = []
+      for p in partition_by {
+        bpart.push(self.bind_expr(p, scope, col_types))
+      }
+      let bord : Array[BoundSortItem] = []
+      for o in order_by {
+        bord.push({
+          expr: self.bind_expr(o.expr, scope, col_types),
+          asc: o.asc,
+        })
+      }
+      for existing in specs {
+        if existing.func == func {
+          let same_arg = match (existing.arg, barg) {
+            (None, None) => true
+            (Some(ea), Some(ba)) => bexpr_eq(ea, ba)
+            _ => false
+          }
+          if same_arg &&
+            existing.partition_by.length() == bpart.length() &&
+            existing.order_by.length() == bord.length() {
+            let mut same = true
+            for i in 0..<bpart.length() {
+              if !bexpr_eq(existing.partition_by[i], bpart[i]) {
+                same = false
+                break
+              }
+            }
+            if same {
+              for i in 0..<bord.length() {
+                if existing.order_by[i].asc != bord[i].asc ||
+                  !bexpr_eq(existing.order_by[i].expr, bord[i].expr) {
+                  same = false
+                  break
+                }
+              }
+            }
+            if same {
+              return Col(existing.out_col)
+            }
+          }
+        }
+      }
+      let out_type : @types.DataType = match func {
+        RowNumber | Rank | Count | CountStar => TInt
+        Avg => TFloat
+        Sum =>
+          match barg {
+            Some(ba) => infer_expr_type(ba, col_types)
+            None => TFloat
+          }
+      }
+      let label = expr.format()
+      let wcid = self.alloc_col(-1, label)
+      col_types[wcid] = out_type
+      specs.push({
+        out_col: wcid,
+        func,
+        arg: barg,
+        partition_by: bpart,
+        order_by: bord,
+      })
+      window_cols.push({
+        col_id: wcid,
+        rel_id: -1,
+        table_alias: "",
+        base_table: "",
+        base_col: "",
+        name: label,
+        col_type: out_type,
+        nullable: true,
+      })
+      Col(wcid)
+    }
+    Lit(v) => Lit(v)
+    ColRef(..) | Agg(..) | InSubquery(..) | Exists(..) =>
+      self.bind_expr(expr, scope, col_types)
+    Unary(op~, e) =>
+      Unary(
+        op~,
+        self.bind_expr_with_windows(e, scope, col_types, specs, window_cols),
+      )
+    Binary(op~, l, r) =>
+      Binary(
+        op~,
+        self.bind_expr_with_windows(l, scope, col_types, specs, window_cols),
+        self.bind_expr_with_windows(r, scope, col_types, specs, window_cols),
+      )
+    Between(expr=e, negated~, low~, high~) => {
+      let be = self.bind_expr_with_windows(
+        e, scope, col_types, specs, window_cols,
+      )
+      let blow = self.bind_expr_with_windows(
+        low, scope, col_types, specs, window_cols,
+      )
+      let bhigh = self.bind_expr_with_windows(
+        high, scope, col_types, specs, window_cols,
+      )
+      let range = BExpr::Binary(
+        op=And,
+        Binary(op=Ge, be, blow),
+        Binary(op=Le, be, bhigh),
+      )
+      if negated {
+        Unary(op=Not, range)
+      } else {
+        range
+      }
+    }
+    InList(expr=e, negated~, list~) => {
+      let be = self.bind_expr_with_windows(
+        e, scope, col_types, specs, window_cols,
+      )
+      let blist : Array[BExpr] = []
+      for item in list {
+        blist.push(
+          self.bind_expr_with_windows(
+            item, scope, col_types, specs, window_cols,
+          ),
+        )
+      }
+      InList(expr=be, negated~, list=blist)
+    }
+    CaseWhen(branches~, else_expr~) => {
+      let bbs : Array[(BExpr, BExpr)] = []
+      for b in branches {
+        bbs.push(
+          (
+            self.bind_expr_with_windows(
+              b.0,
+              scope,
+              col_types,
+              specs,
+              window_cols,
+            ),
+            self.bind_expr_with_windows(
+              b.1,
+              scope,
+              col_types,
+              specs,
+              window_cols,
+            ),
+          ),
+        )
+      }
+      let bel = match else_expr {
+        Some(el) =>
+          Some(
+            self.bind_expr_with_windows(
+              el, scope, col_types, specs, window_cols,
+            ),
+          )
+        None => None
+      }
+      CaseWhen(branches=bbs, else_expr=bel)
+    }
+    Coalesce(args) => {
+      let bargs : Array[BExpr] = []
+      for a in args {
+        bargs.push(
+          self.bind_expr_with_windows(a, scope, col_types, specs, window_cols),
+        )
+      }
+      Coalesce(bargs)
+    }
   }
 }
 
@@ -829,7 +1120,41 @@ fn BindCtx::bind_select_internal(
     None => ()
   }
 
-  // 3. Detect whether query is aggregated (`GROUP BY` or `Agg` in SELECT/HAVING/ORDER BY)
+  // 3. Detect window functions and validate placement before aggregate detection
+  let mut has_window = false
+  for item in sel.projections {
+    match item {
+      ExprItem(expr~, ..) => if expr_contains_window(expr) { has_window = true }
+      _ => ()
+    }
+  }
+  match sel.having {
+    Some(h) => if expr_contains_window(h) { has_window = true }
+    None => ()
+  }
+  for ob in sel.order_by {
+    if expr_contains_window(ob.expr) {
+      has_window = true
+    }
+  }
+  match sel.having {
+    Some(h) =>
+      if expr_contains_window(h) {
+        raise @types.BindError(
+          "Window functions are not allowed in WHERE, JOIN ON, GROUP BY, or HAVING",
+        )
+      }
+    None => ()
+  }
+  for gb in sel.group_by {
+    if expr_contains_window(gb) {
+      raise @types.BindError(
+        "Window functions are not allowed in WHERE, JOIN ON, GROUP BY, or HAVING",
+      )
+    }
+  }
+
+  // 4. Detect whether query is aggregated (`GROUP BY` or `Agg` in SELECT/HAVING/ORDER BY)
   let mut is_agg = sel.group_by.length() > 0
   if !is_agg {
     for item in sel.projections {
@@ -851,6 +1176,11 @@ fn BindCtx::bind_select_internal(
         is_agg = true
       }
     }
+  }
+  if has_window && (is_agg || sel.group_by.length() > 0) {
+    raise @types.BindError(
+      "Window functions are not supported with GROUP BY or aggregates",
+    )
   }
 
   let proj_exprs : Array[(ColId, BExpr)] = []
@@ -989,6 +1319,8 @@ fn BindCtx::bind_select_internal(
     }
     let select_aliases : Map[String, BExpr] = Map([])
     let raw_projs : Array[(BExpr, String, Int32)] = []
+    let window_specs : Array[WindowSpec] = []
+    let window_cols : Array[ColMeta] = []
     for item in sel.projections {
       match item {
         Wildcard =>
@@ -1011,7 +1343,9 @@ fn BindCtx::bind_select_internal(
           }
         }
         ExprItem(expr~, item_alias~) => {
-          let be = self.bind_expr(expr, base_scope, col_types)
+          let be = self.bind_expr_with_windows(
+            expr, base_scope, col_types, window_specs, window_cols,
+          )
           let out_label = match item_alias {
             Some(a) => {
               select_aliases[a.to_lower()] = be
@@ -1035,9 +1369,9 @@ fn BindCtx::bind_select_internal(
         }
       }
     }
+    let bound_orders : Array[BoundSortItem] = []
     if sel.order_by.length() > 0 {
       let order_scope : Scope = { ..base_scope, aliases: select_aliases, }
-      let bound_orders : Array[BoundSortItem] = []
       for ob in sel.order_by {
         let boe = match ob.expr {
           Lit(Int(n)) =>
@@ -1048,10 +1382,29 @@ fn BindCtx::bind_select_internal(
                 "ORDER BY term out of range: " + n.to_string(),
               )
             }
-          _ => self.bind_expr(ob.expr, order_scope, col_types)
+          _ =>
+            self.bind_expr_with_windows(
+              ob.expr,
+              order_scope,
+              col_types,
+              window_specs,
+              window_cols,
+            )
         }
         bound_orders.push({ expr: boe, asc: ob.asc, })
       }
+    }
+    if window_specs.length() > 0 {
+      let win_out_cols : Array[ColMeta] = []
+      for c in plan.schema() {
+        win_out_cols.push(c)
+      }
+      for c in window_cols {
+        win_out_cols.push(c)
+      }
+      plan = LWindow(input=plan, specs=window_specs, out_cols=win_out_cols)
+    }
+    if bound_orders.length() > 0 {
       plan = LSort(
         input=plan,
         items=bound_orders,

@@ -21,6 +21,7 @@ pub fn plan_uses_columnar(plan : @plan.PhysicalPlan) -> Bool {
     | PHashAggregate(input~, ..)
     | PStreamAggregate(input~, ..)
     | PSort(input~, ..)
+    | PWindow(input~, ..)
     | PDistinct(input~, ..)
     | PLimit(input~, ..) => plan_uses_columnar(input)
     PHashJoin(left~, right~, ..)
