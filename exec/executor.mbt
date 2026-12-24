@@ -1129,7 +1129,7 @@ pub fn exec_plan_rows(
         if ngroups > 0 && !group_keys_equiv(cur_key, rk) {
           flush_group(cur_key, cur_states)
           match max_groups {
-            Some(mg) if out.length() >= mg => return out
+            Some(mg) if mg > 0 && out.length() >= mg => return out
             _ => ()
           }
           cur_key = rk
@@ -1147,7 +1147,7 @@ pub fn exec_plan_rows(
         }
       }
       match max_groups {
-        Some(mg) if out.length() >= mg => return out
+        Some(mg) if mg > 0 && out.length() >= mg => return out
         _ => flush_group(cur_key, cur_states)
       }
       out
@@ -1494,7 +1494,7 @@ fn exec_merge_join_core(
                     _ => true
                   }
                   if is_new_grp {
-                    if emitted_groups >= mg {
+                    if mg > 0 && emitted_groups >= mg {
                       return false
                     }
                     emitted_groups += 1
@@ -1586,7 +1586,7 @@ fn exec_merge_join_core(
                       None => false
                     }
                     if !same_em {
-                      if emitted_groups >= mg {
+                      if mg > 0 && emitted_groups >= mg {
                         return false
                       }
                       emitted_groups += 1
@@ -1619,7 +1619,7 @@ fn exec_merge_join_core(
                   None => false
                 }
                 if !same_em {
-                  if emitted_groups >= mg {
+                  if mg > 0 && emitted_groups >= mg {
                     return false
                   }
                   emitted_groups += 1

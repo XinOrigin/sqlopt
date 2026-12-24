@@ -3354,11 +3354,19 @@ fn optimize_holistic_core(
       { ..child, physical: final_p, delivered_order: final_ord, }
     }
     LLimit(input~, limit~, offset~, ..) => {
+      let eff_lim = match limit {
+        Some(lim) => if lim < 0 { 0 } else { lim }
+        None => 0
+      }
+      let eff_off = if offset < 0 { 0 } else { offset }
       let sub_limit : Int32? = match limit {
-        Some(lim) =>
+        Some(_) =>
           Some(
-            (if lim < 0 { 0 } else { lim }) +
-            (if offset < 0 { 0 } else { offset }),
+            if eff_lim > 2147483647 - eff_off {
+              2147483647
+            } else {
+              eff_lim + eff_off
+            },
           )
         None => None
       }
@@ -3366,7 +3374,7 @@ fn optimize_holistic_core(
         input,
         catalog,
         stats,
-        req_order~,
+        req_order=[],
         limit_hint=sub_limit,
         enable_pruning~,
         use_holistic~,
@@ -3389,7 +3397,12 @@ fn optimize_holistic_core(
         offset~,
         cost={ est_rows, total_cost: cc.total_cost, },
       )
-      { ..child, physical: lp, }
+      let (final_p, final_ord) = match
+        enforce_sort_order(lp, child.schema, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (lp, [])
+      }
+      { ..child, physical: final_p, delivered_order: final_ord, }
     }
   }
 }

@@ -42,7 +42,7 @@ import sys
 import time
 from typing import Any
 
-FLOAT_TOL: float = 1e-6
+FLOAT_TOL: float = 1e-9
 
 
 @dataclass(frozen=True)
@@ -1416,7 +1416,7 @@ def cells_equal(a: Any, b: Any) -> tuple[bool, float]:
     """Compare two SQL cells, returning `(matched, scaled_float_diff)`.
 
     - `None`, `bool`, `int` (when both are `int`), and `str` require exact equality.
-    - Floating-point values use `abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b))`.
+    - Floating-point values use `abs(a - b) <= FLOAT_TOL * max(1.0, abs(a), abs(b))` (FLOAT_TOL = 1e-9).
       Also permits `(int, float)` comparison via the same formula in case an
       integer-valued float (`100.0`) was serialized in JSON without `.0`.
     """
@@ -1610,7 +1610,7 @@ def results_equal(
                 max_diff = bucket_diff
             continue
 
-        # Fallback for near-tied floats within 1e-6
+        # Fallback for near-tied floats within FLOAT_TOL
         bip_ok, bip_diff = _match_bucket_bipartite(sa, sb)
         if not bip_ok:
             return (
@@ -1809,7 +1809,7 @@ def format_markdown_report(
         f"- **Reference Oracle**: SQLite `{sqlite3.sqlite_version}` (Python `{platform.python_version()}` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)",
         f"- **Verified Engine Tiers**: {', '.join(f'`{lv}`' for lv in levels)}",
         f"- **TPC-H Analytical Suite (`scale={scale}`)**: **{tpch_pass}/{len(tpch_v)}** passed ({total_tpch_rows:,} catalog rows across {len(tpch_table_counts)} tables)",
-        f"- **Adversarial Edge-Case Suite**: **{adv_pass}/{len(adv_v)}** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL)",
+        f"- **Adversarial Edge-Case Suite**: **{adv_pass}/{len(adv_v)}** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries)",
         f"- **Equivalence Rules**: Float tolerance `abs(a - b) <= {FLOAT_TOL:.0e} * max(1.0, abs(a), abs(b))` (max observed scaled drift: `{max_drift:.2e}`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.",
         f"- **Total Verification Wall Time**: `{elapsed_s * 1000.0:.1f} ms`",
         "",

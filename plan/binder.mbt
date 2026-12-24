@@ -12,6 +12,8 @@ priv struct BindCtx {
   hidden_cols : Map[ColId, Bool]
   mut ctes : Map[String, @sql.SelectStmt]
   resolving : Map[String, Bool]
+  mut cte_depth : Int32
+  mut cte_expansions : Int32
 }
 
 ///|
@@ -208,9 +210,20 @@ fn BindCtx::bind_table_ref(
               raise @types.BindError("Circular CTE reference: " + name)
             _ => ()
           }
+          self.cte_depth += 1
+          if self.cte_depth > 64 {
+            self.cte_depth -= 1
+            raise @types.BindError("CTE nesting too deep: " + name)
+          }
+          self.cte_expansions += 1
+          if self.cte_expansions > 2000 {
+            self.cte_depth -= 1
+            raise @types.BindError("CTE expansion limit exceeded: " + name)
+          }
           self.resolving[lname] = true
           let sub_bound = self.bind_select_internal(cte_query, None, col_types)
           self.resolving[lname] = false
+          self.cte_depth -= 1
           let eff_alias = match tbl_alias {
             Some(a) => a.to_lower()
             None => lname
@@ -743,19 +756,31 @@ fn BindCtx::bind_select_internal(
   col_types : Map[ColId, @types.DataType],
 ) -> (LogicalPlan, Array[String]) raise @types.SqlOptError {
   let saved_ctes = self.ctes
+  let saved_resolving : Map[String, Bool] = Map([])
   if sel.ctes.length() > 0 {
     let next_ctes : Map[String, @sql.SelectStmt] = Map([])
     for k, v in self.ctes {
       next_ctes[k] = v
     }
+    let seen_ctes : Map[String, Bool] = Map([])
     for cte in sel.ctes {
-      next_ctes[cte.name.to_lower()] = cte.query
+      let ln = cte.name.to_lower()
+      if seen_ctes.contains(ln) {
+        raise @types.BindError("duplicate WITH table name: " + cte.name)
+      }
+      seen_ctes[ln] = true
+      match self.resolving.get(ln) {
+        Some(v) => saved_resolving[ln] = v
+        None => ()
+      }
+      self.resolving[ln] = false
+      next_ctes[ln] = cte.query
     }
     self.ctes = next_ctes
   }
   if sel.set_ops.length() > 0 {
     raise @types.BindError(
-      "Compound SELECT must be bound with bind_set_op_query",
+      "Compound SELECT (UNION/INTERSECT/EXCEPT) is only supported at the top level",
     )
   }
   // 1. Bind FROM clause (comma-separated tables become explicit Cross/Inner joins)
@@ -895,15 +920,26 @@ fn BindCtx::bind_select_internal(
     }
     let bound_orders : Array[BoundSortItem] = []
     for ob in sel.order_by {
-      let boe = self.bind_agg_expr(
-        ob.expr,
-        base_scope,
-        group_entries,
-        aggs,
-        agg_out_cols,
-        select_aliases,
-        col_types,
-      )
+      let boe = match ob.expr {
+        Lit(Int(n)) =>
+          if n >= 1 && n <= bound_proj_items.length() {
+            bound_proj_items[n - 1].0
+          } else {
+            raise @types.BindError(
+              "ORDER BY term out of range: " + n.to_string(),
+            )
+          }
+        _ =>
+          self.bind_agg_expr(
+            ob.expr,
+            base_scope,
+            group_entries,
+            aggs,
+            agg_out_cols,
+            select_aliases,
+            col_types,
+          )
+      }
       bound_orders.push({ expr: boe, asc: ob.asc, })
     }
     plan = LAggregate(
@@ -1003,7 +1039,17 @@ fn BindCtx::bind_select_internal(
       let order_scope : Scope = { ..base_scope, aliases: select_aliases, }
       let bound_orders : Array[BoundSortItem] = []
       for ob in sel.order_by {
-        let boe = self.bind_expr(ob.expr, order_scope, col_types)
+        let boe = match ob.expr {
+          Lit(Int(n)) =>
+            if n >= 1 && n <= raw_projs.length() {
+              raw_projs[n - 1].0
+            } else {
+              raise @types.BindError(
+                "ORDER BY term out of range: " + n.to_string(),
+              )
+            }
+          _ => self.bind_expr(ob.expr, order_scope, col_types)
+        }
         bound_orders.push({ expr: boe, asc: ob.asc, })
       }
       plan = LSort(
@@ -1079,6 +1125,9 @@ fn BindCtx::bind_select_internal(
   }
   if sel.ctes.length() > 0 {
     self.ctes = saved_ctes
+    for k, v in saved_resolving {
+      self.resolving[k] = v
+    }
   }
   (plan, out_names)
 }
@@ -1098,6 +1147,8 @@ pub fn bind_select(
     hidden_cols: {},
     ctes: {},
     resolving: {},
+    cte_depth: 0,
+    cte_expansions: 0,
   }
   let col_types : Map[ColId, @types.DataType] = Map([])
   let (logical, out_names) = ctx.bind_select_internal(sel, None, col_types)

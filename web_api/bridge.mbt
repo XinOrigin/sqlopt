@@ -355,6 +355,152 @@ pub fn get_catalog_stats_json() -> String {
 }
 
 ///|
+fn merge_set_op_stats(dst : @types.ExecStats, src : @types.ExecStats) -> Unit {
+  dst.rows_scanned += src.rows_scanned
+  dst.tuples_evaluated += src.tuples_evaluated
+  dst.predicate_evals += src.predicate_evals
+  dst.join_comparisons += src.join_comparisons
+  dst.hash_builds += src.hash_builds
+  dst.hash_probes += src.hash_probes
+  dst.sort_comparisons += src.sort_comparisons
+  dst.subquery_evals += src.subquery_evals
+  dst.output_rows += src.output_rows
+  dst.logical_rows_scanned += src.logical_rows_scanned
+  dst.logical_join_cmps += src.logical_join_cmps
+  dst.logical_hash_builds += src.logical_hash_builds
+  dst.logical_hash_probes += src.logical_hash_probes
+  dst.logical_sort_cmps += src.logical_sort_cmps
+}
+
+///|
+fn inspect_set_op_query_json(
+  db : @sqlopt.Database,
+  sel : @sql.SelectStmt,
+) -> String {
+  try {
+    let bound = @plan.bind_set_op_query(db.catalog, sel)
+    let levels : Array[@plan.OptLevel] = [
+      O0_Baseline,
+      O1_Rewrite,
+      O2_Physical,
+      O3_DPhypCBO,
+      O4_Cascades,
+      O5_Vectorized,
+      O6_LateMat,
+      O7_HolisticFusion,
+    ]
+    let ordered = bound.order_by.length() > 0
+    let results : Array[@types.QueryResult] = []
+    for lv in levels {
+      let stats = @types.ExecStats::new()
+      let first_opt = @optimizer.optimize_bound(
+        bound.first,
+        db.catalog,
+        db.stats,
+        lv,
+      )
+      let first_res = @exec.execute_physical(
+        first_opt.physical,
+        first_opt.out_names,
+        db.catalog,
+      )
+      merge_set_op_stats(stats, first_res.stats)
+      let mut rows = first_res.rows
+      for pair in bound.ops {
+        let (op, branch) = pair
+        let opt = @optimizer.optimize_bound(branch, db.catalog, db.stats, lv)
+        let res = @exec.execute_physical(
+          opt.physical,
+          opt.out_names,
+          db.catalog,
+        )
+        merge_set_op_stats(stats, res.stats)
+        rows = @exec.combine_set_op_rows(rows, res.rows, op, stats)
+      }
+      rows = @exec.sort_limit_set_op_rows(
+        rows,
+        bound.order_by,
+        bound.limit,
+        bound.offset,
+        stats,
+      )
+      stats.output_rows = rows.length()
+      results.push({ columns: bound.out_names, rows, stats, })
+    }
+    let ref_res = results[0]
+    let sb = StringBuilder(capacity=8192)
+    sb.write_string("{\"ok\":true,\"columns\":[")
+    for ci in 0..<ref_res.columns.length() {
+      if ci > 0 {
+        sb.write_char(',')
+      }
+      write_json_str(sb, ref_res.columns[ci])
+    }
+    sb.write_string("],\"rows\":[")
+    let rcap = if ref_res.rows.length() > 100 {
+      100
+    } else {
+      ref_res.rows.length()
+    }
+    for ri in 0..<rcap {
+      if ri > 0 {
+        sb.write_char(',')
+      }
+      sb.write_char('[')
+      let row = ref_res.rows[ri]
+      for ci in 0..<row.length() {
+        if ci > 0 {
+          sb.write_char(',')
+        }
+        write_json_val(sb, row[ci])
+      }
+      sb.write_char(']')
+    }
+    write_kv_int(sb, "],\"total_rows\":", ref_res.rows.length())
+    sb.write_string(",\"levels\":[")
+    for li in 0..<levels.length() {
+      if li > 0 {
+        sb.write_char(',')
+      }
+      let lv = levels[li]
+      let r = results[li]
+      let exact_ok = @types.results_equiv(ref_res, r, ordered~)
+      sb.write_string("{\"name\":")
+      write_json_str(sb, lv.name())
+      sb.write_string(
+        ",\"memo_groups\":0,\"memo_exprs\":0,\"est_rows\":0,\"est_cost\":0,\"skipped\":false",
+      )
+      sb.write_string(
+        if exact_ok {
+          ",\"exact_match\":true"
+        } else {
+          ",\"exact_match\":false"
+        },
+      )
+      write_kv_int(sb, ",\"rows_scanned\":", r.stats.rows_scanned)
+      write_kv_int(sb, ",\"join_cmps\":", r.stats.join_comparisons)
+      write_kv_int(sb, ",\"hash_probes\":", r.stats.hash_probes)
+      write_kv_int(sb, ",\"subq_evals\":", r.stats.subquery_evals)
+      write_kv_int(sb, ",\"total_work\":", r.stats.total_work())
+      write_kv_int(sb, ",\"logical_work\":", r.stats.logical_work())
+      sb.write_string(
+        ",\"logical_plan\":\"Set Operation Plan\",\"physical_plan\":\"Set Operation Plan\"}",
+      )
+    }
+    sb.write_string("]}")
+    sb.to_string()
+  } catch {
+    e => {
+      let sb = StringBuilder(capacity=256)
+      sb.write_string("{\"ok\":false,\"error\":")
+      write_json_str(sb, e.message())
+      sb.write_char('}')
+      sb.to_string()
+    }
+  }
+}
+
+///|
 /// Optimize & execute `sql_text` across all optimization levels (`O0_Baseline` .. `O7_HolisticFusion`),
 /// verifying bit-identical result equivalence and returning plans, costs, Memo counts, and operator work.
 #export_name("inspect_query_json")
@@ -362,6 +508,9 @@ pub fn inspect_query_json(sql_text : String) -> String {
   try {
     let db = ensure_db()
     let sel = @sql.parse_select_sql(sql_text)
+    if sel.set_ops.length() > 0 {
+      return inspect_set_op_query_json(db, sel)
+    }
     let bound = @plan.bind_select(db.catalog, sel)
     let levels : Array[@plan.OptLevel] = [
       O0_Baseline,

@@ -106,6 +106,10 @@ fn Parser::expect_ident(self : Parser) -> String raise @types.SqlOptError {
       self.next_token()
       "text"
     }
+    KwWith => {
+      self.next_token()
+      "with"
+    }
     _ => raise @types.ParseError("Expected identifier")
   }
 }
@@ -120,6 +124,9 @@ fn Parser::parse_opt_alias(self : Parser) -> String? raise @types.SqlOptError {
     let name = self.ident_string()
     self.next_token()
     Some(name)
+  } else if self.tok is KwWith {
+    self.next_token()
+    Some("with")
   } else {
     None
   }
@@ -556,6 +563,7 @@ fn Parser::parse_table_factor(
   self : Parser,
 ) -> TableRef raise @types.SqlOptError {
   if self.tok is TokLParen {
+    self.enter_depth()
     self.next_token()
     if self.tok is KwSelect || self.tok is KwWith {
       let sub = self.parse_select()
@@ -567,10 +575,12 @@ fn Parser::parse_table_factor(
             "Subquery in FROM requires an alias (AS name)",
           )
       }
+      self.leave_depth()
       return SubqueryTable(query=sub, tbl_alias~)
     } else {
       let inner = self.parse_table_ref()
       self.expect_rparen()
+      self.leave_depth()
       return inner
     }
   }
@@ -659,7 +669,12 @@ fn Parser::parse_expr(self : Parser) -> Expr raise @types.SqlOptError {
 ///|
 fn Parser::parse_or(self : Parser) -> Expr raise @types.SqlOptError {
   let mut left = self.parse_and()
+  let mut chain = 0
   while self.tok is KwOr {
+    chain += 1
+    if chain > 256 {
+      raise @types.ParseError("Expression or query nesting depth exceeded")
+    }
     self.next_token()
     let right = self.parse_and()
     left = Binary(op=Or, left, right)
@@ -670,7 +685,12 @@ fn Parser::parse_or(self : Parser) -> Expr raise @types.SqlOptError {
 ///|
 fn Parser::parse_and(self : Parser) -> Expr raise @types.SqlOptError {
   let mut left = self.parse_not()
+  let mut chain = 0
   while self.tok is KwAnd {
+    chain += 1
+    if chain > 256 {
+      raise @types.ParseError("Expression or query nesting depth exceeded")
+    }
     self.next_token()
     let right = self.parse_not()
     left = Binary(op=And, left, right)
@@ -681,15 +701,19 @@ fn Parser::parse_and(self : Parser) -> Expr raise @types.SqlOptError {
 ///|
 fn Parser::parse_not(self : Parser) -> Expr raise @types.SqlOptError {
   if self.tok is KwNot {
+    self.enter_depth()
     self.next_token()
     if self.tok is KwExists {
       self.next_token()
       self.expect_lparen()
       let q = self.parse_select()
       self.expect_rparen()
+      self.leave_depth()
       return Exists(negated=true, query=q)
     }
-    return Unary(op=Not, self.parse_not())
+    let inner = self.parse_not()
+    self.leave_depth()
+    return Unary(op=Not, inner)
   }
   if self.tok is KwExists {
     self.next_token()
@@ -809,7 +833,12 @@ fn Parser::parse_comparison(self : Parser) -> Expr raise @types.SqlOptError {
 ///|
 fn Parser::parse_additive(self : Parser) -> Expr raise @types.SqlOptError {
   let mut left = self.parse_multiplicative()
+  let mut chain = 0
   while true {
+    chain += 1
+    if chain > 256 {
+      raise @types.ParseError("Expression or query nesting depth exceeded")
+    }
     match self.tok {
       TokPlus => {
         self.next_token()
@@ -828,7 +857,12 @@ fn Parser::parse_additive(self : Parser) -> Expr raise @types.SqlOptError {
 ///|
 fn Parser::parse_multiplicative(self : Parser) -> Expr raise @types.SqlOptError {
   let mut left = self.parse_unary()
+  let mut chain = 0
   while true {
+    chain += 1
+    if chain > 256 {
+      raise @types.ParseError("Expression or query nesting depth exceeded")
+    }
     match self.tok {
       TokStar => {
         self.next_token()
@@ -852,12 +886,15 @@ fn Parser::parse_multiplicative(self : Parser) -> Expr raise @types.SqlOptError 
 fn Parser::parse_unary(self : Parser) -> Expr raise @types.SqlOptError {
   match self.tok {
     TokMinus => {
+      self.enter_depth()
       self.next_token()
       if self.tok is TokIntMinAbs {
         self.next_token()
+        self.leave_depth()
         Lit(Int(-2147483647 - 1))
       } else {
         let inner = self.parse_unary()
+        self.leave_depth()
         match inner {
           Lit(Int(v)) =>
             if v == -2147483647 - 1 {
@@ -871,8 +908,11 @@ fn Parser::parse_unary(self : Parser) -> Expr raise @types.SqlOptError {
       }
     }
     TokPlus => {
+      self.enter_depth()
       self.next_token()
-      self.parse_unary()
+      let inner = self.parse_unary()
+      self.leave_depth()
+      inner
     }
     _ => self.parse_primary()
   }
@@ -923,6 +963,16 @@ fn Parser::parse_primary(self : Parser) -> Expr raise @types.SqlOptError {
         ColRef(table=Some(name), name=col)
       } else {
         ColRef(table=None, name~)
+      }
+    }
+    KwWith => {
+      self.next_token()
+      if self.tok is TokDot {
+        self.next_token()
+        let col = self.expect_ident()
+        ColRef(table=Some("with"), name=col)
+      } else {
+        ColRef(table=None, name="with")
       }
     }
     TokInt => {

@@ -76,7 +76,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--logical-tol", type=float, default=0.05)
     parser.add_argument("--query-work-tol", type=float, default=0.25)
     parser.add_argument("--query-work-floor", type=int, default=50)
-    parser.add_argument("--time-tol", type=float, default=0.50)
+    parser.add_argument(
+        "--time-tol",
+        type=float,
+        default=0.0,
+        help="Wall-clock tolerance (0 = advisory only; wall-clock is noisy on shared machines)",
+    )
     parser.add_argument("--update-baseline", action="store_true")
     args = parser.parse_args(argv)
 
@@ -93,6 +98,9 @@ def main(argv: list[str] | None = None) -> int:
     eq_line = next(
         (ln for ln in eq_out.splitlines() if ln.startswith("GENBENCH_EQ:")), ""
     )
+    if "queries=20" not in eq_line:
+        print(f"[FAIL] equivalence check did not cover 20 queries: {eq_line}")
+        return 1
     if not eq_line.startswith("GENBENCH_EQ:PASS"):
         print(f"[FAIL] equivalence check: {eq_line or eq_out[-500:]}")
         return 1
@@ -125,6 +133,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ERROR] baseline not found: {args.baseline} (use --update-baseline)")
         return 2
     base = json.loads(args.baseline.read_text())
+    if base.get("scale") != cur.get("scale") or base.get("level") != cur.get("level"):
+        print(
+            f"[FAIL] baseline mismatch: baseline is scale={base.get('scale')} "
+            f"level={base.get('level')}, current is scale={cur.get('scale')} "
+            f"level={cur.get('level')} (use matching --scale/--level or --update-baseline)"
+        )
+        return 1
+    base_ids = [q["id"] for q in base.get("queries", [])]
+    cur_ids = [q["id"] for q in cur.get("queries", [])]
+    if base_ids != cur_ids:
+        print(f"[FAIL] query set mismatch: baseline {base_ids} vs current {cur_ids}")
+        return 1
 
     failures: list[str] = []
     if cur["total_work"] > base["total_work"] * (1.0 + args.work_tol):
@@ -138,16 +158,29 @@ def main(argv: list[str] | None = None) -> int:
             f"{cur['total_logical_work']} "
             f"({pct(base['total_logical_work'], cur['total_logical_work'])})"
         )
-    if cur["total_exec_us"] > base["total_exec_us"] * (1.0 + args.time_tol):
-        failures.append(
-            f"total_exec_us regression: {base['total_exec_us']:.1f} -> "
-            f"{cur['total_exec_us']:.1f} ({pct(base['total_exec_us'], cur['total_exec_us'])})"
-        )
-    if cur["total_plan_us"] > base["total_plan_us"] * (1.0 + args.time_tol):
-        failures.append(
-            f"total_plan_us regression: {base['total_plan_us']:.1f} -> "
-            f"{cur['total_plan_us']:.1f} ({pct(base['total_plan_us'], cur['total_plan_us'])})"
-        )
+    warnings: list[str] = []
+    if args.time_tol > 0.0:
+        if cur["total_exec_us"] > base["total_exec_us"] * (1.0 + args.time_tol):
+            failures.append(
+                f"total_exec_us regression: {base['total_exec_us']:.1f} -> "
+                f"{cur['total_exec_us']:.1f} ({pct(base['total_exec_us'], cur['total_exec_us'])})"
+            )
+        if cur["total_plan_us"] > base["total_plan_us"] * (1.0 + args.time_tol):
+            failures.append(
+                f"total_plan_us regression: {base['total_plan_us']:.1f} -> "
+                f"{cur['total_plan_us']:.1f} ({pct(base['total_plan_us'], cur['total_plan_us'])})"
+            )
+    else:
+        if cur["total_exec_us"] > base["total_exec_us"] * 1.5:
+            warnings.append(
+                f"total_exec_us advisory: {base['total_exec_us']:.1f} -> "
+                f"{cur['total_exec_us']:.1f} ({pct(base['total_exec_us'], cur['total_exec_us'])})"
+            )
+        if cur["total_plan_us"] > base["total_plan_us"] * 1.5:
+            warnings.append(
+                f"total_plan_us advisory: {base['total_plan_us']:.1f} -> "
+                f"{cur['total_plan_us']:.1f} ({pct(base['total_plan_us'], cur['total_plan_us'])})"
+            )
 
     base_q = {q["id"]: q for q in base["queries"]}
     print(
@@ -198,12 +231,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"({pct(bw, q['work'])})"
             )
 
+    if warnings:
+        print("[INFO] wall-clock advisories (not enforced; deterministic work/logical are the gate):")
+        for w in warnings:
+            print(f"  - {w}")
     if failures:
-        print("\n[FAIL] anti-overfit gate failed:")
+        print("[FAIL] anti-overfit gate failed:")
         for f in failures:
             print(f"  - {f}")
         return 1
-    print("\n[PASS] anti-overfit gate passed (bit-exact + work/logical/time within tolerance)")
+    print("[PASS] anti-overfit gate passed (equivalence + deterministic work/logical within tolerance)")
     return 0
 
 
