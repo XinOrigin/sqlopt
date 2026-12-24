@@ -225,7 +225,7 @@ fn in_set_pass_row(
 ) -> Bool {
   match (set, cv) {
     (InSetInt(sorted~), IntCol(data~, valid~, has_nulls~)) =>
-      if has_nulls && !@types.bitmap_is_valid(valid, r) {
+      if has_nulls && (valid.length() == 0 || !@types.bitmap_is_valid(valid, r)) {
         false
       } else {
         in_set_pass(
@@ -235,7 +235,7 @@ fn in_set_pass_row(
         )
       }
     (InSetIntHash(cap~, keys~, used~), IntCol(data~, valid~, has_nulls~)) =>
-      if has_nulls && !@types.bitmap_is_valid(valid, r) {
+      if has_nulls && (valid.length() == 0 || !@types.bitmap_is_valid(valid, r)) {
         false
       } else {
         let x = data[r]
@@ -256,7 +256,7 @@ fn in_set_pass_row(
         in_set_pass(found, has_unknown, negated)
       }
     (InSetFloat(sorted~), FloatCol(data~, valid~, has_nulls~)) =>
-      if has_nulls && !@types.bitmap_is_valid(valid, r) {
+      if has_nulls && (valid.length() == 0 || !@types.bitmap_is_valid(valid, r)) {
         false
       } else {
         let x = data[r]
@@ -264,7 +264,7 @@ fn in_set_pass_row(
         in_set_pass(in_set_contains_double(sorted, x), has_unknown, negated)
       }
     (InSetStr(bits~, dict_len~), StrCol(dict_ids~, valid~, has_nulls~, ..)) =>
-      if has_nulls && !@types.bitmap_is_valid(valid, r) {
+      if has_nulls && (valid.length() == 0 || !@types.bitmap_is_valid(valid, r)) {
         false
       } else {
         in_set_pass(
@@ -274,7 +274,7 @@ fn in_set_pass_row(
         )
       }
     (InSetBool(has_true~, has_false~), BoolCol(data~, valid~, has_nulls~)) =>
-      if has_nulls && !@types.bitmap_is_valid(valid, r) {
+      if has_nulls && (valid.length() == 0 || !@types.bitmap_is_valid(valid, r)) {
         false
       } else {
         in_set_pass(

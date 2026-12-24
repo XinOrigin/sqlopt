@@ -2,8 +2,8 @@
 /// Formally Verified Optimizer & Columnar Engine Invariants (`moon prove` + Why3 + Z3).
 /// Logic-side predicates live in `verified/specs.mbtp`.
 /// Mechanically proved with 0 timeouts under the default `prelude_proof` (unbounded Int):
-/// 86/86 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
-/// machine Int), 110/119 goals are proved and 9 nonlinear-arithmetic goals time out
+/// 92/92 goals. Under `prelude_proof_machine_int` (strict signed 32-bit overflow-checked
+/// machine Int), 116/125 goals are proved and 9 nonlinear-arithmetic goals time out
 /// (`and_selectivity_bp`, `containment_join_card`, `semi_join_card_bound`).
 
 ///|

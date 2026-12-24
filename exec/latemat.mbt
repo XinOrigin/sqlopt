@@ -1388,20 +1388,21 @@ fn exec_latemat_scan_range(
             }
             if !has_nulls {
               let span = end_idx - start_idx
+              let matched = @verified.is_null_probe_complement(0, span)
               stats.rows_scanned += @types.valid_word_count(span)
               stats.logical_rows_scanned += span
               if start_idx == 0 && end_idx == ct.nrows {
                 if !cfg.late_mat {
                   stats.tuples_evaluated += @types.valid_word_count(ct.nrows)
                 }
-                return { len: ct.nrows, sel: None, cols: proj_cols, }
+                return { len: matched, sel: None, cols: proj_cols, }
               }
-              let sel_arr = FixedArray::make(span, 0)
-              for i in 0..<span {
+              let sel_arr = FixedArray::make(matched, 0)
+              for i in 0..<matched {
                 sel_arr[i] = start_idx + i
               }
               return finalize_scan_batch(
-                { len: span, sel: Some(sel_arr), cols: proj_cols, },
+                { len: matched, sel: Some(sel_arr), cols: proj_cols, },
                 cfg.late_mat,
                 stats,
               )

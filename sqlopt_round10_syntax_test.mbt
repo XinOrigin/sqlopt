@@ -738,6 +738,72 @@ test "Round 10: WITH RECURSIVE support (A161-A164), limits and CTE named recursi
 }
 
 ///|
+test "Round 10: WITH RECURSIVE UNION dedup uses SQL key equivalence" {
+  let (db0, db7) = r10_sx_setup()
+
+  // Int(1) and Float(1.0) are equal UNION keys: the recursive row is a duplicate
+  // of the base row and must not be emitted twice.
+  let r_mul = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT x * 1.0 FROM c) SELECT x FROM c",
+    ordered=true,
+  )
+  assert_eq(r_mul.rows.length(), 1)
+  assert_eq(r10_sx_as_int(r_mul.rows[0][0]), 1)
+
+  let r_lit = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT 1.0 FROM c) SELECT x FROM c",
+    ordered=true,
+  )
+  assert_eq(r_lit.rows.length(), 1)
+  assert_eq(r10_sx_as_int(r_lit.rows[0][0]), 1)
+
+  // Multi-column cross-type duplicates dedup on every column.
+  let r_multi = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(a, b) AS (SELECT 1, 2 UNION SELECT a * 1.0, b + 0.0 FROM c) SELECT a, b FROM c",
+    ordered=true,
+  )
+  assert_eq(r_multi.rows.length(), 1)
+  assert_eq(r10_sx_as_int(r_multi.rows[0][0]), 1)
+  assert_eq(r10_sx_as_int(r_multi.rows[0][1]), 2)
+
+  // -0.0 and +0.0 are equal UNION keys; NULL equals NULL.
+  let r_zero = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT -0.0 UNION SELECT 0.0 FROM c) SELECT x FROM c",
+    ordered=true,
+  )
+  assert_eq(r_zero.rows.length(), 1)
+  assert_true(r_zero.rows[0][0] is Float(_))
+
+  let r_null = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT NULL UNION SELECT NULL FROM c) SELECT x FROM c",
+    ordered=true,
+  )
+  assert_eq(r_null.rows.length(), 1)
+  assert_true(r_null.rows[0][0] is Null)
+
+  // Distinct values are still preserved.
+  let r_distinct = r10_sx_assert_equiv_all(
+    db0,
+    db7,
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT 2 FROM c) SELECT x FROM c ORDER BY x ASC",
+    ordered=true,
+  )
+  assert_eq(r_distinct.rows.length(), 2)
+  assert_eq(r10_sx_as_int(r_distinct.rows[0][0]), 1)
+  assert_eq(r10_sx_as_int(r_distinct.rows[1][0]), 2)
+}
+
+///|
 test "Round 10: UNION DISTINCT / INTERSECT DISTINCT / EXCEPT DISTINCT as standard aliases" {
   let (db0, db7) = r10_sx_setup()
 
