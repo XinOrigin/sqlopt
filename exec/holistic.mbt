@@ -503,6 +503,10 @@ fn check_bound_pred_synopsis(
         }
         _ => 0
       }
+    BPColIsNull(valid~, has_nulls~) =>
+      null_probe_synopsis(valid, has_nulls, w, true)
+    BPColIsNotNull(valid~, has_nulls~) =>
+      null_probe_synopsis(valid, has_nulls, w, false)
     _ => 0
   }
 }
@@ -602,11 +606,19 @@ fn eval_bound_preds_row(
           return false
         }
       BPColIsNull(valid~, has_nulls~) =>
-        if !has_nulls || @types.bitmap_is_valid(valid, r) {
+        if !null_probe_truth(
+            has_nulls &&
+            (valid.length() == 0 || !@types.bitmap_is_valid(valid, r)),
+            true,
+          ) {
           return false
         }
       BPColIsNotNull(valid~, has_nulls~) =>
-        if has_nulls && !@types.bitmap_is_valid(valid, r) {
+        if !null_probe_truth(
+            has_nulls &&
+            (valid.length() == 0 || !@types.bitmap_is_valid(valid, r)),
+            false,
+          ) {
           return false
         }
       BPInSet(base_col~, has_unknown~, negated~, set~) =>
@@ -707,6 +719,34 @@ fn fill_blk_sel(
     let z = check_bound_pred_synopsis(bp0, syns, w)
     if z < 0 {
       return 0
+    }
+    match bp0 {
+      BPColIsNull(valid~, has_nulls~) | BPColIsNotNull(valid~, has_nulls~) => {
+        let want_null = bp0 is BPColIsNull(..)
+        stats.rows_scanned += 1
+        let mut cnt = 0
+        if z > 0 {
+          stats.logical_rows_scanned += b_hi - b_lo
+          for r in b_lo..<b_hi {
+            blk_sel[cnt] = r
+            cnt += 1
+          }
+        } else {
+          let bits = null_probe_word_rows(
+            valid, has_nulls, w, base, b_lo, b_hi, want_null,
+          )
+          stats.logical_rows_scanned += bits.popcnt()
+          let mut rem = bits
+          while rem != 0UL {
+            let b = rem.ctz()
+            blk_sel[cnt] = base + b
+            cnt += 1
+            rem = rem & (rem - 1UL)
+          }
+        }
+        return cnt
+      }
+      _ => ()
     }
     stats.rows_scanned += 1
     stats.logical_rows_scanned += b_hi - b_lo
