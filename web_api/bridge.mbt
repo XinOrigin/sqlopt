@@ -589,7 +589,7 @@ pub fn inspect_query_json(sql_text : String) -> String {
               (q6, log_rw3)
             }
           }
-        O7_HolisticFusion => (opt_o7, log_o7)
+        O7_HolisticFusion | O8_CompiledPipeline => (opt_o7, log_o7)
       }
 
       let pcost = opt.physical.cost()

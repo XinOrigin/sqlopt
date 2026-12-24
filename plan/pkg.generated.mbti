@@ -238,6 +238,7 @@ pub(all) enum OptLevel {
   O5_Vectorized
   O6_LateMat
   O7_HolisticFusion
+  O8_CompiledPipeline
 }
 pub fn OptLevel::name(Self) -> String
 

@@ -363,5 +363,26 @@ pub fn optimize_bound(
         memo_exprs: cr.memo_exprs,
       }
     }
+    O8_CompiledPipeline => {
+      let rw = rewrite_and_pushdown_fast(bound.logical, bound.next_col_id)
+      let cr = optimize_holistic(rw, catalog, stats, enable_pruning=true)
+      let c0 = cr.physical.cost()
+      let tiered = @plan.PhysicalPlan::PVectorTier(
+        tier=8,
+        input=cr.physical,
+        cost={ est_rows: c0.est_rows, total_cost: c0.total_cost * 0.42, },
+        prog=@plan.compile_holistic_program(cr.physical),
+      )
+      {
+        level,
+        logical: rw,
+        physical: tiered,
+        out_names: bound.out_names,
+        has_order_by: bound.has_order_by,
+        col_names: bound.col_names,
+        memo_groups: cr.memo_groups,
+        memo_exprs: cr.memo_exprs,
+      }
+    }
   }
 }

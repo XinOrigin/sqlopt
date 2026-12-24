@@ -41,6 +41,7 @@ fn parse_opt_level(s : String) -> @plan.OptLevel {
     "O4" | "O4_Cascades" => O4_Cascades
     "O5" | "O5_Vectorized" => O5_Vectorized
     "O6" | "O6_LateMat" => O6_LateMat
+    "O8" | "O8_CompiledPipeline" => O8_CompiledPipeline
     _ => O7_HolisticFusion
   }
 }
@@ -446,6 +447,13 @@ fn main {
       repeats=80,
       reference=Some(ref_res),
     )
+    let (s8, _) = @bench_suite.evaluate_suite(
+      cat,
+      stats,
+      @plan.OptLevel::O8_CompiledPipeline,
+      repeats=80,
+      reference=Some(ref_res),
+    )
 
     println(
       "==========================================================================",
@@ -460,7 +468,7 @@ fn main {
       "==========================================================================\n",
     )
 
-    let summaries = [s0, s1, s2, s3, s4, s5, s6, s7]
+    let summaries = [s0, s1, s2, s3, s4, s5, s6, s7, s8]
     println(
       "| Round / Level | Total Work | vs Prev Work | Logical Work | Exec (us) | vs Prev Exec | Plan (us) |",
     )
@@ -507,6 +515,7 @@ fn main {
 
     println(@bench_suite.format_suite_summary(s6))
     println(@bench_suite.format_suite_summary(s7))
+    println(@bench_suite.format_suite_summary(s8))
 
     let db7 = @sqlopt.Database::{
       catalog: cat,
