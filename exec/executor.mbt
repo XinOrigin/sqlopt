@@ -1229,7 +1229,9 @@ pub fn exec_plan_rows(
         }
         keyed.push((keys, r, i))
       }
-      keyed.sort_by((a, b) => {
+      keyed
+      .mut_view()
+      .stable_sort_by((a, b) => {
         stats.sort_comparisons += 1
         stats.logical_sort_cmps += 1
         for k in 0..<m {
@@ -1240,13 +1242,7 @@ pub fn exec_plan_rows(
             }
           }
         }
-        if a.2 < b.2 {
-          -1
-        } else if a.2 > b.2 {
-          1
-        } else {
-          0
-        }
+        0
       })
       let out : Array[Array[@types.Value]] = []
       for item in keyed {
@@ -1759,7 +1755,9 @@ pub fn sort_limit_set_op_rows(
     for i in 0..<n {
       ord[i] = i
     }
-    ord.sort_by((ia, ib) => {
+    ord
+    .mut_view()
+    .stable_sort_by((ia, ib) => {
       stats.sort_comparisons += 1
       stats.logical_sort_cmps += 1
       let a = sorted[ia]
@@ -1774,13 +1772,7 @@ pub fn sort_limit_set_op_rows(
           }
         }
       }
-      if ia < ib {
-        -1
-      } else if ia > ib {
-        1
-      } else {
-        0
-      }
+      0
     })
     let reordered : Array[Array[@types.Value]] = Array::make(n, [])
     for i in 0..<n {
