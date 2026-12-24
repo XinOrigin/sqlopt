@@ -136,6 +136,28 @@ pub(all) struct BoundSortItem {
 }
 
 ///|
+/// Bound window function specification over logical expressions.
+#derive(@debug.Debug)
+pub(all) struct WindowSpec {
+  out_col : ColId
+  func : @sql.WindowFunc
+  arg : BExpr?
+  partition_by : Array[BExpr]
+  order_by : Array[BoundSortItem]
+}
+
+///|
+/// Physical window function specification over compiled tuple slots.
+#valtype
+#derive(@debug.Debug)
+pub(all) struct PWindowSpec {
+  func : @sql.WindowFunc
+  arg : PExpr?
+  partition_by : Array[PExpr]
+  order_by : Array[PSortItem]
+}
+
+///|
 /// Slot-compiled physical expression for fast zero-map-lookup tuple evaluation.
 #derive(@debug.Debug)
 pub(all) enum PExpr {
@@ -362,6 +384,21 @@ pub fn collect_outer_cols_in_plan(
       collect_outer_cols_in_plan(input, out)
       for it in items {
         collect_outer_cols_in_expr(it.expr, out)
+      }
+    }
+    LWindow(input~, specs~, ..) => {
+      collect_outer_cols_in_plan(input, out)
+      for spec in specs {
+        match spec.arg {
+          Some(a) => collect_outer_cols_in_expr(a, out)
+          None => ()
+        }
+        for p in spec.partition_by {
+          collect_outer_cols_in_expr(p, out)
+        }
+        for it in spec.order_by {
+          collect_outer_cols_in_expr(it.expr, out)
+        }
       }
     }
     LDistinct(input~, ..) | LLimit(input~, ..) =>

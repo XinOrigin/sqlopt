@@ -122,6 +122,17 @@ fn AggState::finalize(self : AggState) -> @types.Value {
 }
 
 ///|
+fn window_func_to_agg(func : @sql.WindowFunc) -> @sql.AggFunc {
+  match func {
+    Sum => Sum
+    Avg => Avg
+    Count => Count
+    CountStar => CountStar
+    RowNumber | Rank => CountStar
+  }
+}
+
+///|
 fn concat_rows(
   lrow : Array[@types.Value],
   rrow : Array[@types.Value],
@@ -1228,6 +1239,212 @@ pub fn exec_plan_rows(
       for i in start..<(start + out_len) {
         out.push(child_rows[i])
       }
+      out
+    }
+    PWindow(input~, specs~, ..) => {
+      let child_rows = exec_plan_rows(input, outer_env, catalog, stats)
+      let n = child_rows.length()
+      if n == 0 {
+        return []
+      }
+      let m = specs.length()
+      let results : Array[Array[@types.Value]] = Array::make(m, [])
+      for s_idx in 0..<m {
+        let spec = specs[s_idx]
+        let res : Array[@types.Value] = Array::make(n, @types.Value::Null)
+        let partitions : Array[Array[Int32]] = []
+        let part_keys : Array[Array[@types.Value]] = []
+        if spec.partition_by.length() == 0 {
+          let all : Array[Int32] = Array::make(n, 0)
+          for i in 0..<n {
+            all[i] = i
+          }
+          partitions.push(all)
+          part_keys.push([])
+        } else {
+          let hash_index : Map[UInt32, Array[Int32]] = Map([])
+          for i in 0..<n {
+            let key = eval_key_list(
+              spec.partition_by,
+              child_rows[i],
+              outer_env,
+              catalog,
+              stats,
+            )
+            let h = hash_tuple_keys(key)
+            let mut found = -1
+            match hash_index.get(h) {
+              Some(idxs) =>
+                for idx in idxs {
+                  if group_keys_equiv(part_keys[idx], key) {
+                    found = idx
+                    break
+                  }
+                }
+              None => ()
+            }
+            if found < 0 {
+              found = partitions.length()
+              partitions.push([])
+              part_keys.push(key)
+              match hash_index.get(h) {
+                Some(idxs) => idxs.push(found)
+                None => hash_index[h] = [found]
+              }
+            }
+            partitions[found].push(i)
+          }
+        }
+        let order_exprs : Array[@plan.PExpr] = []
+        for it in spec.order_by {
+          order_exprs.push(it.expr)
+        }
+        for p_idx in 0..<partitions.length() {
+          let part = partitions[p_idx]
+          let plen = part.length()
+          if spec.order_by.length() > 0 {
+            let keys : Array[Array[@types.Value]] = Array::make(plen, [])
+            for pos in 0..<plen {
+              keys[pos] = eval_key_list(
+                order_exprs,
+                child_rows[part[pos]],
+                outer_env,
+                catalog,
+                stats,
+              )
+            }
+            let order : Array[Int32] = Array::make(plen, 0)
+            for i in 0..<plen {
+              order[i] = i
+            }
+            order.sort_by((a, b) => {
+              stats.sort_comparisons += 1
+              stats.logical_sort_cmps += 1
+              for k in 0..<spec.order_by.length() {
+                if !@types.exact_key_equiv(keys[a][k], keys[b][k]) {
+                  let c = @types.value_order_cmp(
+                    keys[a][k],
+                    keys[b][k],
+                    spec.order_by[k].asc,
+                  )
+                  if c != 0 {
+                    return c
+                  }
+                }
+              }
+              let ra = part[a]
+              let rb = part[b]
+              if ra < rb {
+                -1
+              } else if ra > rb {
+                1
+              } else {
+                0
+              }
+            })
+            match spec.func {
+              RowNumber =>
+                for pos in 0..<plen {
+                  res[part[order[pos]]] = Int(pos + 1)
+                }
+              Rank => {
+                let mut rank = 1
+                for pos in 0..<plen {
+                  if pos > 0 &&
+                    !group_keys_equiv(keys[order[pos]], keys[order[pos - 1]]) {
+                    rank = pos + 1
+                  }
+                  res[part[order[pos]]] = Int(rank)
+                }
+              }
+              Sum | Avg | Count | CountStar => {
+                let state = AggState::new({
+                  func: window_func_to_agg(spec.func),
+                  distinct: false,
+                  arg: spec.arg,
+                })
+                let mut pos = 0
+                while pos < plen {
+                  let group_start = pos
+                  let group_key = keys[order[pos]]
+                  while pos < plen &&
+                        group_keys_equiv(keys[order[pos]], group_key) {
+                    let row_idx = part[order[pos]]
+                    let v = match spec.arg {
+                      Some(ae) =>
+                        eval_pexpr(
+                          ae,
+                          child_rows[row_idx],
+                          outer_env,
+                          catalog,
+                          stats,
+                        )
+                      None => Int(1)
+                    }
+                    state.update(v)
+                    pos += 1
+                  }
+                  let snapshot = state.finalize()
+                  for q in group_start..<pos {
+                    res[part[order[q]]] = snapshot
+                  }
+                }
+              }
+            }
+          } else {
+            match spec.func {
+              RowNumber =>
+                for pos in 0..<plen {
+                  res[part[pos]] = Int(pos + 1)
+                }
+              Rank =>
+                for pos in 0..<plen {
+                  res[part[pos]] = Int(1)
+                }
+              Sum | Avg | Count | CountStar => {
+                let state = AggState::new({
+                  func: window_func_to_agg(spec.func),
+                  distinct: false,
+                  arg: spec.arg,
+                })
+                for pos in 0..<plen {
+                  let row_idx = part[pos]
+                  let v = match spec.arg {
+                    Some(ae) =>
+                      eval_pexpr(
+                        ae,
+                        child_rows[row_idx],
+                        outer_env,
+                        catalog,
+                        stats,
+                      )
+                    None => Int(1)
+                  }
+                  state.update(v)
+                }
+                let snapshot = state.finalize()
+                for pos in 0..<plen {
+                  res[part[pos]] = snapshot
+                }
+              }
+            }
+          }
+        }
+        results[s_idx] = res
+      }
+      let out : Array[Array[@types.Value]] = Array::make(n, [])
+      for i in 0..<n {
+        let src = child_rows[i]
+        let row = Array::make(src.length() + m, @types.Value::Null)
+        for j in 0..<src.length() {
+          row[j] = src[j]
+        }
+        for s_idx in 0..<m {
+          row[src.length() + s_idx] = results[s_idx][i]
+        }
+        out[i] = row
+      }
+      stats.tuples_evaluated += n
       out
     }
   }

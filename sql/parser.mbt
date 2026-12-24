@@ -450,6 +450,91 @@ fn Parser::parse_select_core(
 }
 
 ///|
+fn Parser::parse_order_by_items(
+  self : Parser,
+) -> Array[OrderByItem] raise @types.SqlOptError {
+  let first_expr = self.parse_expr()
+  let first_asc = if self.tok is KwDesc {
+    self.next_token()
+    false
+  } else {
+    if self.tok is KwAsc {
+      self.next_token()
+    }
+    true
+  }
+  let first_ob : OrderByItem = { expr: first_expr, asc: first_asc, }
+  if self.eat_comma() {
+    let obs : Array[OrderByItem] = Array(capacity=4)
+    obs.push(first_ob)
+    while true {
+      let expr = self.parse_expr()
+      let asc = if self.tok is KwDesc {
+        self.next_token()
+        false
+      } else {
+        if self.tok is KwAsc {
+          self.next_token()
+        }
+        true
+      }
+      obs.push({ expr, asc, })
+      if !self.eat_comma() {
+        break
+      }
+    }
+    obs
+  } else {
+    [first_ob]
+  }
+}
+
+///|
+fn Parser::parse_over_clause(
+  self : Parser,
+  func : WindowFunc,
+  arg : Expr?,
+  distinct : Bool,
+) -> Expr raise @types.SqlOptError {
+  if distinct {
+    raise @types.ParseError("DISTINCT is not supported for window functions")
+  }
+  self.next_token()
+  self.expect_lparen()
+  let partition_by : Array[Expr] = []
+  if self.tok is TokIdent && self.ident_string() == "partition" {
+    self.next_token()
+    if !(self.tok is KwBy) {
+      raise @types.ParseError("Expected keyword BY after PARTITION")
+    }
+    self.next_token()
+    partition_by.push(self.parse_expr())
+    while self.eat_comma() {
+      partition_by.push(self.parse_expr())
+    }
+  }
+  let mut saw_order = false
+  let order_by : Array[OrderByItem] = if self.tok is KwOrder {
+    saw_order = true
+    self.next_token()
+    self.expect_by()
+    self.parse_order_by_items()
+  } else {
+    []
+  }
+  if !saw_order && !(self.tok is TokRParen) {
+    if self.tok is TokEof {
+      self.expect_rparen()
+    }
+    raise @types.ParseError(
+      "Expected keyword PARTITION or ORDER in OVER clause",
+    )
+  }
+  self.expect_rparen()
+  Window(func~, arg~, partition_by~, order_by~)
+}
+
+///|
 fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
   self.enter_depth()
   let ctes = self.parse_with_clause()
@@ -493,40 +578,7 @@ fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
   let order_by : Array[OrderByItem] = if self.tok is KwOrder {
     self.next_token()
     self.expect_by()
-    let first_expr = self.parse_expr()
-    let first_asc = if self.tok is KwDesc {
-      self.next_token()
-      false
-    } else {
-      if self.tok is KwAsc {
-        self.next_token()
-      }
-      true
-    }
-    let first_ob : OrderByItem = { expr: first_expr, asc: first_asc, }
-    if self.eat_comma() {
-      let obs : Array[OrderByItem] = Array(capacity=4)
-      obs.push(first_ob)
-      while true {
-        let expr = self.parse_expr()
-        let asc = if self.tok is KwDesc {
-          self.next_token()
-          false
-        } else {
-          if self.tok is KwAsc {
-            self.next_token()
-          }
-          true
-        }
-        obs.push({ expr, asc, })
-        if !self.eat_comma() {
-          break
-        }
-      }
-      obs
-    } else {
-      [first_ob]
-    }
+    self.parse_order_by_items()
   } else {
     []
   }
@@ -931,6 +983,9 @@ fn Parser::parse_agg_or_ident(
     if is_count && self.tok is TokStar {
       self.next_token()
       self.expect_rparen()
+      if self.tok is TokIdent && self.ident_string() == "over" {
+        return self.parse_over_clause(CountStar, None, false)
+      }
       return Agg(func=CountStar, distinct=false, arg=None)
     }
     let distinct = if self.tok is KwDistinct {
@@ -941,6 +996,18 @@ fn Parser::parse_agg_or_ident(
     }
     let arg = self.parse_expr()
     self.expect_rparen()
+    if self.tok is TokIdent && self.ident_string() == "over" {
+      if func == Min || func == Max {
+        raise @types.ParseError("Unsupported window function: " + func.label())
+      }
+      let wfunc : WindowFunc = match func {
+        Count => Count
+        Sum => Sum
+        Avg => Avg
+        _ => CountStar
+      }
+      return self.parse_over_clause(wfunc, Some(arg), distinct)
+    }
     Agg(func~, distinct~, arg=Some(arg))
   } else if self.tok is TokDot {
     self.next_token()
@@ -957,6 +1024,22 @@ fn Parser::parse_primary(self : Parser) -> Expr raise @types.SqlOptError {
     TokIdent => {
       let name = self.ident_string()
       self.next_token()
+      if self.tok is TokLParen && (name == "row_number" || name == "rank") {
+        self.next_token()
+        if !(self.tok is TokRParen) {
+          raise @types.ParseError("ROW_NUMBER/RANK take no arguments")
+        }
+        self.next_token()
+        if !(self.tok is TokIdent && self.ident_string() == "over") {
+          raise @types.ParseError("ROW_NUMBER/RANK require an OVER clause")
+        }
+        let wfunc : WindowFunc = if name == "row_number" {
+          RowNumber
+        } else {
+          Rank
+        }
+        return self.parse_over_clause(wfunc, None, false)
+      }
       if self.tok is TokDot {
         self.next_token()
         let col = self.expect_ident()

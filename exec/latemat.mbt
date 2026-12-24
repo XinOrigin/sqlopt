@@ -115,6 +115,7 @@ fn physical_arity(plan : @plan.PhysicalPlan) -> Int32 {
     PStreamAggregate(group_slots~, aggs~, ..) =>
       group_slots.length() + aggs.length()
     PDistinct(arity~, ..) => arity
+    PWindow(input~, specs~, ..) => physical_arity(input) + specs.length()
   }
 }
 
@@ -4009,6 +4010,10 @@ fn exec_latemat_plan(
         out_sel[i] = phys_idx(sb.sel, start + i)
       }
       { len: out_len, sel: Some(out_sel), cols: sb.cols, }
+    }
+    PWindow(..) => {
+      let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))
+      { len: fb.len, sel: None, cols: fb.cols, }
     }
     _ => {
       let fb = rows_to_batch(exec_plan_rows(plan, Map([]), catalog, stats))

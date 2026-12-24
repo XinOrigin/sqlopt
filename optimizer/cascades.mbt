@@ -2079,5 +2079,55 @@ pub fn optimize_cascades(
       }
       { ..child, physical: final_p, delivered_order: final_ord, }
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let child = optimize_cascades(
+        input,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+      )
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(@plan.compile_pexpr(a, child.schema, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(@plan.compile_pexpr(p, child.schema, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for it in spec.order_by {
+          pord.push({
+            expr: @plan.compile_pexpr(it.expr, child.schema, rec_sub),
+            asc: it.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.physical.cost()
+      let pw = @plan.PhysicalPlan::PWindow(input=child.physical, specs=pspecs, cost={
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      })
+      let (final_p, final_ord) = match
+        enforce_sort_order(pw, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (pw, [])
+      }
+      {
+        ..child,
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+      }
+    }
   }
 }

@@ -39,6 +39,10 @@ pub fn pushdown_semi_anti_joins(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
       let c = pushdown_semi_anti_joins(input)
       LLimit(input=c, limit~, offset~, out_cols=c.schema().copy())
     }
+    LWindow(input~, specs~, out_cols~) => {
+      let c = pushdown_semi_anti_joins(input)
+      LWindow(input=c, specs~, out_cols~)
+    }
     LJoin(left~, right~, kind~, cond~, ..) => {
       let l = pushdown_semi_anti_joins(left)
       let r = pushdown_semi_anti_joins(right)
@@ -884,6 +888,40 @@ pub fn lower_dphyp_cbo(
       }
       let cost : @plan.PlanCost = { est_rows, total_cost: cc.total_cost, }
       (PLimit(input=child, limit~, offset~, cost~), c_sch, memo_cnt)
+    }
+    LWindow(input~, specs~, out_cols~) => {
+      let (child, c_sch, memo_cnt) = lower_dphyp_cbo(input, catalog, stats)
+      let pspecs : Array[@plan.PWindowSpec] = []
+      for spec in specs {
+        let parg : @plan.PExpr? = match spec.arg {
+          Some(a) => Some(@plan.compile_pexpr(a, c_sch, rec_sub))
+          None => None
+        }
+        let ppart : Array[@plan.PExpr] = []
+        for p in spec.partition_by {
+          ppart.push(@plan.compile_pexpr(p, c_sch, rec_sub))
+        }
+        let pord : Array[@plan.PSortItem] = []
+        for it in spec.order_by {
+          pord.push({
+            expr: @plan.compile_pexpr(it.expr, c_sch, rec_sub),
+            asc: it.asc,
+          })
+        }
+        pspecs.push({
+          func: spec.func,
+          arg: parg,
+          partition_by: ppart,
+          order_by: pord,
+        })
+      }
+      let cc = child.cost()
+      let cost : @plan.PlanCost = {
+        est_rows: cc.est_rows,
+        total_cost: cc.total_cost +
+        cc.est_rows * (0.5 + 0.1 * specs.length().to_double()),
+      }
+      (PWindow(input=child, specs=pspecs, cost~), out_cols, memo_cnt)
     }
   }
 }

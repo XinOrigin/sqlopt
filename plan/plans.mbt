@@ -87,6 +87,11 @@ pub(all) enum LogicalPlan {
     offset~ : Int32,
     out_cols~ : Array[ColMeta],
   )
+  LWindow(
+    input~ : LogicalPlan,
+    specs~ : Array[WindowSpec],
+    out_cols~ : Array[ColMeta],
+  )
 }
 
 ///|
@@ -100,7 +105,8 @@ pub fn LogicalPlan::schema(self : LogicalPlan) -> Array[ColMeta] {
     | LAggregate(out_cols~, ..)
     | LSort(out_cols~, ..)
     | LDistinct(out_cols~, ..)
-    | LLimit(out_cols~, ..) => out_cols
+    | LLimit(out_cols~, ..)
+    | LWindow(out_cols~, ..) => out_cols
   }
 }
 
@@ -115,7 +121,8 @@ pub fn LogicalPlan::rel_set(self : LogicalPlan) -> RelSet {
     | LAggregate(input~, ..)
     | LSort(input~, ..)
     | LDistinct(input~, ..)
-    | LLimit(input~, ..) => input.rel_set()
+    | LLimit(input~, ..)
+    | LWindow(input~, ..) => input.rel_set()
     LJoin(left~, right~, ..) => left.rel_set().union(right.rel_set())
   }
 }
@@ -210,6 +217,7 @@ pub(all) enum PhysicalPlan {
     cost~ : PlanCost,
     prog~ : HolisticProgram?,
   )
+  PWindow(input~ : PhysicalPlan, specs~ : Array[PWindowSpec], cost~ : PlanCost)
 }
 
 ///|
@@ -227,7 +235,8 @@ pub fn PhysicalPlan::cost(self : PhysicalPlan) -> PlanCost {
     | PSort(cost~, ..)
     | PDistinct(cost~, ..)
     | PLimit(cost~, ..)
-    | PVectorTier(cost~, ..) => cost
+    | PVectorTier(cost~, ..)
+    | PWindow(cost~, ..) => cost
   }
 }
 
@@ -462,6 +471,10 @@ fn format_logical_rec(
       )
       format_logical_rec(input, col_names, depth + 1, sb)
     }
+    LWindow(input~, specs~, ..) => {
+      sb.write_string("Window(specs=" + specs.length().to_string() + ")\n")
+      format_logical_rec(input, col_names, depth + 1, sb)
+    }
   }
 }
 
@@ -649,6 +662,16 @@ fn format_physical_rec(
         "HolisticPushPipeline(tier=O7)"
       }
       sb.write_string(label + fmt_cost(cost) + "\n")
+      format_physical_rec(input, depth + 1, sb)
+    }
+    PWindow(input~, specs~, cost~) => {
+      sb.write_string(
+        "WindowExec(specs=" +
+        specs.length().to_string() +
+        ")" +
+        fmt_cost(cost) +
+        "\n",
+      )
       format_physical_rec(input, depth + 1, sb)
     }
   }
