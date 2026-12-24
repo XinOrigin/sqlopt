@@ -3,7 +3,7 @@
 
 Verifies bit/tolerance-exact semantic equivalence across:
   1. All 12 canonical skewed TPC-H / JOB analytical queries (Q01-Q12) at scale=2.
-  2. 96 adversarial SQL edge-case queries (A01-A96) covering ANSI three-valued
+  2. 168 adversarial SQL edge-case queries (A01-A168) covering ANSI three-valued
      logic (3VL), NOT IN with NULLs vs non-nulls vs empty subqueries, correlated
      EXISTS / NOT EXISTS, LEFT JOIN ON vs WHERE predicates, NULL = NULL join
      non-matching, COALESCE, searched CASE WHEN fallthrough, HAVING over NULL
@@ -18,7 +18,11 @@ Verifies bit/tolerance-exact semantic equivalence across:
      (UNION [ALL] / INTERSECT / EXCEPT with compound ORDER BY/LIMIT/OFFSET),
      and Round 9 boundary cases (LIMIT 0, OFFSET past row count, LIMIT INT32_MAX
      + OFFSET overflow, multi-key NULL ordering, empty joins/tables, duplicate
-     keys, duplicate IN lists, empty-string/lexical boundaries).
+     keys, duplicate IN lists, empty-string/lexical boundaries), plus Round 10
+     features (RIGHT/FULL OUTER JOIN, CREATE VIEW/INSERT ... SELECT, window
+     functions, IN-list hash set/LIKE prefix/IS NULL probe/Top-K heap,
+     NATURAL JOIN, WITH column aliases, UNION DISTINCT, WITH RECURSIVE,
+     negative OFFSET/LIMIT, duplicate column names, CLI JSON escaping).
 
 CLI protocol expected from `cmd/main/main.exe`:
   - `main.exe --dump-tpch <scale>`
@@ -54,7 +58,9 @@ class QueryCase:
     category: str
     title: str
     sql: str
-    sqlite_sql: str | None = None  # Optional SQLite NULLS FIRST/LAST alignment
+    sqlite_sql: str | None = None  # Optional SQLite NULLS FIRST/LAST / UNION alignment
+    setup_sql: str | None = None  # Optional per-case setup executed before the query
+    check_columns: bool = False  # Compare output column names as well as values
 
 
 @dataclass
@@ -385,6 +391,44 @@ INSERT INTO adv_u_m VALUES
   (1, 'M1'),
   (2, 'M2'),
   (3, 'M3');
+
+-- RIGHT / FULL OUTER JOIN
+CREATE TABLE adv_rj_l (k INT, lv TEXT);
+INSERT INTO adv_rj_l VALUES (1,'L1'),(2,'L2'),(2,'L2b'),(3,NULL),(NULL,'LN');
+CREATE TABLE adv_rj_r (k INT, rv TEXT);
+INSERT INTO adv_rj_r VALUES (2,'R2'),(3,'R3'),(4,'R4'),(NULL,'RN');
+
+-- CREATE VIEW / INSERT ... SELECT
+CREATE TABLE adv_view_base (id INT NOT NULL, grp TEXT, val INT);
+INSERT INTO adv_view_base VALUES (1,'A',10),(2,'A',20),(3,'B',30),(4,'B',NULL),(5,NULL,50);
+CREATE VIEW adv_v_high AS SELECT id, grp, val FROM adv_view_base WHERE val >= 20;
+CREATE VIEW adv_v_grp(g, total, n) AS SELECT grp, SUM(val), COUNT(*) FROM adv_view_base GROUP BY grp;
+
+-- Window functions
+CREATE TABLE adv_win (id INT NOT NULL, grp TEXT, k INT NOT NULL, v INT, f FLOAT);
+INSERT INTO adv_win VALUES
+  (1,'A',10,5,1.5),(2,'A',10,7,2.5),(3,'A',20,3,NULL),(4,'A',30,NULL,4.0),
+  (5,'B',10,100,10.0),(6,'B',20,200,NULL),(7,NULL,10,1,0.5),(8,NULL,20,2,-1.5);
+CREATE TABLE adv_win_null (id INT NOT NULL, grp TEXT, k INT, v INT);
+INSERT INTO adv_win_null VALUES (1,'A',10,1),(2,'A',NULL,2),(3,'A',20,3),(4,'A',NULL,4),(5,'B',5,5);
+
+-- LIKE prefix range
+CREATE TABLE adv_like (id INT NOT NULL, s TEXT);
+INSERT INTO adv_like VALUES
+  (1,'abc'),(2,'abcd'),(3,'ab'),(4,'ABC'),(5,NULL),(6,'a_c'),(7,'a%c'),(8,''),
+  (9,'ab%'),(10,'ab_'),(11,'abacus'),(12,'abz'),(13,'aBc'),(14,'zzz');
+
+-- NATURAL JOIN
+CREATE TABLE adv_nat_l (a INT, b INT, x TEXT);
+INSERT INTO adv_nat_l VALUES (1,2,'x1'),(2,3,'x2'),(1,3,'x3'),(3,4,'x4');
+CREATE TABLE adv_nat_r (b INT, c INT, y TEXT);
+INSERT INTO adv_nat_r VALUES (2,9,'y1'),(3,8,'y2'),(3,7,'y3');
+CREATE TABLE adv_nat_none (z INT);
+INSERT INTO adv_nat_none VALUES (1),(2);
+
+-- WITH RECURSIVE
+CREATE TABLE adv_tree (id INT NOT NULL, parent INT, name TEXT);
+INSERT INTO adv_tree VALUES (1,NULL,'root'),(2,1,'a'),(3,1,'b'),(4,2,'a1'),(5,4,'a1i');
 
 ANALYZE;
 """.strip()
@@ -1329,6 +1373,687 @@ HAVING COUNT(*) >= 2
 ORDER BY grp ASC NULLS LAST
 LIMIT 2 OFFSET 1""",
     ),
+
+    # --- Round 10: RIGHT JOIN / FULL OUTER JOIN (A97-A109) ---
+    QueryCase(
+        qid="A97",
+        suite="Adversarial",
+        category="RIGHT JOIN / Basic ON",
+        title="RIGHT JOIN 基础 ON",
+        sql="""SELECT l.k AS lk, l.lv, r.k AS rk, r.rv
+FROM adv_rj_l l RIGHT JOIN adv_rj_r r ON l.k = r.k
+ORDER BY COALESCE(r.k, 999) ASC, r.rv ASC, COALESCE(l.lv, '') ASC""",
+    ),
+    QueryCase(
+        qid="A98",
+        suite="Adversarial",
+        category="RIGHT JOIN / ON Predicate 3VL",
+        title="RIGHT JOIN ON 非键过滤 + 3VL",
+        sql="""SELECT l.k AS lk, r.k AS rk, r.rv
+FROM adv_rj_l l RIGHT JOIN adv_rj_r r ON l.k = r.k AND l.lv <> 'L2b'
+ORDER BY COALESCE(r.k, 999) ASC, r.rv ASC, COALESCE(l.lv, '') ASC""",
+    ),
+    QueryCase(
+        qid="A99",
+        suite="Adversarial",
+        category="RIGHT JOIN / WHERE Null-Rejecting Left",
+        title="RIGHT JOIN + WHERE 左表 null-rejecting",
+        sql="""SELECT l.k, r.k, r.rv
+FROM adv_rj_l l RIGHT JOIN adv_rj_r r ON l.k = r.k
+WHERE l.k IS NOT NULL
+ORDER BY r.k ASC, r.rv ASC""",
+    ),
+    QueryCase(
+        qid="A100",
+        suite="Adversarial",
+        category="RIGHT JOIN / WHERE Preserved Side Filter",
+        title="RIGHT JOIN + WHERE 右表过滤",
+        sql="""SELECT l.k, r.k, r.rv
+FROM adv_rj_l l RIGHT JOIN adv_rj_r r ON l.k = r.k
+WHERE r.k >= 3
+ORDER BY r.k ASC, r.rv ASC""",
+    ),
+    QueryCase(
+        qid="A101",
+        suite="Adversarial",
+        category="RIGHT JOIN / USING (single col)",
+        title="RIGHT JOIN USING 单列",
+        sql="""SELECT * FROM adv_rj_l l RIGHT JOIN adv_rj_r r USING (k)
+ORDER BY COALESCE(k, 999) ASC, COALESCE(lv, '') ASC, COALESCE(rv, '') ASC""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A102",
+        suite="Adversarial",
+        category="RIGHT JOIN / USING (multi col)",
+        title="RIGHT JOIN USING 多列",
+        sql="""SELECT * FROM adv_u_l l RIGHT JOIN adv_u_r r USING (k1, k2)
+ORDER BY COALESCE(k1, 999) ASC, COALESCE(k2, 999) ASC, COALESCE(rv, '') ASC""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A103",
+        suite="Adversarial",
+        category="RIGHT JOIN / Chained 3-Way",
+        title="RIGHT JOIN 链式 3 表",
+        sql="""SELECT l.k AS lk, r.k AS rk, m.k1 AS mk, m.mv
+FROM adv_rj_l l
+RIGHT JOIN adv_rj_r r ON l.k = r.k
+RIGHT JOIN adv_u_m m ON r.k = m.k1
+ORDER BY COALESCE(m.k1, 999) ASC, COALESCE(r.rv, '') ASC, COALESCE(l.lv, '') ASC""",
+    ),
+    QueryCase(
+        qid="A104",
+        suite="Adversarial",
+        category="FULL OUTER JOIN / Basic ON",
+        title="FULL OUTER JOIN 基础 ON",
+        sql="""SELECT l.k AS lk, l.lv, r.k AS rk, r.rv
+FROM adv_rj_l l FULL OUTER JOIN adv_rj_r r ON l.k = r.k
+ORDER BY COALESCE(l.k, r.k, 999) ASC, COALESCE(l.lv, '') ASC, COALESCE(r.rv, '') ASC""",
+    ),
+    QueryCase(
+        qid="A105",
+        suite="Adversarial",
+        category="FULL OUTER JOIN / USING",
+        title="FULL OUTER JOIN USING",
+        sql="""SELECT * FROM adv_rj_l l FULL OUTER JOIN adv_rj_r r USING (k)
+ORDER BY COALESCE(k, 999) ASC, COALESCE(lv, '') ASC, COALESCE(rv, '') ASC""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A106",
+        suite="Adversarial",
+        category="FULL OUTER JOIN / WHERE Unmatched Only",
+        title="FULL OUTER JOIN WHERE 仅未匹配行",
+        sql="""SELECT l.k AS lk, r.k AS rk
+FROM adv_rj_l l FULL OUTER JOIN adv_rj_r r ON l.k = r.k
+WHERE l.k IS NULL OR r.k IS NULL
+ORDER BY COALESCE(l.k, r.k, 999) ASC, COALESCE(l.lv, '') ASC, COALESCE(r.rv, '') ASC""",
+    ),
+    QueryCase(
+        qid="A107",
+        suite="Adversarial",
+        category="FULL OUTER JOIN / Aggregate + NULL Group",
+        title="FULL OUTER JOIN + 聚合 + NULL 分组",
+        sql="""SELECT COALESCE(l.k, r.k) AS k, COUNT(*) AS cnt, COUNT(l.lv) AS lcnt, COUNT(r.rv) AS rcnt
+FROM adv_rj_l l FULL OUTER JOIN adv_rj_r r ON l.k = r.k
+GROUP BY COALESCE(l.k, r.k)
+ORDER BY COALESCE(l.k, r.k, 999) ASC""",
+    ),
+    QueryCase(
+        qid="A108",
+        suite="Adversarial",
+        category="FULL OUTER JOIN / Empty Right Table",
+        title="FULL OUTER JOIN 空表",
+        sql="""SELECT l.k, l.lv, x.id
+FROM adv_rj_l l FULL OUTER JOIN adv_empty x ON l.k = x.id
+ORDER BY COALESCE(l.k, 999) ASC, COALESCE(l.lv, '') ASC""",
+    ),
+    QueryCase(
+        qid="A109",
+        suite="Adversarial",
+        category="RIGHT JOIN / Empty Right Table",
+        title="RIGHT JOIN 空表",
+        sql="""SELECT l.k, l.lv, x.id
+FROM adv_rj_l l RIGHT JOIN adv_empty x ON l.k = x.id
+ORDER BY COALESCE(l.k, 999) ASC""",
+        check_columns=True,
+    ),
+    # --- Round 10: CREATE VIEW / INSERT ... SELECT (A110-A117) ---
+    QueryCase(
+        qid="A110",
+        suite="Adversarial",
+        category="VIEW / Basic + WHERE",
+        title="CREATE VIEW 基础 + WHERE",
+        sql="SELECT id, grp, val FROM adv_v_high ORDER BY id ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A111",
+        suite="Adversarial",
+        category="VIEW / Column List + Aggregate",
+        title="CREATE VIEW 列名表 + 聚合",
+        sql="SELECT g, total, n FROM adv_v_grp ORDER BY COALESCE(g, 'zzz') ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A112",
+        suite="Adversarial",
+        category="VIEW / Join View with Base Table",
+        title="视图 JOIN 基表",
+        setup_sql="""CREATE VIEW adv_v_join AS
+SELECT e.e_id, e.name, d.d_name
+FROM adv_emp e JOIN adv_dept d ON e.d_id = d.d_id;""",
+        sql="""SELECT v.e_id, v.name, v.d_name
+FROM adv_v_join v JOIN adv_dept d ON v.d_name = d.d_name
+WHERE d.d_id <= 2
+ORDER BY v.e_id ASC""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A113",
+        suite="Adversarial",
+        category="VIEW / Nested View",
+        title="嵌套视图",
+        setup_sql="""CREATE VIEW adv_v_nested AS
+SELECT id, grp, val FROM adv_v_high WHERE grp IS NOT NULL;""",
+        sql="SELECT id, grp, val FROM adv_v_nested ORDER BY id ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A114",
+        suite="Adversarial",
+        category="VIEW / Live Re-evaluation",
+        title="视图实时性（基表 INSERT 后可见）",
+        setup_sql="""CREATE TABLE adv_v_live (id INT NOT NULL, v INT);
+INSERT INTO adv_v_live VALUES (1,10),(2,20);
+CREATE VIEW adv_v_live_sum AS SELECT COUNT(*) AS c, SUM(v) AS s FROM adv_v_live;
+INSERT INTO adv_v_live VALUES (3,30);""",
+        sql="SELECT c, s FROM adv_v_live_sum",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A115",
+        suite="Adversarial",
+        category="INSERT SELECT / Column List + View Source",
+        title="INSERT ... SELECT 列名表 + 视图源",
+        setup_sql="""CREATE TABLE adv_ins_1 (id INT NOT NULL, grp TEXT, val INT);
+INSERT INTO adv_ins_1 (id, val)
+SELECT id, val FROM adv_v_high WHERE val >= 20;""",
+        sql="SELECT id, grp, val FROM adv_ins_1 ORDER BY id ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A116",
+        suite="Adversarial",
+        category="INSERT SELECT / Aggregate + GROUP BY",
+        title="INSERT ... SELECT 聚合 + GROUP BY",
+        setup_sql="""CREATE TABLE adv_ins_2 (grp TEXT, total INT, n INT);
+INSERT INTO adv_ins_2
+SELECT grp, SUM(val), COUNT(*) FROM adv_view_base GROUP BY grp;""",
+        sql="SELECT grp, total, n FROM adv_ins_2 ORDER BY COALESCE(grp, 'zzz') ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A117",
+        suite="Adversarial",
+        category="INSERT SELECT / Self-Insert + Zero Rows",
+        title="INSERT ... SELECT 自插入 + 0 行插入",
+        setup_sql="""CREATE TABLE adv_ins_3 (id INT NOT NULL, v INT);
+INSERT INTO adv_ins_3 VALUES (1,10),(2,20);
+INSERT INTO adv_ins_3 SELECT id + 10, v * 2 FROM adv_ins_3;
+INSERT INTO adv_ins_3 SELECT id, v FROM adv_ins_3 WHERE 1 = 0;""",
+        sql="SELECT id, v FROM adv_ins_3 ORDER BY id ASC",
+        check_columns=True,
+    ),
+    # --- Round 10: Window functions (A118-A135) ---
+    QueryCase(
+        qid="A118",
+        suite="Adversarial",
+        category="Window / ROW_NUMBER PARTITION BY",
+        title="ROW_NUMBER 分区排序",
+        sql="""SELECT id, grp, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY k ASC, id ASC) AS rn
+FROM adv_win ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A119",
+        suite="Adversarial",
+        category="Window / RANK Ties & Gaps",
+        title="RANK 并列与跳号",
+        sql="""SELECT id, grp, k, RANK() OVER (PARTITION BY grp ORDER BY k ASC) AS rk
+FROM adv_win ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A120",
+        suite="Adversarial",
+        category="Window / RANK Global Nullable Key",
+        title="RANK 全局 + 可空分组键（NULLS LAST 对齐）",
+        sql="SELECT id, grp, RANK() OVER (ORDER BY grp ASC) AS rk FROM adv_win ORDER BY id ASC",
+        # sqlite_sql: align SQLite default ASC NULLS FIRST to sqlopt ASC NULLS LAST.
+        sqlite_sql="SELECT id, grp, RANK() OVER (ORDER BY grp ASC NULLS LAST) AS rk FROM adv_win ORDER BY id ASC",
+    ),
+    QueryCase(
+        qid="A121",
+        suite="Adversarial",
+        category="Window / SUM Default RANGE Frame Peers",
+        title="SUM OVER 默认 RANGE 帧（peers 包含）",
+        sql="""SELECT id, grp, k, SUM(v) OVER (PARTITION BY grp ORDER BY k ASC) AS s
+FROM adv_win ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A122",
+        suite="Adversarial",
+        category="Window / SUM Whole Partition",
+        title="SUM OVER 整分区（无 ORDER BY）",
+        sql="SELECT id, grp, SUM(v) OVER (PARTITION BY grp) AS s FROM adv_win ORDER BY id ASC",
+    ),
+    QueryCase(
+        qid="A123",
+        suite="Adversarial",
+        category="Window / SUM OVER ()",
+        title="SUM OVER () 全结果集",
+        sql="SELECT id, SUM(v) OVER () AS total FROM adv_win ORDER BY id ASC",
+    ),
+    QueryCase(
+        qid="A124",
+        suite="Adversarial",
+        category="Window / AVG Cumulative + NULL",
+        title="AVG OVER 累计 + NULL/浮点",
+        sql="""SELECT id, grp, AVG(v) OVER (PARTITION BY grp ORDER BY k ASC) AS a
+FROM adv_win ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A125",
+        suite="Adversarial",
+        category="Window / COUNT(*) vs COUNT(col)",
+        title="COUNT(*) 与 COUNT(col) OVER 整分区",
+        sql="""SELECT id, grp,
+  COUNT(*) OVER (PARTITION BY grp) AS c_all,
+  COUNT(v) OVER (PARTITION BY grp) AS c_v
+FROM adv_win ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A126",
+        suite="Adversarial",
+        category="Window / COUNT(*) Cumulative Peers",
+        title="COUNT(*) OVER 累计（peers）",
+        sql="""SELECT id, grp, COUNT(*) OVER (PARTITION BY grp ORDER BY k ASC) AS c
+FROM adv_win ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A127",
+        suite="Adversarial",
+        category="Window / ROW_NUMBER DESC Tie-Breaker",
+        title="ROW_NUMBER ORDER BY DESC + 决胜键",
+        sql="""SELECT id, grp, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY k DESC, id ASC) AS rn
+FROM adv_win ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A128",
+        suite="Adversarial",
+        category="Window / Nullable ORDER BY ASC",
+        title="可空窗口 ORDER BY ASC（NULLS LAST 对齐）",
+        sql="""SELECT id, grp, k, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY k ASC, id ASC) AS rn
+FROM adv_win_null ORDER BY id ASC""",
+        # sqlite_sql: align SQLite default ASC NULLS FIRST to sqlopt ASC NULLS LAST.
+        sqlite_sql="""SELECT id, grp, k, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY k ASC NULLS LAST, id ASC) AS rn
+FROM adv_win_null ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A129",
+        suite="Adversarial",
+        category="Window / Nullable ORDER BY DESC RANK",
+        title="可空窗口 ORDER BY DESC + RANK（NULLS FIRST 对齐）",
+        sql="""SELECT id, grp, k, RANK() OVER (PARTITION BY grp ORDER BY k DESC) AS rk
+FROM adv_win_null ORDER BY id ASC""",
+        # sqlite_sql: align SQLite default DESC NULLS LAST to sqlopt DESC NULLS FIRST.
+        sqlite_sql="""SELECT id, grp, k, RANK() OVER (PARTITION BY grp ORDER BY k DESC NULLS FIRST) AS rk
+FROM adv_win_null ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A130",
+        suite="Adversarial",
+        category="Window / WHERE Before Window",
+        title="WHERE 先于窗口",
+        sql="""SELECT id, grp, SUM(v) OVER (PARTITION BY grp ORDER BY k ASC) AS s
+FROM adv_win WHERE id <= 3 ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A131",
+        suite="Adversarial",
+        category="Window / Outer ORDER BY LIMIT OFFSET",
+        title="窗口 + 外层 ORDER BY / LIMIT / OFFSET",
+        sql="""SELECT id, ROW_NUMBER() OVER (ORDER BY id ASC) AS rn
+FROM adv_win ORDER BY id DESC LIMIT 3 OFFSET 1""",
+    ),
+    QueryCase(
+        qid="A132",
+        suite="Adversarial",
+        category="Window / Over GROUP BY Aggregate",
+        title="窗口作用于 GROUP BY 聚合结果",
+        sql="""SELECT grp, SUM(v) AS sv, RANK() OVER (ORDER BY SUM(v) DESC) AS rk
+FROM adv_win GROUP BY grp
+ORDER BY rk ASC, COALESCE(grp, 'zzz') ASC""",
+    ),
+    QueryCase(
+        qid="A133",
+        suite="Adversarial",
+        category="Window / Derived Top-N per Partition",
+        title="派生表 Top-N per Group",
+        sql="""SELECT id, grp, k, rn FROM (
+  SELECT id, grp, k,
+    ROW_NUMBER() OVER (PARTITION BY grp ORDER BY k DESC, id ASC) AS rn
+  FROM adv_win
+) t
+WHERE rn <= 2
+ORDER BY COALESCE(grp, 'zzz') ASC, rn ASC""",
+    ),
+    QueryCase(
+        qid="A134",
+        suite="Adversarial",
+        category="Window / Empty Input",
+        title="空输入窗口",
+        sql="SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM adv_empty ORDER BY id ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A135",
+        suite="Adversarial",
+        category="Window / Expression Arg + Float AVG",
+        title="窗口表达式参数 + 浮点 AVG",
+        sql="""SELECT id, grp,
+  SUM(v + 1) OVER (PARTITION BY grp) AS s,
+  AVG(f) OVER (PARTITION BY grp) AS af
+FROM adv_win ORDER BY id ASC""",
+    ),
+    # --- Round 10: Optimizer rule correctness (A136-A151) ---
+    QueryCase(
+        qid="A136",
+        suite="Adversarial",
+        category="IN List / 3VL with NULL Literal",
+        title="IN-list 3VL（NULL 字面量）",
+        sql="""SELECT e_id,
+  CASE
+    WHEN d_id IN (1, 2, NULL) THEN 'T'
+    WHEN NOT (d_id IN (1, 2, NULL)) THEN 'F'
+    ELSE 'U'
+  END AS tri
+FROM adv_emp ORDER BY e_id ASC""",
+    ),
+    QueryCase(
+        qid="A137",
+        suite="Adversarial",
+        category="IN List / Large Hash Set Path",
+        title="大 IN-list（128 元素 + 重复/负数）",
+        sql="SELECT n_id FROM adv_nums WHERE n_id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, -1, 1, 2) ORDER BY n_id ASC",
+    ),
+    QueryCase(
+        qid="A138",
+        suite="Adversarial",
+        category="IN List / TEXT Equality",
+        title="TEXT IN-list（大小写敏感 + 重复 + 空串）",
+        sql="""SELECT s_id, code FROM adv_strings
+WHERE code IN ('A', 'a', '10', '2', 'A', '')
+ORDER BY s_id ASC""",
+    ),
+    QueryCase(
+        qid="A139",
+        suite="Adversarial",
+        category="IN List / FLOAT Equality",
+        title="FLOAT IN-list",
+        sql="""SELECT n_id, f FROM adv_nums
+WHERE f IN (-3.5, 0.0, 20.0, 0.0)
+ORDER BY n_id ASC""",
+    ),
+    QueryCase(
+        qid="A140",
+        suite="Adversarial",
+        category="LIKE Prefix / Basic Range Rewrite",
+        title="LIKE prefix 基础",
+        sql="SELECT id, s FROM adv_like WHERE s LIKE 'ab%' ORDER BY id ASC",
+    ),
+    QueryCase(
+        qid="A141",
+        suite="Adversarial",
+        category="LIKE Prefix / NOT LIKE 3VL",
+        title="NOT LIKE prefix 3VL",
+        sql="""SELECT id,
+  CASE
+    WHEN s NOT LIKE 'ab%' THEN 'T'
+    WHEN NOT (s NOT LIKE 'ab%') THEN 'F'
+    ELSE 'U'
+  END AS tri
+FROM adv_like ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A142",
+        suite="Adversarial",
+        category="LIKE Prefix / Non-Prefix Fallback",
+        title="非前缀 LIKE 回退 + 大小写 + 空模式",
+        sql="""SELECT id, s FROM adv_like
+WHERE s LIKE 'a_c' OR s LIKE 'a%c' OR s LIKE 'A%' OR s LIKE ''
+ORDER BY id ASC""",
+    ),
+    QueryCase(
+        qid="A143",
+        suite="Adversarial",
+        category="LIKE Prefix / Exact & Underscore Fallback",
+        title="精确 LIKE + 下划线通配回退",
+        sql="SELECT id, s FROM adv_like WHERE s LIKE 'ab' OR s LIKE 'ab_' ORDER BY id ASC",
+    ),
+    QueryCase(
+        qid="A144",
+        suite="Adversarial",
+        category="IS NULL / Nullable FK Probe",
+        title="IS NULL 基础",
+        sql="SELECT e_id, d_id FROM adv_emp WHERE d_id IS NULL ORDER BY e_id ASC",
+    ),
+    QueryCase(
+        qid="A145",
+        suite="Adversarial",
+        category="IS NULL / IS NOT NULL Conjunction",
+        title="IS NOT NULL + IS NULL 组合",
+        sql="""SELECT n_id, grp, a FROM adv_nums
+WHERE grp IS NOT NULL AND a IS NULL
+ORDER BY n_id ASC""",
+    ),
+    QueryCase(
+        qid="A146",
+        suite="Adversarial",
+        category="IS NULL / TEXT Column",
+        title="IS NULL 字符串列",
+        sql="SELECT s_id, code FROM adv_strings WHERE code IS NULL ORDER BY s_id ASC",
+    ),
+    QueryCase(
+        qid="A147",
+        suite="Adversarial",
+        category="IS NULL / NOT NULL PK Probe",
+        title="IS NULL 非空主键（空结果）",
+        sql="SELECT d_id, d_name FROM adv_dept WHERE d_id IS NULL ORDER BY d_id ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A148",
+        suite="Adversarial",
+        category="Top-K / DESC NULLS FIRST + OFFSET",
+        title="Top-K DESC + NULLS FIRST + OFFSET",
+        sql="SELECT e_id, salary FROM adv_emp ORDER BY salary DESC, e_id ASC LIMIT 3 OFFSET 1",
+        # sqlite_sql: align SQLite default DESC NULLS LAST to sqlopt DESC NULLS FIRST.
+        sqlite_sql="SELECT e_id, salary FROM adv_emp ORDER BY salary DESC NULLS FIRST, e_id ASC LIMIT 3 OFFSET 1",
+    ),
+    QueryCase(
+        qid="A149",
+        suite="Adversarial",
+        category="Top-K / ASC NULLS LAST + Ties",
+        title="Top-K ASC + NULLS LAST + ties",
+        sql="SELECT e_id, bonus FROM adv_emp ORDER BY bonus ASC, e_id ASC LIMIT 4",
+        # sqlite_sql: align SQLite default ASC NULLS FIRST to sqlopt ASC NULLS LAST.
+        sqlite_sql="SELECT e_id, bonus FROM adv_emp ORDER BY bonus ASC NULLS LAST, e_id ASC LIMIT 4",
+    ),
+    QueryCase(
+        qid="A150",
+        suite="Adversarial",
+        category="Top-K / Capacity > Rows + OFFSET",
+        title="Top-K 容量大于输入 + OFFSET",
+        sql="SELECT e_id FROM adv_emp ORDER BY e_id ASC LIMIT 100 OFFSET 2",
+    ),
+    QueryCase(
+        qid="A151",
+        suite="Adversarial",
+        category="Top-K / String Key + NULLS FIRST",
+        title="Top-K 字符串键 + NULLS FIRST",
+        sql="SELECT s_id, code FROM adv_strings ORDER BY code DESC, s_id ASC LIMIT 3",
+        # sqlite_sql: align SQLite default DESC NULLS LAST to sqlopt DESC NULLS FIRST.
+        sqlite_sql="SELECT s_id, code FROM adv_strings ORDER BY code DESC NULLS FIRST, s_id ASC LIMIT 3",
+    ),
+    # --- Round 10: Syntax closure & legacy fixes (A152-A168) ---
+    QueryCase(
+        qid="A152",
+        suite="Adversarial",
+        category="NATURAL JOIN / Inner Multi-Common",
+        title="NATURAL JOIN 内连接（多公共列）",
+        sql="""SELECT * FROM adv_nat_l NATURAL JOIN adv_nat_r
+ORDER BY a ASC, b ASC, x ASC, c ASC, y ASC""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A153",
+        suite="Adversarial",
+        category="NATURAL JOIN / Left Outer",
+        title="NATURAL LEFT JOIN 未匹配行",
+        sql="""SELECT * FROM adv_nat_l NATURAL LEFT JOIN adv_nat_r
+ORDER BY a ASC, b ASC, x ASC, COALESCE(c, 999) ASC, COALESCE(y, '') ASC""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A154",
+        suite="Adversarial",
+        category="NATURAL JOIN / No Common Columns",
+        title="NATURAL JOIN 无公共列（笛卡尔积）",
+        sql="""SELECT * FROM adv_nat_l NATURAL JOIN adv_nat_none
+ORDER BY a ASC, b ASC, x ASC, z ASC""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A155",
+        suite="Adversarial",
+        category="NATURAL JOIN / Qualified & Unqualified Access",
+        title="NATURAL JOIN 限定名/非限定名 + WHERE",
+        sql="""SELECT b, l.a, l.x, r.y
+FROM adv_nat_l l NATURAL JOIN adv_nat_r r
+WHERE b = 3
+ORDER BY l.a ASC, l.x ASC, r.y ASC""",
+    ),
+    QueryCase(
+        qid="A156",
+        suite="Adversarial",
+        category="WITH / Column Aliases",
+        title="WITH 列别名基础",
+        sql="""WITH t(a, b) AS (SELECT 1, 2 UNION ALL SELECT 3, 4)
+SELECT a, b FROM t ORDER BY a ASC""",
+    ),
+    QueryCase(
+        qid="A157",
+        suite="Adversarial",
+        category="WITH / Column Aliases over Table",
+        title="WITH 列别名 + 过滤",
+        sql="""WITH emp(eid, sal) AS (
+  SELECT e_id, salary FROM adv_emp WHERE salary IS NOT NULL
+)
+SELECT eid, sal FROM emp ORDER BY eid ASC""",
+    ),
+    QueryCase(
+        qid="A158",
+        suite="Adversarial",
+        category="WITH / Multiple CTEs + Join",
+        title="多 CTE 列别名 + JOIN",
+        sql="""WITH a(x, y) AS (SELECT d_id, d_name FROM adv_dept),
+     b(k, c) AS (SELECT d_id, COUNT(*) FROM adv_emp WHERE d_id IS NOT NULL GROUP BY d_id)
+SELECT a.x, a.y, b.c FROM a JOIN b ON a.x = b.k ORDER BY a.x ASC""",
+    ),
+    QueryCase(
+        qid="A159",
+        suite="Adversarial",
+        category="Set Op / UNION DISTINCT",
+        title="UNION DISTINCT 基础",
+        sql="SELECT k FROM adv_null_list UNION DISTINCT SELECT k FROM adv_null_list ORDER BY 1 ASC",
+        # sqlite_sql: SQLite 3.45.1 lacks UNION DISTINCT; UNION has identical distinct semantics, plus NULLS LAST alignment.
+        sqlite_sql="SELECT k FROM adv_null_list UNION SELECT k FROM adv_null_list ORDER BY 1 ASC NULLS LAST",
+    ),
+    QueryCase(
+        qid="A160",
+        suite="Adversarial",
+        category="Set Op / UNION DISTINCT Compound Tail",
+        title="UNION DISTINCT + 复合 ORDER/LIMIT/OFFSET",
+        sql="""SELECT d_id AS x FROM adv_dept UNION DISTINCT SELECT e_id FROM adv_emp
+ORDER BY x DESC LIMIT 3 OFFSET 1""",
+        # sqlite_sql: SQLite 3.45.1 lacks UNION DISTINCT; UNION is equivalent, plus DESC NULLS FIRST alignment.
+        sqlite_sql="SELECT d_id AS x FROM adv_dept UNION SELECT e_id FROM adv_emp ORDER BY x DESC NULLS FIRST LIMIT 3 OFFSET 1",
+    ),
+    QueryCase(
+        qid="A161",
+        suite="Adversarial",
+        category="WITH RECURSIVE / Linear UNION ALL",
+        title="WITH RECURSIVE 线性 UNION ALL",
+        sql="""WITH RECURSIVE cnt(x) AS (
+  SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5
+)
+SELECT x FROM cnt ORDER BY x ASC""",
+    ),
+    QueryCase(
+        qid="A162",
+        suite="Adversarial",
+        category="WITH RECURSIVE / UNION Cycle Termination",
+        title="WITH RECURSIVE UNION 去重终止",
+        sql="""WITH RECURSIVE cnt(x) AS (
+  SELECT 1 UNION SELECT (x % 3) + 1 FROM cnt
+)
+SELECT x FROM cnt ORDER BY x ASC""",
+    ),
+    QueryCase(
+        qid="A163",
+        suite="Adversarial",
+        category="WITH RECURSIVE / Hierarchy Traversal",
+        title="WITH RECURSIVE 层级遍历",
+        sql="""WITH RECURSIVE tree(id, name, depth) AS (
+  SELECT id, name, 0 FROM adv_tree WHERE parent IS NULL
+  UNION ALL
+  SELECT t.id, t.name, tree.depth + 1
+  FROM adv_tree t JOIN tree ON t.parent = tree.id
+)
+SELECT id, name, depth FROM tree ORDER BY depth ASC, id ASC""",
+    ),
+    QueryCase(
+        qid="A164",
+        suite="Adversarial",
+        category="WITH RECURSIVE / Multi-Column Fibonacci",
+        title="WITH RECURSIVE 多列 + 表达式",
+        sql="""WITH RECURSIVE fib(n, a, b) AS (
+  SELECT 1, 0, 1
+  UNION ALL
+  SELECT n + 1, b, a + b FROM fib WHERE n < 6
+)
+SELECT n, a FROM fib ORDER BY n ASC""",
+    ),
+    QueryCase(
+        qid="A165",
+        suite="Adversarial",
+        category="LIMIT/OFFSET / Negative OFFSET",
+        title="负 OFFSET",
+        sql="SELECT e_id FROM adv_emp ORDER BY e_id ASC LIMIT 2 OFFSET -1",
+    ),
+    QueryCase(
+        qid="A166",
+        suite="Adversarial",
+        category="LIMIT/OFFSET / Negative LIMIT",
+        title="负 LIMIT",
+        sql="SELECT e_id FROM adv_emp ORDER BY e_id ASC LIMIT -1 OFFSET 2",
+    ),
+    QueryCase(
+        qid="A167",
+        suite="Adversarial",
+        category="Duplicate Columns / SELECT * Join",
+        title="重复列名（SELECT * JOIN）",
+        sql="SELECT * FROM adv_emp e JOIN adv_dept d ON e.d_id = d.d_id ORDER BY e.e_id ASC",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A168",
+        suite="Adversarial",
+        category="CLI JSON / Escaping",
+        title="CLI JSON 转义（引号/反斜杠/换行/制表/CR/控制字符/UTF-8/特殊列别名）",
+        setup_sql="""CREATE TABLE adv_json (id INT NOT NULL, s TEXT);
+INSERT INTO adv_json VALUES
+  (1, 'a"b'),
+  (2, 'a\\b'),
+  (3, 'line1\nline2'),
+  (4, 'tab\there'),
+  (5, 'cr\rhere'),
+  (6, 'ctrl\x01char'),
+  (7, '中文🚀');""",
+        sql="SELECT id, s, id AS \"weird\"\"col\" FROM adv_json ORDER BY id ASC",
+        check_columns=True,
+    ),
 ]
 
 
@@ -1415,7 +2140,9 @@ def is_numeric_non_bool(v: Any) -> bool:
 def cells_equal(a: Any, b: Any) -> tuple[bool, float]:
     """Compare two SQL cells, returning `(matched, scaled_float_diff)`.
 
-    - `None`, `bool`, `int` (when both are `int`), and `str` require exact equality.
+    - `None`, `int` (when both are `int`), and `str` require exact equality.
+    - `bool` matches `bool` exactly, and also matches SQLite's `INTEGER` 0/1
+      representation of `BOOL` columns (`TRUE`/`FALSE` are stored as 1/0).
     - Floating-point values use `abs(a - b) <= FLOAT_TOL * max(1.0, abs(a), abs(b))` (FLOAT_TOL = 1e-9).
       Also permits `(int, float)` comparison via the same formula in case an
       integer-valued float (`100.0`) was serialized in JSON without `.0`.
@@ -1423,7 +2150,13 @@ def cells_equal(a: Any, b: Any) -> tuple[bool, float]:
     if a is None or b is None:
         return (a is None and b is None, 0.0)
     if isinstance(a, bool) or isinstance(b, bool):
-        return (isinstance(a, bool) and isinstance(b, bool) and a == b, 0.0)
+        if isinstance(a, bool) and isinstance(b, bool):
+            return (a == b, 0.0)
+        if isinstance(a, bool) and isinstance(b, int):
+            return (int(a) == b, 0.0)
+        if isinstance(b, bool) and isinstance(a, int):
+            return (a == int(b), 0.0)
+        return (False, 0.0)
     if isinstance(a, str) or isinstance(b, str):
         return (isinstance(a, str) and isinstance(b, str) and a == b, 0.0)
     if isinstance(a, int) and isinstance(b, int):
@@ -1530,8 +2263,15 @@ def results_equal(
     actual: QueryExecResult,
     *,
     ordered: bool,
+    check_columns: bool = False,
 ) -> tuple[bool, float, str]:
     """Compare two QueryExecResults under ordered or multiset semantics."""
+    if check_columns and expected.columns != actual.columns:
+        return (
+            False,
+            0.0,
+            f"column name mismatch: expected {expected.columns!r}, got {actual.columns!r}",
+        )
     if len(expected.rows) != len(actual.rows):
         return (
             False,
@@ -1687,6 +2427,7 @@ def run_sqlopt_conformance_batch(
     setup_sql: str,
     queries: list[str],
     batch_size: int,
+    query_setups: list[str | None] | None = None,
 ) -> list[QueryExecResult]:
     """Run queries in chunks via `main.exe --conformance <scale> <level> ...`."""
     all_results: list[QueryExecResult] = []
@@ -1696,7 +2437,12 @@ def run_sqlopt_conformance_batch(
         cmd = [*build_command_prefix(bin_path), "--conformance", str(scale), level]
         if setup_sql.strip():
             cmd.extend(["--setup", setup_sql])
-        cmd.extend(chunk)
+        for offset, query in enumerate(chunk):
+            if query_setups is not None:
+                case_setup = query_setups[start + offset]
+                if case_setup is not None and case_setup.strip():
+                    cmd.append("SETUP:" + case_setup)
+            cmd.append(query)
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(
@@ -1809,7 +2555,7 @@ def format_markdown_report(
         f"- **Reference Oracle**: SQLite `{sqlite3.sqlite_version}` (Python `{platform.python_version()}` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)",
         f"- **Verified Engine Tiers**: {', '.join(f'`{lv}`' for lv in levels)}",
         f"- **TPC-H Analytical Suite (`scale={scale}`)**: **{tpch_pass}/{len(tpch_v)}** passed ({total_tpch_rows:,} catalog rows across {len(tpch_table_counts)} tables)",
-        f"- **Adversarial Edge-Case Suite**: **{adv_pass}/{len(adv_v)}** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries)",
+        f"- **Adversarial Edge-Case Suite**: **{adv_pass}/{len(adv_v)}** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries; Round 10: `RIGHT`/`FULL OUTER JOIN`, `CREATE VIEW`/`INSERT ... SELECT`, window functions, IN-list hash set/LIKE prefix/IS NULL probe/Top-K heap, `NATURAL JOIN`/`WITH` column aliases/`UNION DISTINCT`/`WITH RECURSIVE`/negative `OFFSET`/duplicate columns/CLI JSON escaping)",
         f"- **Equivalence Rules**: Float tolerance `abs(a - b) <= {FLOAT_TOL:.0e} * max(1.0, abs(a), abs(b))` (max observed scaled drift: `{max_drift:.2e}`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.",
         f"- **Total Verification Wall Time**: `{elapsed_s * 1000.0:.1f} ms`",
         "",
@@ -1851,7 +2597,7 @@ def format_markdown_report(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
-        description="Verify sqlopt (O0..O7) conformance against Python stdlib SQLite 3.45+."
+        description="Verify sqlopt (O0..O8) conformance against Python stdlib SQLite 3.45+."
     )
     parser.add_argument(
         "--bin",
@@ -1868,8 +2614,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--levels",
         type=str,
-        default="O0,O7",
-        help="Comma-separated sqlopt optimization tiers to verify (default: O0,O7).",
+        default="O0,O7,O8",
+        help="Comma-separated sqlopt optimization tiers to verify (default: O0,O7,O8).",
     )
     parser.add_argument(
         "--batch-size",
@@ -1920,10 +2666,13 @@ def main(argv: list[str] | None = None) -> int:
     conn = build_sqlite_oracle(tpch_dump, ADVERSARIAL_SETUP_SQL)
 
     try:
-        sqlite_results = [
-            run_sqlite_query(conn, c.sqlite_sql if c.sqlite_sql is not None else c.sql)
-            for c in cases
-        ]
+        sqlite_results: list[QueryExecResult] = []
+        for c in cases:
+            if c.setup_sql is not None and c.setup_sql.strip():
+                conn.executescript(c.setup_sql)
+            sqlite_results.append(
+                run_sqlite_query(conn, c.sqlite_sql if c.sqlite_sql is not None else c.sql)
+            )
     finally:
         conn.close()
 
@@ -1937,6 +2686,7 @@ def main(argv: list[str] | None = None) -> int:
             setup_sql=ADVERSARIAL_SETUP_SQL,
             queries=sqlopt_queries,
             batch_size=args.batch_size,
+            query_setups=[c.setup_sql for c in cases],
         )
 
     # 3. Perform 3-way differential verification (SQLite === O0 === O7)
@@ -1953,7 +2703,9 @@ def main(argv: list[str] | None = None) -> int:
         for lv in levels:
             so_res = level_results[lv][idx]
             lv_rows[lv] = len(so_res.rows)
-            ok, diff, msg = results_equal(sq_res, so_res, ordered=ordered)
+            ok, diff, msg = results_equal(
+                sq_res, so_res, ordered=ordered, check_columns=case.check_columns
+            )
             lv_ok[lv] = ok
             if diff > max_diff:
                 max_diff = diff
@@ -1965,7 +2717,10 @@ def main(argv: list[str] | None = None) -> int:
         ref_res = level_results[ref_level][idx]
         for lv in levels[1:]:
             ok_x, diff_x, msg_x = results_equal(
-                ref_res, level_results[lv][idx], ordered=ordered
+                ref_res,
+                level_results[lv][idx],
+                ordered=ordered,
+                check_columns=case.check_columns,
             )
             if diff_x > max_diff:
                 max_diff = diff_x

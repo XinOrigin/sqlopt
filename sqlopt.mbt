@@ -62,11 +62,485 @@ fn Database::execute_bound_query(
 }
 
 ///|
+fn rec_expr_refs_table(expr : @sql.Expr, lname : String) -> Bool {
+  match expr {
+    Lit(_) | ColRef(..) => false
+    Unary(op=_, e) => rec_expr_refs_table(e, lname)
+    Binary(op=_, l, r) =>
+      rec_expr_refs_table(l, lname) || rec_expr_refs_table(r, lname)
+    Between(expr=e, low~, high~, ..) =>
+      rec_expr_refs_table(e, lname) ||
+      rec_expr_refs_table(low, lname) ||
+      rec_expr_refs_table(high, lname)
+    InList(expr=e, list~, ..) => {
+      if rec_expr_refs_table(e, lname) {
+        return true
+      }
+      for item in list {
+        if rec_expr_refs_table(item, lname) {
+          return true
+        }
+      }
+      false
+    }
+    InSubquery(expr=e, query~, ..) =>
+      rec_expr_refs_table(e, lname) || rec_select_refs_table(query, lname)
+    Exists(query~, ..) => rec_select_refs_table(query, lname)
+    Agg(arg~, ..) =>
+      match arg {
+        Some(a) => rec_expr_refs_table(a, lname)
+        None => false
+      }
+    Window(arg~, partition_by~, order_by~, ..) => {
+      match arg {
+        Some(a) => if rec_expr_refs_table(a, lname) { return true }
+        None => ()
+      }
+      for p in partition_by {
+        if rec_expr_refs_table(p, lname) {
+          return true
+        }
+      }
+      for ob in order_by {
+        if rec_expr_refs_table(ob.expr, lname) {
+          return true
+        }
+      }
+      false
+    }
+    CaseWhen(branches~, else_expr~) => {
+      for b in branches {
+        if rec_expr_refs_table(b.0, lname) || rec_expr_refs_table(b.1, lname) {
+          return true
+        }
+      }
+      match else_expr {
+        Some(el) => rec_expr_refs_table(el, lname)
+        None => false
+      }
+    }
+    Coalesce(args) => {
+      for a in args {
+        if rec_expr_refs_table(a, lname) {
+          return true
+        }
+      }
+      false
+    }
+  }
+}
+
+///|
+fn rec_table_ref_refs(tref : @sql.TableRef, lname : String) -> Bool {
+  match tref {
+    BaseTable(name~, ..) => name.to_lower() == lname
+    SubqueryTable(query~, ..) => rec_select_refs_table(query, lname)
+    JoinTable(left~, right~, on_cond~, ..) => {
+      if rec_table_ref_refs(left, lname) || rec_table_ref_refs(right, lname) {
+        return true
+      }
+      match on_cond {
+        Some(e) => rec_expr_refs_table(e, lname)
+        None => false
+      }
+    }
+  }
+}
+
+///|
+fn rec_select_refs_table(sel : @sql.SelectStmt, lname : String) -> Bool {
+  for tref in sel.from {
+    if rec_table_ref_refs(tref, lname) {
+      return true
+    }
+  }
+  for item in sel.projections {
+    match item {
+      ExprItem(expr~, ..) => if rec_expr_refs_table(expr, lname) { return true }
+      _ => ()
+    }
+  }
+  match sel.where_clause {
+    Some(e) => if rec_expr_refs_table(e, lname) { return true }
+    None => ()
+  }
+  for g in sel.group_by {
+    if rec_expr_refs_table(g, lname) {
+      return true
+    }
+  }
+  match sel.having {
+    Some(e) => if rec_expr_refs_table(e, lname) { return true }
+    None => ()
+  }
+  for ob in sel.order_by {
+    if rec_expr_refs_table(ob.expr, lname) {
+      return true
+    }
+  }
+  for cte in sel.ctes {
+    if rec_select_refs_table(cte.query, lname) {
+      return true
+    }
+  }
+  for branch in sel.set_ops {
+    if rec_select_refs_table(branch.select, lname) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn rec_value_key(v : @types.Value) -> String {
+  match v {
+    Null => "N"
+    Bool(true) => "B1"
+    Bool(false) => "B0"
+    Int(i) => "I" + i.to_string()
+    Float(f) => "F" + f.to_string()
+    Str(s) => "S" + s.length().to_string() + ":" + s
+  }
+}
+
+///|
+fn rec_row_key(row : Array[@types.Value]) -> String {
+  let sb = StringBuilder()
+  for i in 0..<row.length() {
+    if i > 0 {
+      sb.write_char('|')
+    }
+    sb.write_string(rec_value_key(row[i]))
+  }
+  sb.to_string()
+}
+
+///|
+fn rec_infer_col_type(
+  rows : Array[Array[@types.Value]],
+  idx : Int32,
+) -> (@types.DataType, Bool) {
+  let mut dt : @types.DataType = @types.TNull
+  let mut nullable = false
+  let mut mixed = false
+  for row in rows {
+    match row[idx] {
+      Null => nullable = true
+      Bool(_) =>
+        match dt {
+          @types.TNull => dt = @types.TBool
+          @types.TBool => ()
+          _ => mixed = true
+        }
+      Int(_) =>
+        match dt {
+          @types.TNull => dt = @types.TInt
+          @types.TInt | @types.TFloat => ()
+          _ => mixed = true
+        }
+      Float(_) =>
+        match dt {
+          @types.TNull | @types.TInt => dt = @types.TFloat
+          @types.TFloat => ()
+          _ => mixed = true
+        }
+      Str(_) =>
+        match dt {
+          @types.TNull => dt = @types.TStr
+          @types.TStr => ()
+          _ => mixed = true
+        }
+    }
+  }
+  if mixed {
+    (@types.TNull, true)
+  } else {
+    let is_null = match dt {
+      @types.TNull => true
+      _ => false
+    }
+    (dt, nullable || is_null)
+  }
+}
+
+///|
+fn rec_build_table(
+  name : String,
+  col_names : Array[String],
+  rows : Array[Array[@types.Value]],
+) -> @types.Table raise @types.SqlOptError {
+  let cols : Array[@types.ColumnDef] = Array(capacity=col_names.length())
+  for i in 0..<col_names.length() {
+    let (dt, nullable) = rec_infer_col_type(rows, i)
+    cols.push({ name: col_names[i].to_lower(), col_type: dt, nullable, })
+  }
+  let tbl = @types.Table::new(name, cols)
+  for row in rows {
+    tbl.insert_row(row)
+  }
+  tbl
+}
+
+///|
+fn rec_merge_ctes(
+  outer : Array[@sql.CteDef],
+  inner : Array[@sql.CteDef],
+) -> Array[@sql.CteDef] {
+  let inner_names : Map[String, Bool] = Map([])
+  for c in inner {
+    inner_names[c.name.to_lower()] = true
+  }
+  let out : Array[@sql.CteDef] = []
+  for c in outer {
+    if !inner_names.contains(c.name.to_lower()) {
+      out.push(c)
+    }
+  }
+  for c in inner {
+    out.push(c)
+  }
+  out
+}
+
+///|
+fn has_recursive_cte(sel : @sql.SelectStmt) -> Bool {
+  for cte in sel.ctes {
+    if cte.recursive && cte.query.set_ops.length() > 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn Database::materialize_recursive_ctes(
+  self : Database,
+  sel : @sql.SelectStmt,
+  level : @plan.OptLevel,
+) -> (
+  @sql.SelectStmt,
+  Array[(String, @types.Table?)],
+  Array[(String, @types.ViewDef?)],
+  Array[(String, @stats.TableStats?)],
+  @types.ExecStats,
+) raise @types.SqlOptError {
+  let remaining_ctes : Array[@sql.CteDef] = []
+  let rec_ctes : Array[@sql.CteDef] = []
+  for cte in sel.ctes {
+    if cte.recursive && cte.query.set_ops.length() > 0 {
+      rec_ctes.push(cte)
+    } else {
+      remaining_ctes.push(cte)
+    }
+  }
+  let saved_tables : Array[(String, @types.Table?)] = []
+  let saved_views : Array[(String, @types.ViewDef?)] = []
+  let saved_stats : Array[(String, @stats.TableStats?)] = []
+  let total_stats = @types.ExecStats::new()
+  for cte in rec_ctes {
+    let lname = cte.name.to_lower()
+    let q = cte.query
+    let is_distinct = match q.set_ops[0].op {
+      @sql.SetOpKind::Union => true
+      @sql.SetOpKind::UnionAll => false
+      _ =>
+        raise @types.BindError(
+          "Recursive CTE only supports UNION and UNION ALL: " + cte.name,
+        )
+    }
+    for branch in q.set_ops {
+      match branch.op {
+        @sql.SetOpKind::Union | @sql.SetOpKind::UnionAll => ()
+        _ =>
+          raise @types.BindError(
+            "Recursive CTE only supports UNION and UNION ALL: " + cte.name,
+          )
+      }
+    }
+    let base_stmt : @sql.SelectStmt = {
+      ..q,
+      ctes: rec_merge_ctes(remaining_ctes, q.ctes),
+      order_by: [],
+      limit: None,
+      offset: None,
+      set_ops: [],
+    }
+    let base_res = self.execute_select_stmt(base_stmt, level)
+    merge_exec_stats(total_stats, base_res.stats)
+    let col_names : Array[String] = if cte.columns.length() > 0 {
+      if base_res.columns.length() != cte.columns.length() {
+        raise @types.BindError(
+          "table " +
+          cte.name +
+          " has " +
+          base_res.columns.length().to_string() +
+          " values for " +
+          cte.columns.length().to_string() +
+          " columns",
+        )
+      }
+      cte.columns
+    } else {
+      base_res.columns
+    }
+    let arity = col_names.length()
+    let orig_tbl = self.catalog.tables.get(lname)
+    let orig_view = self.catalog.views.get(lname)
+    let orig_stats = self.stats.tables.get(lname)
+    saved_tables.push((lname, orig_tbl))
+    saved_views.push((lname, orig_view))
+    saved_stats.push((lname, orig_stats))
+    self.catalog.views.remove(lname)
+    let mut self_ref = false
+    for branch in q.set_ops {
+      if rec_select_refs_table(branch.select, lname) {
+        self_ref = true
+      }
+    }
+    if !self_ref {
+      let full_res = self.execute_select_stmt(
+        { ..q, ctes: rec_merge_ctes(remaining_ctes, q.ctes), },
+        level,
+      )
+      merge_exec_stats(total_stats, full_res.stats)
+      let tbl = rec_build_table(lname, col_names, full_res.rows)
+      self.catalog.tables[lname] = tbl
+      self.catalog.schema_epoch += 1UL
+      self.stats.tables.remove(lname)
+      continue
+    }
+    let all_rows : Array[Array[@types.Value]] = []
+    let working : Array[Array[@types.Value]] = []
+    let seen : Map[String, Bool] = Map([])
+    for row in base_res.rows {
+      if is_distinct {
+        let key = rec_row_key(row)
+        if !seen.contains(key) {
+          seen[key] = true
+          all_rows.push(row)
+          working.push(row)
+        }
+      } else {
+        all_rows.push(row)
+        working.push(row)
+      }
+    }
+    let mut iter = 0
+    while working.length() > 0 {
+      iter += 1
+      if iter > 1000 {
+        raise @types.ExecError(
+          "Recursive CTE iteration limit exceeded: " + cte.name,
+        )
+      }
+      let step_tbl = rec_build_table(lname, col_names, working)
+      self.catalog.tables[lname] = step_tbl
+      self.catalog.schema_epoch += 1UL
+      self.stats.tables.remove(lname)
+      let next_working : Array[Array[@types.Value]] = []
+      for branch in q.set_ops {
+        let rec_branch = branch.select
+        let rec_stmt : @sql.SelectStmt = {
+          ..rec_branch,
+          ctes: rec_merge_ctes(remaining_ctes, rec_branch.ctes),
+          order_by: [],
+          limit: None,
+          offset: None,
+          set_ops: [],
+        }
+        let step_res = self.execute_select_stmt(rec_stmt, level)
+        merge_exec_stats(total_stats, step_res.stats)
+        if step_res.columns.length() != arity {
+          raise @types.BindError(
+            "SELECTs to the left and right of " +
+            branch.op.label() +
+            " do not have the same number of result columns",
+          )
+        }
+        for row in step_res.rows {
+          if is_distinct {
+            let key = rec_row_key(row)
+            if !seen.contains(key) {
+              seen[key] = true
+              all_rows.push(row)
+              next_working.push(row)
+            }
+          } else {
+            all_rows.push(row)
+            next_working.push(row)
+          }
+        }
+      }
+      if all_rows.length() > 100000 {
+        raise @types.ExecError("Recursive CTE row limit exceeded: " + cte.name)
+      }
+      working.clear()
+      for row in next_working {
+        working.push(row)
+      }
+    }
+    let final_tbl = rec_build_table(lname, col_names, all_rows)
+    self.catalog.tables[lname] = final_tbl
+    self.catalog.schema_epoch += 1UL
+    self.stats.tables.remove(lname)
+  }
+  let main_sel : @sql.SelectStmt = { ..sel, ctes: remaining_ctes, }
+  (main_sel, saved_tables, saved_views, saved_stats, total_stats)
+}
+
+///|
+fn Database::restore_recursive_ctes(
+  self : Database,
+  saved_tables : Array[(String, @types.Table?)],
+  saved_views : Array[(String, @types.ViewDef?)],
+  saved_stats : Array[(String, @stats.TableStats?)],
+) -> Unit {
+  for i in 0..<saved_tables.length() {
+    let idx = saved_tables.length() - 1 - i
+    let (key, orig) = saved_tables[idx]
+    match orig {
+      Some(t) => self.catalog.tables[key] = t
+      None => self.catalog.tables.remove(key)
+    }
+    let (_, orig_v) = saved_views[idx]
+    match orig_v {
+      Some(v) => self.catalog.views[key] = v
+      None => ()
+    }
+    let (_, orig_s) = saved_stats[idx]
+    match orig_s {
+      Some(s) => self.stats.tables[key] = s
+      None => self.stats.tables.remove(key)
+    }
+  }
+  self.catalog.schema_epoch += 1UL
+}
+
+///|
+fn Database::execute_select_with_recursive_ctes(
+  self : Database,
+  sel : @sql.SelectStmt,
+  level : @plan.OptLevel,
+) -> @types.QueryResult raise @types.SqlOptError {
+  let (main_sel, saved_tables, saved_views, saved_stats, total_stats) = self.materialize_recursive_ctes(
+    sel, level,
+  )
+  errdefer self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
+  let final_res = self.execute_select_stmt(main_sel, level)
+  self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
+  merge_exec_stats(total_stats, final_res.stats)
+  { columns: final_res.columns, rows: final_res.rows, stats: total_stats, }
+}
+
+///|
 fn Database::execute_select_stmt(
   self : Database,
   sel : @sql.SelectStmt,
   level : @plan.OptLevel,
 ) -> @types.QueryResult raise @types.SqlOptError {
+  if has_recursive_cte(sel) {
+    return self.execute_select_with_recursive_ctes(sel, level)
+  }
   if sel.set_ops.length() == 0 {
     let bound = @plan.bind_select(self.catalog, sel)
     return self.execute_bound_query(bound, level)
@@ -104,6 +578,18 @@ fn Database::explain_select_with_stats(
   level : @plan.OptLevel,
   analyze : Bool,
 ) -> (String, @types.ExecStats) raise @types.SqlOptError {
+  if has_recursive_cte(sel) {
+    let (main_sel, saved_tables, saved_views, saved_stats, mat_stats) = self.materialize_recursive_ctes(
+      sel, level,
+    )
+    errdefer self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
+    let (text, res_stats) = self.explain_select_with_stats(
+      main_sel, level, analyze,
+    )
+    self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
+    merge_exec_stats(res_stats, mat_stats)
+    return (text, res_stats)
+  }
   let sb = StringBuilder()
   let mut res_stats = @types.ExecStats::new()
   if sel.set_ops.length() == 0 {
