@@ -337,6 +337,17 @@ fn Parser::parse_with_clause(
       if name == "recursive" && !(self.tok is KwAs) {
         raise @types.ParseError("Recursive CTEs are not supported")
       }
+      let columns : Array[String] = []
+      if self.tok is TokLParen {
+        self.next_token()
+        while true {
+          columns.push(self.expect_ident())
+          if !self.eat_comma() {
+            break
+          }
+        }
+        self.expect_rparen()
+      }
       if self.tok is KwAs {
         self.next_token()
       } else {
@@ -345,7 +356,7 @@ fn Parser::parse_with_clause(
       self.expect_lparen()
       let query = self.parse_select()
       self.expect_rparen()
-      ctes.push({ name, query, })
+      ctes.push({ name, columns, query, })
       if !self.eat_comma() {
         break
       }
@@ -471,10 +482,16 @@ fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
       }
       KwIntersect => {
         self.next_token()
+        if self.tok is KwDistinct {
+          self.next_token()
+        }
         Some(Intersect)
       }
       KwExcept => {
         self.next_token()
+        if self.tok is KwDistinct {
+          self.next_token()
+        }
         Some(Except)
       }
       _ => None
@@ -570,10 +587,7 @@ fn Parser::parse_table_factor(
       self.expect_rparen()
       let tbl_alias = match self.parse_opt_alias() {
         Some(a) => a
-        None =>
-          raise @types.ParseError(
-            "Subquery in FROM requires an alias (AS name)",
-          )
+        None => ""
       }
       self.leave_depth()
       return SubqueryTable(query=sub, tbl_alias~)

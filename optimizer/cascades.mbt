@@ -2079,5 +2079,57 @@ pub fn optimize_cascades(
       }
       { ..child, physical: final_p, delivered_order: final_ord, }
     }
+    LSetOp(first~, ops~, out_cols~) => {
+      let f = optimize_cascades(
+        first,
+        catalog,
+        stats,
+        req_order=[],
+        enable_pruning~,
+      )
+      let bphys : Array[(@sql.SetOpKind, @plan.PhysicalPlan)] = []
+      let mut total_cost = f.physical.cost().total_cost
+      let mut est_rows = f.physical.cost().est_rows
+      let mut memo_groups = f.memo_groups
+      let mut memo_exprs = f.memo_exprs
+      let mut tasks_explored = f.tasks_explored
+      let mut branches_pruned = f.branches_pruned
+      for pair in ops {
+        let b = optimize_cascades(
+          pair.1,
+          catalog,
+          stats,
+          req_order=[],
+          enable_pruning~,
+        )
+        total_cost += b.physical.cost().total_cost
+        est_rows += b.physical.cost().est_rows
+        memo_groups += b.memo_groups
+        memo_exprs += b.memo_exprs
+        tasks_explored += b.tasks_explored
+        branches_pruned += b.branches_pruned
+        bphys.push((pair.0, b.physical))
+      }
+      let sp = @plan.PhysicalPlan::PSetOp(
+        first=f.physical,
+        ops=bphys,
+        arity=out_cols.length(),
+        cost={ est_rows, total_cost, },
+      )
+      let (final_p, final_ord) = match
+        enforce_sort_order(sp, out_cols, [], req_order, empty_eq) {
+        Some(x) => x
+        None => (sp, [])
+      }
+      {
+        physical: final_p,
+        schema: out_cols,
+        delivered_order: final_ord,
+        memo_groups,
+        memo_exprs,
+        tasks_explored,
+        branches_pruned,
+      }
+    }
   }
 }

@@ -635,6 +635,13 @@ fn outer_plan_col_bits(plan : @plan.LogicalPlan) -> UInt64 {
       b
     }
     LDistinct(input~, ..) | LLimit(input~, ..) => outer_plan_col_bits(input)
+    LSetOp(first~, ops~, ..) => {
+      let mut b = outer_plan_col_bits(first)
+      for pair in ops {
+        b = b | outer_plan_col_bits(pair.1)
+      }
+      b
+    }
   }
 }
 
@@ -1063,6 +1070,23 @@ fn fold_and_unnest_plan_core(
         LLimit(input=child, limit~, offset~, out_cols~)
       }
     }
+    LSetOp(first~, ops~, out_cols~) => {
+      let nf = fold_and_unnest_plan_core(first, max_cid, has_subq)
+      let nops : Array[(@sql.SetOpKind, @plan.LogicalPlan)] = []
+      let mut changed = !physical_equal(nf, first)
+      for pair in ops {
+        let nb = fold_and_unnest_plan_core(pair.1, max_cid, has_subq)
+        if !physical_equal(nb, pair.1) {
+          changed = true
+        }
+        nops.push((pair.0, nb))
+      }
+      if changed {
+        @plan.LogicalPlan::LSetOp(first=nf, ops=nops, out_cols~)
+      } else {
+        plan
+      }
+    }
     LJoin(left~, right~, kind~, cond~, out_cols~) => {
       let l = fold_and_unnest_plan_core(left, max_cid, has_subq)
       let r = fold_and_unnest_plan_core(right, max_cid, has_subq)
@@ -1265,6 +1289,17 @@ fn plan_has_subquery_fast(plan : @plan.LogicalPlan) -> Bool {
       plan_has_subquery_fast(input)
     }
     LDistinct(input~, ..) | LLimit(input~, ..) => plan_has_subquery_fast(input)
+    LSetOp(first~, ops~, ..) => {
+      if plan_has_subquery_fast(first) {
+        return true
+      }
+      for pair in ops {
+        if plan_has_subquery_fast(pair.1) {
+          return true
+        }
+      }
+      false
+    }
   }
 }
 
@@ -1368,6 +1403,13 @@ fn scan_max_col_id_plan(plan : @plan.LogicalPlan, cur : Int32) -> Int32 {
       scan_max_col_id_plan(input, m)
     }
     LDistinct(input~, ..) | LLimit(input~, ..) => scan_max_col_id_plan(input, m)
+    LSetOp(first~, ops~, ..) => {
+      let mut m2 = scan_max_col_id_plan(first, m)
+      for pair in ops {
+        m2 = scan_max_col_id_plan(pair.1, m2)
+      }
+      m2
+    }
   }
 }
 
@@ -1502,6 +1544,12 @@ fn mark_outer_cols_in_plan_mask(
     }
     LDistinct(input~, ..) | LLimit(input~, ..) =>
       mark_outer_cols_in_plan_mask(input, mask)
+    LSetOp(first~, ops~, ..) => {
+      mark_outer_cols_in_plan_mask(first, mask)
+      for pair in ops {
+        mark_outer_cols_in_plan_mask(pair.1, mask)
+      }
+    }
   }
 }
 
@@ -1564,6 +1612,17 @@ fn outer_cols_covered_by_mask(
     }
     LDistinct(input~, ..) | LLimit(input~, ..) =>
       outer_cols_covered_by_mask(input, avail)
+    LSetOp(first~, ops~, ..) => {
+      if !outer_cols_covered_by_mask(first, avail) {
+        return false
+      }
+      for pair in ops {
+        if !outer_cols_covered_by_mask(pair.1, avail) {
+          return false
+        }
+      }
+      true
+    }
   }
 }
 
@@ -2716,6 +2775,40 @@ fn pushdown_predicates_fast(
         )
       }
     }
+    LSetOp(first~, ops~, out_cols~) => {
+      let empty_preds : Array[@plan.BExpr] = []
+      let nf = pushdown_predicates_fast(
+        first, empty_preds, max_cid, already_folded,
+      )
+      let nops : Array[(@sql.SetOpKind, @plan.LogicalPlan)] = []
+      let mut changed = !physical_equal(nf, first)
+      for pair in ops {
+        let nb = pushdown_predicates_fast(
+          pair.1,
+          empty_preds,
+          max_cid,
+          already_folded,
+        )
+        if !physical_equal(nb, pair.1) {
+          changed = true
+        }
+        nops.push((pair.0, nb))
+      }
+      let node = if changed {
+        @plan.LogicalPlan::LSetOp(first=nf, ops=nops, out_cols~)
+      } else {
+        plan
+      }
+      if incoming_preds.is_empty() {
+        node
+      } else {
+        LFilter(
+          input=node,
+          pred=@plan.combine_conjuncts(incoming_preds),
+          out_cols=node.schema(),
+        )
+      }
+    }
   }
 }
 
@@ -2862,6 +2955,7 @@ fn prune_columns_bits(
         LLimit(input=new_in, limit~, offset~, out_cols=new_in.schema())
       }
     }
+    LSetOp(..) => plan
   }
 }
 
@@ -3010,6 +3104,7 @@ fn prune_columns_fast(
         LLimit(input=new_in, limit~, offset~, out_cols=new_in.schema())
       }
     }
+    LSetOp(..) => plan
   }
 }
 
@@ -3183,6 +3278,23 @@ fn pushdown_semi_anti_joins_fast(
       }
       LJoin(left=l, right=r, kind~, cond~, out_cols=new_out)
     }
+    LSetOp(first~, ops~, out_cols~) => {
+      let nf = pushdown_semi_anti_joins_fast(first, max_cid)
+      let nops : Array[(@sql.SetOpKind, @plan.LogicalPlan)] = []
+      let mut changed = !physical_equal(nf, first)
+      for pair in ops {
+        let nb = pushdown_semi_anti_joins_fast(pair.1, max_cid)
+        if !physical_equal(nb, pair.1) {
+          changed = true
+        }
+        nops.push((pair.0, nb))
+      }
+      if changed {
+        @plan.LogicalPlan::LSetOp(first=nf, ops=nops, out_cols~)
+      } else {
+        plan
+      }
+    }
   }
 }
 
@@ -3233,6 +3345,17 @@ fn plan_has_semi_anti_fast(plan : @plan.LogicalPlan) -> Bool {
       kind == Anti ||
       plan_has_semi_anti_fast(left) ||
       plan_has_semi_anti_fast(right)
+    LSetOp(first~, ops~, ..) => {
+      if plan_has_semi_anti_fast(first) {
+        return true
+      }
+      for pair in ops {
+        if plan_has_semi_anti_fast(pair.1) {
+          return true
+        }
+      }
+      false
+    }
   }
 }
 

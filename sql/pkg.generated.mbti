@@ -51,6 +51,7 @@ pub fn BinOp::symbol(Self) -> String
 #derive(@debug.Debug)
 pub(all) struct CteDef {
   name : String
+  columns : Array[String]
   query : SelectStmt
 }
 
