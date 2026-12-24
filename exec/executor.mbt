@@ -1308,13 +1308,16 @@ pub fn exec_plan_rows(
           }
         }
         for part in partitions {
-          let plen = part.length()
+          let plen = @verified.window_partition_len(0, part.length(), n)
           if spec.order_by.length() == 0 {
             match spec.func {
-              RowNumber =>
+              RowNumber => {
+                let mut rn = 0
                 for pos in 0..<plen {
-                  res[part[pos]] = Int(pos + 1)
+                  rn = @verified.window_row_number_next(rn, plen)
+                  res[part[pos]] = Int(rn)
                 }
+              }
               Rank =>
                 for pos in 0..<plen {
                   res[part[pos]] = Int(1)
@@ -1381,18 +1384,29 @@ pub fn exec_plan_rows(
               }
             })
             match spec.func {
-              RowNumber =>
+              RowNumber => {
+                let mut rn = 0
                 for pos in 0..<plen {
-                  res[keyed[pos].1] = Int(pos + 1)
+                  rn = @verified.window_row_number_next(rn, plen)
+                  res[keyed[pos].1] = Int(rn)
                 }
+              }
               Rank => {
                 let mut rank = 1
-                for pos in 0..<plen {
-                  if pos > 0 &&
-                    !group_keys_equiv(keyed[pos].0, keyed[pos - 1].0) {
-                    rank = pos + 1
+                let mut pos = 0
+                while pos < plen {
+                  let mut end = @verified.window_frame_end(0, plen, pos)
+                  while end < plen &&
+                        group_keys_equiv(keyed[end].0, keyed[pos].0) {
+                    end += 1
                   }
-                  res[keyed[pos].1] = Int(rank)
+                  for j in pos..<end {
+                    res[keyed[j].1] = Int(rank)
+                  }
+                  if end < plen {
+                    rank = window_rank_next(rank, end - pos)
+                  }
+                  pos = end
                 }
               }
               Sum | Avg | Count | CountStar => {
@@ -1403,7 +1417,7 @@ pub fn exec_plan_rows(
                 })
                 let mut pos = 0
                 while pos < plen {
-                  let mut end = pos + 1
+                  let mut end = @verified.window_frame_end(0, plen, pos)
                   while end < plen &&
                         group_keys_equiv(keyed[end].0, keyed[pos].0) {
                     end += 1
@@ -1590,7 +1604,7 @@ pub fn execute_set_op_chain(
         let mut j = i
         let mut total = acc.length()
         while j < n_ops && ops[j] is UnionAll {
-          total += branches[j + 1].length()
+          total = set_op_total_len(total, branches[j + 1].length())
           j += 1
         }
         acc.reserve_capacity(total)
@@ -1603,27 +1617,50 @@ pub fn execute_set_op_chain(
         i = j
       }
       Union => {
+        let right = branches[i + 1]
+        let fresh = seen_opt is None
+        let mut left_rem = if fresh { acc.length() } else { 0 }
+        let dedup : Array[Array[@types.Value]] = if fresh {
+          Array(capacity=acc.length())
+        } else {
+          []
+        }
         let seen = match seen_opt {
           Some(s) => s
           None => {
             let s : Map[UInt32, Array[Array[@types.Value]]] = Map([])
-            let dedup : Array[Array[@types.Value]] = Array(
-              capacity=acc.length(),
-            )
-            for r in acc {
-              if set_op_insert_if_new(s, r, stats) {
-                dedup.push(r)
-              }
-            }
-            acc = dedup
             s
           }
         }
-        let right = branches[i + 1]
-        for r in right {
-          if set_op_insert_if_new(seen, r, stats) {
-            acc.push(r)
+        let mut right_rem = right.length()
+        let mut li = 0
+        let mut ri = 0
+        let mut rem = set_op_total_len(left_rem, right_rem)
+        while rem > 0 {
+          let take_left = left_rem > 0
+          rem = set_op_merge_step(left_rem, right_rem, take_left)
+          if take_left {
+            let r = acc[li]
+            li += 1
+            left_rem -= 1
+            if set_op_insert_if_new(seen, r, stats) {
+              dedup.push(r)
+            }
+          } else {
+            let r = right[ri]
+            ri += 1
+            right_rem -= 1
+            if set_op_insert_if_new(seen, r, stats) {
+              if fresh {
+                dedup.push(r)
+              } else {
+                acc.push(r)
+              }
+            }
           }
+        }
+        if fresh {
+          acc = dedup
         }
         seen_opt = Some(seen)
         i += 1
@@ -1631,15 +1668,29 @@ pub fn execute_set_op_chain(
       Intersect => {
         let right = branches[i + 1]
         let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
-        for r in right {
-          let _ = set_op_insert_if_new(right_set, r, stats)
-        }
         let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
         let new_acc : Array[Array[@types.Value]] = Array(capacity=acc.length())
-        for r in acc {
-          if set_op_seen_contains(right_set, r, stats) &&
-            set_op_insert_if_new(emitted, r, stats) {
-            new_acc.push(r)
+        let mut left_rem = acc.length()
+        let mut right_rem = right.length()
+        let mut li = 0
+        let mut ri = 0
+        let mut rem = set_op_total_len(left_rem, right_rem)
+        while rem > 0 {
+          let take_left = right_rem == 0
+          rem = set_op_merge_step(left_rem, right_rem, take_left)
+          if take_left {
+            let r = acc[li]
+            li += 1
+            left_rem -= 1
+            if set_op_seen_contains(right_set, r, stats) &&
+              set_op_insert_if_new(emitted, r, stats) {
+              new_acc.push(r)
+            }
+          } else {
+            let r = right[ri]
+            ri += 1
+            right_rem -= 1
+            let _ = set_op_insert_if_new(right_set, r, stats)
           }
         }
         acc = new_acc
@@ -1649,15 +1700,29 @@ pub fn execute_set_op_chain(
       Except => {
         let right = branches[i + 1]
         let right_set : Map[UInt32, Array[Array[@types.Value]]] = Map([])
-        for r in right {
-          let _ = set_op_insert_if_new(right_set, r, stats)
-        }
         let emitted : Map[UInt32, Array[Array[@types.Value]]] = Map([])
         let new_acc : Array[Array[@types.Value]] = Array(capacity=acc.length())
-        for r in acc {
-          if !set_op_seen_contains(right_set, r, stats) &&
-            set_op_insert_if_new(emitted, r, stats) {
-            new_acc.push(r)
+        let mut left_rem = acc.length()
+        let mut right_rem = right.length()
+        let mut li = 0
+        let mut ri = 0
+        let mut rem = set_op_total_len(left_rem, right_rem)
+        while rem > 0 {
+          let take_left = right_rem == 0
+          rem = set_op_merge_step(left_rem, right_rem, take_left)
+          if take_left {
+            let r = acc[li]
+            li += 1
+            left_rem -= 1
+            if !set_op_seen_contains(right_set, r, stats) &&
+              set_op_insert_if_new(emitted, r, stats) {
+              new_acc.push(r)
+            }
+          } else {
+            let r = right[ri]
+            ri += 1
+            right_rem -= 1
+            let _ = set_op_insert_if_new(right_set, r, stats)
           }
         }
         acc = new_acc
@@ -1681,7 +1746,7 @@ pub fn combine_set_op_rows(
   match op {
     UnionAll => {
       let out : Array[Array[@types.Value]] = Array(
-        capacity=left.length() + right.length(),
+        capacity=set_op_total_len(left.length(), right.length()),
       )
       for r in left {
         out.push(r)

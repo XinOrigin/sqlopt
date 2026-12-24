@@ -56,6 +56,10 @@ pub fn pk_scan_window_contains(Int32, Int32, Int32, Int32) -> Bool
 
 pub fn semi_join_card_bound(Int32, Int32, Int32) -> Int32
 
+pub fn set_op_merge_remaining(Int32, Int32, Bool) -> Int32
+
+pub fn set_op_union_all_len(Int32, Int32) -> Int32
+
 pub fn sorted_dict_cmp_le_threshold(Int32, Int32, Bool, Int32) -> Bool
 
 pub fn sorted_dict_cmp_lt_threshold(Int32, Int32, Int32) -> Bool
@@ -75,6 +79,14 @@ pub fn topk_heap_next_len(Int32, Int32, Bool) -> Int32
 pub fn topk_slice_bounds_safe(Int32, Int32, Int32) -> Int32
 
 pub fn upper_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
+
+pub fn window_frame_end(Int32, Int32, Int32) -> Int32
+
+pub fn window_partition_len(Int32, Int32, Int32) -> Int32
+
+pub fn window_rank_advance(Int32, Int32) -> Int32
+
+pub fn window_row_number_next(Int32, Int32) -> Int32
 
 pub fn zonemap_int_classify(Int32, Int32, Int32, Int32) -> Int32
 

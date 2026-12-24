@@ -950,3 +950,112 @@ pub fn topk_heap_child_index(
 } {
   2 * parent + 1
 }
+
+///|
+/// 39. `UNION ALL` Result Length = `n_left + n_right` (bounded linear concatenation).
+pub fn set_op_union_all_len(
+  n_left : Int32,
+  n_right : Int32,
+) -> Int32 where {
+  proof_require: 0 <= n_left &&
+  n_left <= 1073741823 &&
+  0 <= n_right &&
+  n_right <= 1073741823,
+  proof_ensure: total => {
+    total == n_left + n_right &&
+    total >= n_left &&
+    total >= n_right &&
+    total <= 2147483646
+  },
+} {
+  n_left + n_right
+}
+
+///|
+/// 40. Ordered Set-Merge Remaining Count: strictly decreases by 1 each step (termination).
+pub fn set_op_merge_remaining(
+  left_rem : Int32,
+  right_rem : Int32,
+  take_left : Bool,
+) -> Int32 where {
+  proof_require: 0 <= left_rem &&
+  left_rem <= 1073741823 &&
+  0 <= right_rem &&
+  right_rem <= 1073741823 &&
+  (take_left → left_rem > 0) &&
+  (!take_left → right_rem > 0),
+  proof_ensure: rem => {
+    rem == left_rem + right_rem - 1 && rem >= 0 && rem < left_rem + right_rem
+  },
+} {
+  if take_left {
+    left_rem - 1 + right_rem
+  } else {
+    left_rem + right_rem - 1
+  }
+}
+
+///|
+/// 41. Window Partition Length: `part_end - part_start` non-negative and in bounds.
+pub fn window_partition_len(
+  part_start : Int32,
+  part_end : Int32,
+  nrows : Int32,
+) -> Int32 where {
+  proof_require: 0 <= part_start && part_start <= part_end && part_end <= nrows,
+  proof_ensure: len => {
+    len == part_end - part_start &&
+    0 <= len &&
+    len <= nrows &&
+    part_start + len == part_end
+  },
+} {
+  part_end - part_start
+}
+
+///|
+/// 42. Cumulative Window Frame Right End (exclusive): `cur + 1` in `(part_start, part_end]`.
+pub fn window_frame_end(
+  part_start : Int32,
+  part_end : Int32,
+  cur : Int32,
+) -> Int32 where {
+  proof_require: 0 <= part_start &&
+  part_start <= cur &&
+  cur < part_end &&
+  part_end <= 2147483647,
+  proof_ensure: frame_end => {
+    frame_end == cur + 1 && part_start < frame_end && frame_end <= part_end
+  },
+} {
+  cur + 1
+}
+
+///|
+/// 43. `RANK` Peer-Skip Advance: `rank + peers` strictly increases.
+pub fn window_rank_advance(
+  rank : Int32,
+  peers : Int32,
+) -> Int32 where {
+  proof_require: 1 <= rank &&
+  rank <= 1073741823 &&
+  1 <= peers &&
+  peers <= 1073741823,
+  proof_ensure: next => {
+    next == rank + peers && next > rank && next >= 2 && next <= 2147483646
+  },
+} {
+  rank + peers
+}
+
+///|
+/// 44. `ROW_NUMBER` Within-Partition Increment: `rn + 1 <= part_len`.
+pub fn window_row_number_next(
+  rn : Int32,
+  part_len : Int32,
+) -> Int32 where {
+  proof_require: 0 <= rn && rn < part_len && part_len <= 2147483647,
+  proof_ensure: next => next == rn + 1 && next > rn && next <= part_len,
+} {
+  rn + 1
+}

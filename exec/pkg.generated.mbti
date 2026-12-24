@@ -40,6 +40,10 @@ pub fn match_like(String, String) -> Bool
 
 pub fn plan_uses_columnar(@plan.PhysicalPlan) -> Bool
 
+pub fn set_op_merge_step(Int32, Int32, Bool) -> Int32
+
+pub fn set_op_total_len(Int32, Int32) -> Int32
+
 pub fn sort_limit_set_op_rows(Array[Array[@types.Value]], Array[@plan.SetOpOrderItem], Int32?, Int32, @types.ExecStats) -> Array[Array[@types.Value]]
 
 pub fn topk_capacity_safe(Int32, Int32, Int32) -> Int32
@@ -55,6 +59,8 @@ pub fn topk_sort_sel_phys(FixedArray[Int32]?, Int32, (Int32, Int32) -> Int32) ->
 pub fn tribool_to_value(@types.TriBool) -> @types.Value
 
 pub fn value_to_tribool(@types.Value) -> @types.TriBool
+
+pub fn window_rank_next(Int32, Int32) -> Int32
 
 // Errors
 
