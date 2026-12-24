@@ -406,7 +406,8 @@ fn inspect_set_op_query_json(
         db.catalog,
       )
       merge_set_op_stats(stats, first_res.stats)
-      let mut rows = first_res.rows
+      let branches : Array[Array[Array[@types.Value]]] = [first_res.rows]
+      let ops : Array[@sql.SetOpKind] = []
       for pair in bound.ops {
         let (op, branch) = pair
         let opt = @optimizer.optimize_bound(branch, db.catalog, db.stats, lv)
@@ -416,8 +417,10 @@ fn inspect_set_op_query_json(
           db.catalog,
         )
         merge_set_op_stats(stats, res.stats)
-        rows = @exec.combine_set_op_rows(rows, res.rows, op, stats)
+        ops.push(op)
+        branches.push(res.rows)
       }
+      let mut rows = @exec.execute_set_op_chain(branches, ops, stats)
       rows = @exec.sort_limit_set_op_rows(
         rows,
         bound.order_by,
