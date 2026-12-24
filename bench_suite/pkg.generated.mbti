@@ -17,6 +17,8 @@ pub fn canonical_queries() -> Array[BenchmarkQuery]
 
 pub fn check_fuzz_query_equiv(@types.Catalog, @stats.StatsCatalog, String, @plan.OptLevel) -> Bool raise @types.SqlOptError
 
+pub fn check_o7_o8_equiv(String, @types.QueryResult, @types.QueryResult, Bool) -> Unit raise @types.SqlOptError
+
 pub fn compiles_to_holistic_program(@types.Catalog, @stats.StatsCatalog, String) -> Bool raise @types.SqlOptError
 
 pub fn evaluate_generic_suite(@types.Catalog, @stats.StatsCatalog, @plan.OptLevel, repeats? : Int32, reference? : Array[@types.QueryResult]?) -> (SuiteSummary, Array[@types.QueryResult]) raise @types.SqlOptError
@@ -31,6 +33,10 @@ pub fn gen_fuzz_sql(UInt64) -> String
 
 pub fn generic_queries() -> Array[BenchmarkQuery]
 
+pub fn measure_o7_o8_interleaved(@types.Catalog, @stats.StatsCatalog, Array[BenchmarkQuery], reps? : Int32, warmup? : Int32, order_log? : Array[String]?) -> Array[O8BenchQueryResult] raise @types.SqlOptError
+
+pub fn median_us(Array[Double]) -> Double
+
 // Errors
 
 // Types and methods
@@ -40,6 +46,23 @@ pub(all) struct BenchmarkQuery {
   title : String
   category : String
   sql : String
+}
+
+#derive(@debug.Debug)
+pub(all) struct O8BenchQueryResult {
+  query_id : String
+  o7_exec_us : Double
+  o8_exec_us : Double
+  o7_plan_us : Double
+  o8_plan_us : Double
+  o7_work : Int32
+  o8_work : Int32
+  o7_logical : Int32
+  o8_logical : Int32
+  holistic : Bool
+  exact_match : Bool
+  o7_samples : Array[Double]
+  o8_samples : Array[Double]
 }
 
 #derive(@debug.Debug)
