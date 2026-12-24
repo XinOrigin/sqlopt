@@ -1653,7 +1653,13 @@ pub fn sort_limit_set_op_rows(
     })
   }
   let out : Array[Array[@types.Value]] = []
-  let start = if offset < sorted.length() { offset } else { sorted.length() }
+  let start = if offset < 0 {
+    0
+  } else if offset > sorted.length() {
+    sorted.length()
+  } else {
+    offset
+  }
   let end = match limit {
     Some(lim) =>
       if lim <= 0 {

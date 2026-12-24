@@ -609,6 +609,34 @@ fn Parser::parse_over_clause(
 }
 
 ///|
+fn Parser::parse_limit_int(
+  self : Parser,
+  clause : String,
+) -> Int32 raise @types.SqlOptError {
+  let mut neg = false
+  if self.tok is TokMinus {
+    neg = true
+    self.next_token()
+  } else if self.tok is TokPlus {
+    self.next_token()
+  }
+  if self.tok is TokInt {
+    let n = self.tok_int
+    self.next_token()
+    if neg {
+      -n
+    } else {
+      n
+    }
+  } else if neg && self.tok is TokIntMinAbs {
+    self.next_token()
+    -2147483647 - 1
+  } else {
+    raise @types.ParseError("Expected integer after " + clause)
+  }
+}
+
+///|
 fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
   self.enter_depth()
   let ctes = self.parse_with_clause()
@@ -664,25 +692,13 @@ fn Parser::parse_select(self : Parser) -> SelectStmt raise @types.SqlOptError {
   }
   let limit = if self.tok is KwLimit {
     self.next_token()
-    if self.tok is TokInt {
-      let n = self.tok_int
-      self.next_token()
-      Some(n)
-    } else {
-      raise @types.ParseError("Expected integer after LIMIT")
-    }
+    Some(self.parse_limit_int("LIMIT"))
   } else {
     None
   }
   let offset = if self.tok is KwOffset {
     self.next_token()
-    if self.tok is TokInt {
-      let n = self.tok_int
-      self.next_token()
-      Some(n)
-    } else {
-      raise @types.ParseError("Expected integer after OFFSET")
-    }
+    Some(self.parse_limit_int("OFFSET"))
   } else {
     None
   }
