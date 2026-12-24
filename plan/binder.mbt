@@ -10,6 +10,8 @@ priv struct BindCtx {
   col_names : Map[ColId, String]
   col_to_rel : Map[ColId, Int32]
   hidden_cols : Map[ColId, Bool]
+  raw_hidden : Map[ColId, Bool]
+  not_qualified : Map[ColId, Bool]
   mut ctes : Map[String, @sql.CteDef]
   resolving : Map[String, Bool]
   mut cte_depth : Int32
@@ -351,10 +353,15 @@ fn BindCtx::bind_table_ref(
       let rplan = self.bind_table_ref(right, outer_scope, col_types)
       let combined_cols : Array[ColMeta] = []
       for c in lplan.schema() {
-        combined_cols.push(c)
+        let adjusted : ColMeta = if kind == Right || kind == Full {
+          { ..c, nullable: true, }
+        } else {
+          c
+        }
+        combined_cols.push(adjusted)
       }
       for c in rplan.schema() {
-        let adjusted : ColMeta = if kind == Left {
+        let adjusted : ColMeta = if kind == Left || kind == Full {
           { ..c, nullable: true, }
         } else {
           c
@@ -392,6 +399,7 @@ fn BindCtx::bind_table_ref(
         using_cols
       }
       let mut bound_cond : BExpr? = None
+      let using_pairs : Array[(ColMeta, ColMeta)] = []
       if eff_using.length() > 0 {
         let l_schema = lplan.schema()
         let r_schema = rplan.schema()
@@ -421,6 +429,11 @@ fn BindCtx::bind_table_ref(
           match (lmatch, rmatch) {
             (Some(lc), Some(rc)) => {
               self.hidden_cols[rc.col_id] = true
+              if kind == Right || kind == Full {
+                self.hidden_cols[lc.col_id] = true
+                self.raw_hidden[lc.col_id] = true
+                using_pairs.push((lc, rc))
+              }
               let eq = Binary(op=Eq, Col(lc.col_id), Col(rc.col_id))
               bound_cond = match bound_cond {
                 Some(prev) => Some(Binary(op=And, prev, eq))
@@ -447,9 +460,20 @@ fn BindCtx::bind_table_ref(
         }
         vc
       }
+      let qualified_combined : Array[ColMeta] = if self.not_qualified.is_empty() {
+        combined_cols
+      } else {
+        let qc : Array[ColMeta] = []
+        for c in combined_cols {
+          if !self.not_qualified.contains(c.col_id) {
+            qc.push(c)
+          }
+        }
+        qc
+      }
       let join_scope : Scope = {
         cols: visible_combined,
-        qualified_cols: combined_cols,
+        qualified_cols: qualified_combined,
         outer: outer_scope,
         aliases: {},
       }
@@ -468,7 +492,52 @@ fn BindCtx::bind_table_ref(
       } else {
         combined_cols
       }
-      LJoin(left=lplan, right=rplan, kind~, cond=bound_cond, out_cols~)
+      let join_node = LJoin(
+        left=lplan,
+        right=rplan,
+        kind~,
+        cond=bound_cond,
+        out_cols~,
+      )
+      if (kind == Right || kind == Full) && using_pairs.length() > 0 {
+        let proj_exprs : Array[(ColId, BExpr)] = []
+        let proj_cols : Array[ColMeta] = []
+        let merged_for : Map[ColId, (ColMeta, ColId)] = Map([])
+        for pair in using_pairs {
+          let (lc, rc) = pair
+          let cc = self.alloc_col(lc.rel_id, lc.table_alias + "." + lc.name)
+          let cc_meta : ColMeta = {
+            col_id: cc,
+            rel_id: lc.rel_id,
+            table_alias: lc.table_alias,
+            base_table: lc.base_table,
+            base_col: lc.base_col,
+            name: lc.name,
+            col_type: lc.col_type,
+            nullable: true,
+          }
+          col_types[cc] = lc.col_type
+          self.not_qualified[cc] = true
+          merged_for[lc.col_id] = (cc_meta, rc.col_id)
+        }
+        for c in combined_cols {
+          proj_exprs.push((c.col_id, Col(c.col_id)))
+          proj_cols.push(c)
+          match merged_for.get(c.col_id) {
+            Some(entry) => {
+              let (cc_meta, rc_id) = entry
+              proj_exprs.push(
+                (cc_meta.col_id, Coalesce([Col(c.col_id), Col(rc_id)])),
+              )
+              proj_cols.push(cc_meta)
+            }
+            None => ()
+          }
+        }
+        LProject(input=join_node, exprs=proj_exprs, out_cols=proj_cols)
+      } else {
+        join_node
+      }
     }
   }
 }
@@ -822,6 +891,43 @@ fn BindCtx::bind_agg_expr(
       CaseWhen(branches=bbs, else_expr=bel)
     }
     Coalesce(args) => {
+      if args.length() > 1 {
+        for plen in 1..<args.length() {
+          let prefix_args : Array[@sql.Expr] = []
+          for i in 0..<plen {
+            prefix_args.push(args[i])
+          }
+          let prefix_expr : @sql.Expr = @sql.Coalesce(prefix_args)
+          let bound_opt : BExpr? = Some(
+            self.bind_expr(prefix_expr, pre_scope, col_types),
+          ) catch {
+            _ => None
+          }
+          match bound_opt {
+            Some(bp) =>
+              for g in group_entries {
+                if bexpr_eq(g.1, bp) {
+                  let bargs : Array[BExpr] = [Col(g.0)]
+                  for i in plen..<args.length() {
+                    bargs.push(
+                      self.bind_agg_expr(
+                        args[i],
+                        pre_scope,
+                        group_entries,
+                        aggs,
+                        agg_out_cols,
+                        select_aliases,
+                        col_types,
+                      ),
+                    )
+                  }
+                  return Coalesce(bargs)
+                }
+              }
+            None => ()
+          }
+        }
+      }
       let bargs : Array[BExpr] = []
       for a in args {
         bargs.push(
@@ -991,9 +1097,20 @@ fn BindCtx::bind_select_internal(
     }
     vc
   }
+  let qualified_plan_cols : Array[ColMeta] = if self.not_qualified.is_empty() {
+    plan.schema()
+  } else {
+    let qc : Array[ColMeta] = []
+    for c in plan.schema() {
+      if !self.not_qualified.contains(c.col_id) {
+        qc.push(c)
+      }
+    }
+    qc
+  }
   let base_scope : Scope = {
     cols: visible_plan_cols,
-    qualified_cols: plan.schema(),
+    qualified_cols: qualified_plan_cols,
     outer: outer_scope,
     aliases: {},
   }
@@ -1179,7 +1296,7 @@ fn BindCtx::bind_select_internal(
           let target = tname.to_lower()
           let mut found = false
           for c in plan.schema() {
-            if c.table_alias == target {
+            if c.table_alias == target && !self.raw_hidden.contains(c.col_id) {
               raw_projs.push((Col(c.col_id), c.name, c.rel_id))
               found = true
             }
@@ -1323,6 +1440,8 @@ pub fn bind_select(
     col_names: {},
     col_to_rel: {},
     hidden_cols: {},
+    raw_hidden: {},
+    not_qualified: {},
     ctes: {},
     resolving: {},
     cte_depth: 0,

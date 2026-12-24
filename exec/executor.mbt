@@ -150,6 +150,18 @@ fn pad_right_nulls(
 }
 
 ///|
+fn pad_left_nulls(
+  rrow : Array[@types.Value],
+  left_arity : Int32,
+) -> Array[@types.Value] {
+  let out = Array::make(left_arity + rrow.length(), @types.Value::Null)
+  for j in 0..<rrow.length() {
+    out[left_arity + j] = rrow[j]
+  }
+  out
+}
+
+///|
 fn hash_tuple_keys(keys : Array[@types.Value]) -> UInt32 {
   let mut h = 0x811c9dc5U
   for v in keys {
@@ -638,13 +650,19 @@ pub fn exec_plan_rows(
       }
       out
     }
-    PNestedLoopJoin(left~, right~, kind~, right_arity~, cond~, ..) => {
+    PNestedLoopJoin(left~, right~, kind~, left_arity~, right_arity~, cond~, ..) => {
       let lrows = exec_plan_rows(left, outer_env, catalog, stats)
       let rrows = exec_plan_rows(right, outer_env, catalog, stats)
       let out : Array[Array[@types.Value]] = []
+      let r_matched : Array[Bool] = if kind == Right || kind == Full {
+        Array::make(rrows.length(), false)
+      } else {
+        []
+      }
       for lr in lrows {
         let mut matched = false
-        for rr in rrows {
+        for r_idx in 0..<rrows.length() {
+          let rr = rrows[r_idx]
           stats.join_comparisons += 1
           stats.logical_join_cmps += 1
           let combined = concat_rows(lr, rr)
@@ -654,8 +672,11 @@ pub fn exec_plan_rows(
           }
           if ok {
             matched = true
+            if kind == Right || kind == Full {
+              r_matched[r_idx] = true
+            }
             match kind {
-              Inner | Cross | Left => {
+              Inner | Cross | Left | Right | Full => {
                 stats.tuples_evaluated += 1
                 out.push(combined)
               }
@@ -670,7 +691,7 @@ pub fn exec_plan_rows(
         }
         if !matched {
           match kind {
-            Left => {
+            Left | Full => {
               stats.tuples_evaluated += 1
               out.push(pad_right_nulls(lr, right_arity))
             }
@@ -679,6 +700,14 @@ pub fn exec_plan_rows(
               out.push(lr)
             }
             _ => ()
+          }
+        }
+      }
+      if kind == Right || kind == Full {
+        for j in 0..<rrows.length() {
+          if !r_matched[j] {
+            stats.tuples_evaluated += 1
+            out.push(pad_left_nulls(rrows[j], left_arity))
           }
         }
       }
@@ -692,6 +721,7 @@ pub fn exec_plan_rows(
       runtime_filter~,
       left_keys~,
       right_keys~,
+      left_arity~,
       right_arity~,
       residual~,
       ..
@@ -703,14 +733,15 @@ pub fn exec_plan_rows(
         false
       }
       if !actual_build_left {
-        // Build on `right`, probe with `left` (`Inner`, `Left`, `Semi`, `Anti`)
+        // Build on `right`, probe with `left` (`Inner`, `Left`, `Right`, `Full`, `Semi`, `Anti`)
         let rrows = exec_plan_rows(right, outer_env, catalog, stats)
         let buckets : Map[
           UInt32,
-          Array[(Array[@types.Value], Array[@types.Value])],
+          Array[(Array[@types.Value], Array[@types.Value], Int32)],
         ] = Map([])
         let lead_bkeys : Array[@types.Value] = []
-        for rr in rrows {
+        for r_idx in 0..<rrows.length() {
+          let rr = rrows[r_idx]
           let rkeys = eval_key_list(right_keys, rr, outer_env, catalog, stats)
           if !join_keys_have_null(rkeys) {
             stats.hash_builds += 1
@@ -720,8 +751,8 @@ pub fn exec_plan_rows(
             }
             let h = hash_tuple_keys(rkeys)
             match buckets.get(h) {
-              Some(arr) => arr.push((rkeys, rr))
-              None => buckets[h] = [(rkeys, rr)]
+              Some(arr) => arr.push((rkeys, rr, r_idx))
+              None => buckets[h] = [(rkeys, rr, r_idx)]
             }
           }
         }
@@ -740,6 +771,11 @@ pub fn exec_plan_rows(
           )
         } else {
           exec_plan_rows(left, outer_env, catalog, stats)
+        }
+        let r_matched : Array[Bool] = if kind == Right || kind == Full {
+          Array::make(rrows.length(), false)
+        } else {
+          []
         }
         for lr in lrows {
           let lkeys = eval_key_list(left_keys, lr, outer_env, catalog, stats)
@@ -762,8 +798,11 @@ pub fn exec_plan_rows(
                     }
                     if res_ok {
                       matched = true
+                      if kind == Right || kind == Full {
+                        r_matched[cand.2] = true
+                      }
                       match kind {
-                        Inner | Cross | Left => {
+                        Inner | Cross | Left | Right | Full => {
                           stats.tuples_evaluated += 1
                           out.push(combined)
                         }
@@ -782,7 +821,7 @@ pub fn exec_plan_rows(
           }
           if !matched {
             match kind {
-              Left => {
+              Left | Full => {
                 stats.tuples_evaluated += 1
                 out.push(pad_right_nulls(lr, right_arity))
               }
@@ -791,6 +830,14 @@ pub fn exec_plan_rows(
                 out.push(lr)
               }
               _ => ()
+            }
+          }
+        }
+        if kind == Right || kind == Full {
+          for idx in 0..<rrows.length() {
+            if !r_matched[idx] {
+              stats.tuples_evaluated += 1
+              out.push(pad_left_nulls(rrows[idx], left_arity))
             }
           }
         }
@@ -949,6 +996,7 @@ pub fn exec_plan_rows(
       left_keys~,
       right_keys~,
       key_asc~,
+      left_arity~,
       right_arity~,
       residual~,
       ..
@@ -960,6 +1008,7 @@ pub fn exec_plan_rows(
         left_keys,
         right_keys,
         key_asc,
+        left_arity,
         right_arity,
         residual,
         None,
@@ -1061,13 +1110,16 @@ pub fn exec_plan_rows(
             left_keys~,
             right_keys~,
             key_asc~,
+            left_arity~,
             right_arity~,
             residual~,
             ..
           ),
         ) if group_slots.length() == 1 &&
           left_keys.length() == 1 &&
-          group_slots[0] == left_keys[0] =>
+          group_slots[0] == left_keys[0] &&
+          kind != Right &&
+          kind != Full =>
           exec_merge_join_core(
             left,
             right,
@@ -1075,6 +1127,7 @@ pub fn exec_plan_rows(
             left_keys,
             right_keys,
             key_asc,
+            left_arity,
             right_arity,
             residual,
             Some(mg),
@@ -1444,6 +1497,7 @@ fn exec_merge_join_core(
   left_keys : Array[Int32],
   right_keys : Array[Int32],
   key_asc : Array[Bool],
+  left_arity : Int32,
   right_arity : Int32,
   residual : @plan.PExpr?,
   max_emitted_groups : Int32?,
@@ -1455,7 +1509,7 @@ fn exec_merge_join_core(
   // Fast Clustered Right-Lookup Merge Path (`O4_Cascades`+):
   // When `right` is a verified clustered-ascending `PSeqScan` on `right_keys[0]`,
   // stream/gallop directly into `rtbl.rows` at surviving `left` keys with early stop on Semi/Anti & Top-K!
-  if left_keys.length() == 1 && key_asc[0] {
+  if left_keys.length() == 1 && key_asc[0] && kind != Right && kind != Full {
     match right {
       PSeqScan(
         table_name=rt_name,
@@ -1608,7 +1662,7 @@ fn exec_merge_join_core(
               }
               matched = true
               match kind {
-                Inner | Cross | Left => {
+                Inner | Cross | Left | Right | Full => {
                   stats.tuples_evaluated += 1
                   out.push(combined)
                 }
@@ -1725,7 +1779,7 @@ fn exec_merge_join_core(
 
   // General Multi-Key / DESC / Non-Base-Scan MergeJoin
   let lrows = exec_plan_rows(left, outer_env, catalog, stats)
-  if lrows.is_empty() {
+  if lrows.is_empty() && kind != Right && kind != Full {
     return out
   }
   let rrows_raw = exec_plan_rows(right, outer_env, catalog, stats)
@@ -1741,10 +1795,18 @@ fn exec_merge_join_core(
     false
   }
   let rrows : Array[Array[@types.Value]] = []
-  for rr in rrows_raw {
+  let r_orig_idx : Array[Int32] = []
+  for r_idx in 0..<rrows_raw.length() {
+    let rr = rrows_raw[r_idx]
     if !has_null_slot(rr, right_keys) {
       rrows.push(rr)
+      r_orig_idx.push(r_idx)
     }
+  }
+  let r_matched : Array[Bool] = if kind == Right || kind == Full {
+    Array::make(rrows_raw.length(), false)
+  } else {
+    []
   }
   let nl = lrows.length()
   let nr = rrows.length()
@@ -1764,7 +1826,7 @@ fn exec_merge_join_core(
   while i < nl {
     let lr = lrows[i]
     if has_null_slot(lr, left_keys) {
-      if kind == Left {
+      if kind == Left || kind == Full {
         stats.tuples_evaluated += 1
         out.push(pad_right_nulls(lr, right_arity))
       } else if kind == Anti {
@@ -1795,8 +1857,11 @@ fn exec_merge_join_core(
       }
       if res_ok {
         matched = true
+        if kind == Right || kind == Full {
+          r_matched[r_orig_idx[jr]] = true
+        }
         match kind {
-          Inner | Cross | Left => {
+          Inner | Cross | Left | Right | Full => {
             stats.tuples_evaluated += 1
             out.push(combined)
           }
@@ -1812,7 +1877,7 @@ fn exec_merge_join_core(
     }
     if !matched {
       match kind {
-        Left => {
+        Left | Full => {
           stats.tuples_evaluated += 1
           out.push(pad_right_nulls(lr, right_arity))
         }
@@ -1824,6 +1889,14 @@ fn exec_merge_join_core(
       }
     }
     i += 1
+  }
+  if kind == Right || kind == Full {
+    for idx in 0..<rrows_raw.length() {
+      if !r_matched[idx] {
+        stats.tuples_evaluated += 1
+        out.push(pad_left_nulls(rrows_raw[idx], left_arity))
+      }
+    }
   }
   out
 }

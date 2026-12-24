@@ -127,14 +127,7 @@ pub fn pushdown_semi_anti_joins(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
       let new_out : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         l.schema().copy()
       } else {
-        let comb : Array[@plan.ColMeta] = []
-        for c in l.schema() {
-          comb.push(c)
-        }
-        for c in r.schema() {
-          comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-        }
-        comb
+        combine_join_schemas_kind(l.schema(), r.schema(), kind)
       }
       LJoin(left=l, right=r, kind~, cond~, out_cols=new_out)
     }
@@ -781,14 +774,7 @@ pub fn lower_dphyp_cbo(
       let out_sch : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
         lsch
       } else {
-        let comb : Array[@plan.ColMeta] = []
-        for c in lsch {
-          comb.push(c)
-        }
-        for c in rsch {
-          comb.push(if kind == Left { { ..c, nullable: true, } } else { c })
-        }
-        comb
+        combine_join_schemas_kind(lsch, rsch, kind)
       }
       (jp, out_sch, c1 + c2 + 1)
     }

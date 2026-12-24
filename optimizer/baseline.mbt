@@ -122,6 +122,18 @@ pub fn lower_baseline_physical(
           } else {
             raw_pairs * sel
           }
+        Right =>
+          if raw_pairs * sel < rc.est_rows {
+            rc.est_rows
+          } else {
+            raw_pairs * sel
+          }
+        Full =>
+          if raw_pairs * sel < lc.est_rows + rc.est_rows {
+            lc.est_rows + rc.est_rows
+          } else {
+            raw_pairs * sel
+          }
         _ => raw_pairs * sel
       }
       let cost : @plan.PlanCost = {

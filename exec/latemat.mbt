@@ -2308,7 +2308,7 @@ fn exec_latemat_plan(
       right_arity~,
       residual=None,
       ..
-    ) if kind != Cross => {
+    ) if kind != Cross && kind != Right && kind != Full => {
       let l_needed = FixedArray::make(left_arity, false)
       if lk_slot >= 0 && lk_slot < left_arity {
         l_needed[lk_slot] = true
@@ -3553,7 +3553,7 @@ fn exec_latemat_plan(
       left_arity~,
       residual=None,
       ..
-    ) if rsr.base_col == r_cols[rk_slot] =>
+    ) if rsr.base_col == r_cols[rk_slot] && kind != Right && kind != Full =>
       exec_latemat_merge_join(
         cfg,
         plan,
@@ -4813,7 +4813,10 @@ fn exec_latemat_stream_agg(
         residual=None,
         ..
       ),
-    ) if lk_slot == gslot && rsr.base_col == r_cols[rk_slot] =>
+    ) if lk_slot == gslot &&
+      rsr.base_col == r_cols[rk_slot] &&
+      kind != Right &&
+      kind != Full =>
       exec_latemat_merge_join(
         cfg,
         input,
