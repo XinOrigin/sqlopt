@@ -1,8 +1,8 @@
 # `sqlopt` 快速上手：从 `CREATE TABLE` 到 `EXPLAIN ANALYZE`
 
-本教程带你从零创建一个 MoonBit 项目，接入 `XinOrigin/sqlopt`，依次完成建表、插入数据、`ANALYZE`、查询、对比 `O0` 与 `O7` 优化级别、查看 `EXPLAIN ANALYZE` 执行计划，最后介绍浏览器工作台的使用方法。文中所有代码片段与输出均已在 `XinOrigin/sqlopt@0.14.0`（内容同 GitHub `v1.4.0`）上实际运行验证。
+本教程带你从零创建一个 MoonBit 项目，接入 `XinOrigin/sqlopt`，依次完成建表、插入数据、`ANALYZE`、查询、对比 `O0` 与 `O8` 优化级别、查看 `EXPLAIN ANALYZE` 执行计划、体验 Round 10 新特性（视图、`INSERT ... SELECT`、窗口函数、外连接、递归 CTE），最后介绍浏览器工作台的使用方法。文中所有代码片段与输出均已在 `XinOrigin/sqlopt@0.15.0`（内容同 GitHub `v1.5.0`）上实际运行验证。
 
-> 版本说明：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表版本为 **`0.14.0`**，与 GitHub 发布 **`v1.4.0`** 内容一致。
+> 版本说明：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表版本为 **`0.15.0`**，与 GitHub 发布 **`v1.5.0`** 内容一致。
 
 ---
 
@@ -36,7 +36,7 @@ cd sqlopt_demo
 moon add XinOrigin/sqlopt
 ```
 
-`moon add` 会在 `moon.mod` 末尾写入依赖（当前为 `"XinOrigin/sqlopt@0.14.0"`）。接着编辑 `cmd/main/moon.pkg`，导入 `sqlopt` 与 `types` 包：
+`moon add` 会在 `moon.mod` 末尾写入依赖（当前为 `"XinOrigin/sqlopt@0.15.0"`）。接着编辑 `cmd/main/moon.pkg`，导入 `sqlopt` 与 `types` 包：
 
 ```moonbit
 import {
@@ -47,13 +47,13 @@ import {
 pkgtype(kind: "executable")
 ```
 
-> `O0_Baseline`、`O7_HolisticFusion` 等优化级别构造器会根据参数类型自动解析，无需额外导入 `XinOrigin/sqlopt/plan`；`@types.results_equiv` 用于结果等价性校验，因此需要导入 `XinOrigin/sqlopt/types`。
+> `O0_Baseline`、`O7_HolisticFusion`、`O8_CompiledPipeline` 等优化级别构造器会根据参数类型自动解析，无需额外导入 `XinOrigin/sqlopt/plan`；`@types.results_equiv` 用于结果等价性校验，因此需要导入 `XinOrigin/sqlopt/types`。
 
 ---
 
 ## 2. 建表、插入数据并执行 `ANALYZE`
 
-把下面的代码写入 `cmd/main/main.mbt`。`Database::new(level=O7_HolisticFusion)` 创建一个默认使用最高优化级别的内存数据库；`exec_script` 接受以分号分隔的 SQL 脚本，支持 `CREATE TABLE`、`INSERT INTO`、`ANALYZE`、`EXPLAIN` 与 `SELECT`。
+把下面的代码写入 `cmd/main/main.mbt`。`Database::new(level=O7_HolisticFusion)` 创建一个默认使用最高优化级别的内存数据库；`exec_script` 接受以分号分隔的 SQL 脚本，支持 `CREATE TABLE`、`CREATE VIEW`、`INSERT INTO`、`INSERT ... SELECT`、`ANALYZE`、`EXPLAIN` 与 `SELECT`。
 
 ```moonbit
 let db = @sqlopt.Database::new(level=O7_HolisticFusion)
@@ -103,23 +103,26 @@ Storage | 1 | 190
 
 ---
 
-## 4. 对比 `O0` 与 `O7`
+## 4. 对比 `O0` 与 `O8`
 
 `query_with_level(sql, level)` 可以用任意优化级别执行同一条查询。`@types.results_equiv(a, b, ordered=true)` 校验两个结果是否逐位等价：
 
 ```moonbit
 let r0 = db.query_with_level(sql, O0_Baseline)
 let r7 = db.query_with_level(sql, O7_HolisticFusion)
+let r8 = db.query_with_level(sql, O8_CompiledPipeline)
 println("O0 === O7: " + @types.results_equiv(r0, r7, ordered=true).to_string())
+println("O0 === O8: " + @types.results_equiv(r0, r8, ordered=true).to_string())
 ```
 
 输出：
 
 ```text
 O0 === O7: true
+O0 === O8: true
 ```
 
-可用的 8 个优化级别为：`O0_Baseline`、`O1_Rewrite`、`O2_Physical`、`O3_DPhypCBO`、`O4_Cascades`、`O5_Vectorized`、`O6_LateMat`、`O7_HolisticFusion`。
+可用的 9 个优化级别为：`O0_Baseline`、`O1_Rewrite`、`O2_Physical`、`O3_DPhypCBO`、`O4_Cascades`、`O5_Vectorized`、`O6_LateMat`、`O7_HolisticFusion`、`O8_CompiledPipeline`。
 
 ---
 
@@ -234,7 +237,143 @@ output_rows=2, rows_scanned=2, join_cmps=0, hash_probes=1, subq_evals=0, total_w
 
 ---
 
-## 6. 使用内置 TPC-H 数据集
+## 6. Round 10 新特性：视图、`INSERT ... SELECT`、窗口函数、外连接与递归 CTE
+
+Round 10（`v1.5.0`）新增了更完整的 SQL 表面与优化器规则。下面用一个综合示例演示 `CREATE VIEW`、`INSERT ... SELECT`、`RIGHT JOIN`、窗口函数、`FULL OUTER JOIN`、`WITH RECURSIVE`、`NATURAL JOIN` 与 `UNION DISTINCT`。
+
+### 6.1 建表、视图与 `INSERT ... SELECT`
+
+```moonbit
+let db = @sqlopt.Database::new(level=O8_CompiledPipeline)
+let _ = db.exec_script(
+  "CREATE TABLE depts (id INT NOT NULL, name TEXT NOT NULL);" +
+  "CREATE TABLE staff (id INT NOT NULL, dept_id INT, salary FLOAT);" +
+  "INSERT INTO depts VALUES (1, 'Optimizer'), (2, 'Storage'), (3, 'Unstaffed');" +
+  "INSERT INTO staff VALUES (10, 1, 210.0), (11, 1, 190.0), (12, 2, 175.0);" +
+  "CREATE VIEW staff_view (dept_id, salary) AS SELECT dept_id, salary FROM staff;" +
+  "CREATE TABLE staff_copy (id INT NOT NULL, dept_id INT, salary FLOAT);" +
+  "INSERT INTO staff_copy (id, dept_id, salary) SELECT id + 100, dept_id, salary FROM staff;" +
+  "ANALYZE;",
+)
+let view_count = db.query("SELECT COUNT(*) AS n FROM staff_view")
+println(view_count.format_table())
+```
+
+输出：
+
+```text
+n
+---
+3
+```
+
+`CREATE VIEW` 支持可选列名表、嵌套视图与实时重求值（每次查询都会重新展开视图定义）；`INSERT ... SELECT` 支持列名表、NULL 默认值、聚合/`GROUP BY`/`UNION ALL` 源、自插入快照物化、0 行无操作，并在约束失败时原子回滚。
+
+### 6.2 `RIGHT JOIN` + 窗口函数
+
+```moonbit
+let ranked = db.query(
+  "SELECT d.name, s.salary, " +
+  "ROW_NUMBER() OVER (PARTITION BY d.name ORDER BY s.salary DESC) AS rn, " +
+  "RANK() OVER (PARTITION BY d.name ORDER BY s.salary DESC) AS rk, " +
+  "SUM(s.salary) OVER (PARTITION BY d.name ORDER BY s.salary DESC) AS running " +
+  "FROM depts d RIGHT JOIN staff s ON d.id = s.dept_id " +
+  "ORDER BY d.name ASC, s.salary DESC",
+)
+println(ranked.format_table())
+```
+
+输出：
+
+```text
+name | salary | rn | rk | running
+----+-----+-----+-----+----
+Optimizer | 210 | 1 | 1 | 210
+Optimizer | 190 | 2 | 2 | 400
+Storage | 175 | 1 | 1 | 175
+```
+
+窗口函数支持 `ROW_NUMBER()`、`RANK()` 以及 `SUM`/`AVG`/`COUNT`/`COUNT(*) OVER (PARTITION BY ... ORDER BY ...)`。默认帧为 `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`（并列 peers 全部纳入）；NULL 排序约定为 `ASC NULLS LAST` / `DESC NULLS FIRST`。窗口函数只允许出现在 SELECT 列表/ORDER BY（及派生表 SELECT）中，出现在 WHERE/JOIN ON/GROUP BY/HAVING 会报错；不支持窗口嵌套、窗口与 GROUP BY/聚合混用或窗口 `DISTINCT`。
+
+### 6.3 `FULL OUTER JOIN`
+
+```moonbit
+let full = db.query(
+  "SELECT d.name, COUNT(*) AS n " +
+  "FROM depts d FULL OUTER JOIN staff s ON d.id = s.dept_id " +
+  "GROUP BY d.name ORDER BY d.name ASC",
+)
+println(full.format_table())
+```
+
+输出：
+
+```text
+name | n
+----+----
+Optimizer | 2
+Storage | 1
+Unstaffed | 1
+```
+
+`RIGHT [OUTER] JOIN`、`FULL [OUTER] JOIN` 与 `NATURAL [INNER | LEFT | RIGHT | FULL] JOIN` 均遵循 ANSI 三值逻辑：`NULL = NULL` 不匹配，`ON` 过滤在匹配前生效，`WHERE` 在连接后生效；`USING`/`NATURAL` 会按左表列顺序合并公共键列。
+
+### 6.4 `WITH RECURSIVE`
+
+```moonbit
+let rec = db.query(
+  "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5) " +
+  "SELECT SUM(n) AS total FROM seq",
+)
+println(rec.format_table())
+```
+
+输出：
+
+```text
+total
+---
+15
+```
+
+`WITH RECURSIVE` 支持线性 `UNION`/`UNION ALL` 递归、`UNION` 去重终止与多列状态；迭代上限 1,000 次、行数上限 100,000 行，超限会给出清晰错误。非递归 CTE 中的自引用会被拒绝。
+
+### 6.5 `NATURAL JOIN` 与 `UNION DISTINCT`
+
+```moonbit
+let natural = db.query(
+  "WITH a(k, v) AS (SELECT id, name FROM depts), b(k, w) AS (SELECT id, name FROM depts) " +
+  "SELECT COUNT(*) AS n FROM a NATURAL JOIN b",
+)
+println(natural.format_table())
+let un = db.query(
+  "SELECT dept_id FROM staff UNION DISTINCT SELECT dept_id FROM staff_copy ORDER BY dept_id",
+)
+println(un.format_table())
+```
+
+输出：
+
+```text
+n
+---
+3
+```
+
+```text
+dept_id
+---
+1
+2
+```
+
+`WITH name(c1, ...) AS (...)` 支持列别名（列数不匹配会报错）；`UNION DISTINCT` 是 `UNION` 的标准别名（去重、NULL 相等）。
+
+> 优化器规则：整数 IN-list ≥ 8 项使用开放寻址哈希集合，字符串 IN-list 使用有序 `StrCol` 字典位图；`LIKE 'prefix%'`（纯字面前缀）改写为 `col >= 'prefix' AND col < succ(prefix)`；`IS NULL`/`IS NOT NULL` 使用有效位图探测 + 64 行 ZoneMap 裁剪；`ORDER BY ... LIMIT` 使用有界 Top-K 堆（容量 `min(ng, offset + limit)` 防溢出）。
+
+---
+
+## 7. 使用内置 TPC-H 数据集
 
 `Database::tpch(scale=..., level=...)` 会构建一个预填充的倾斜 TPC-H 风格 7 表数据库（`scale=1` 约 1,040 行，`scale=2` 约 2,050 行）：
 
@@ -260,9 +399,9 @@ o_orderkey | items
 
 ---
 
-## 7. 浏览器工作台使用说明
+## 8. 浏览器工作台使用说明
 
-### 7.1 打开方式
+### 8.1 打开方式
 
 - **在线 Demo**：<https://xinorigin.github.io/sqlopt/>
 - **本地启动**（在仓库根目录执行）：
@@ -273,16 +412,16 @@ o_orderkey | items
 
   然后访问 <http://localhost:8080/>。
 
-工作台是单文件 `web/index.html`，直接加载同目录的 `web/sqlopt_engine.wasm`（`515 KB` / gzip 后 `183 KB`），不依赖任何 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
+工作台是单文件 `web/index.html`，直接加载同目录的 `web/sqlopt_engine.wasm`（**`585,761 B`** / gzip 后 **`206,110 B`**，`572.0 KiB` / `201.3 KiB`），不依赖任何 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
 
-### 7.2 界面与操作步骤
+### 8.2 界面与操作步骤
 
 1. **等待引擎就绪**：页面右上角徽标从 `Loading WasmGC Engine...` 变为 `WasmGC Engine Ready (xx ms)` 后，按钮才可点击。页面会自动加载第 2 条 TPC-H 预设查询并执行。
-2. **选择预设查询与数据规模**：左侧 `12 Canonical TPC-H Queries` 面板列出 `Q01`–`Q12`，点击任意卡片即可切换查询并立即运行。右上角 `Scale` 下拉框可切换 `SF=1 (1,040 rows)` / `SF=2 (2,050 rows)` / `SF=3 (3,060 rows)` / `SF=5 (5,080 rows)`；切换 Scale 会重置 TPC-H 目录并重新执行当前查询。
+2. **选择预设查询与数据规模**：左侧 `12 Canonical TPC-H Queries + Round 10 Feature Presets` 面板列出 `Q01`–`Q12` 与 `R10-01`–`R10-10`（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、窗口函数、IN-list、`LIKE` 前缀、`IS NULL`、Top-K、CTE 列别名、`UNION DISTINCT`），点击任意卡片即可切换查询并立即运行。右上角 `Scale` 下拉框可切换 `SF=1 (1,040 rows)` / `SF=2 (2,050 rows)` / `SF=3 (3,060 rows)` / `SF=5 (5,080 rows)`；切换 Scale 会重置 TPC-H 目录并重新执行当前查询。
 3. **编辑并运行 SQL**：在 `Interactive SQL Editor` 文本框中修改查询，按 `Ctrl+Enter`（macOS 为 `⌘+Enter`）或点击 `Run & Compare O0 → O8` 运行。SQL 出错时，编辑器下方会显示红色错误横幅。
-4. **查看多阶优化进展**：`Multi-Round Optimizer Progression` 区域展示 `O0`..`O7` 共 8 张卡片，每张卡片显示该阶的 `Batch Ops`、`Logical Work`、相对上一阶的降幅与工作量条形图。点击任意卡片即可在下方查看该阶的计划。区域右上角显示等价性状态，例如 `✓ Bit-Exact Verified (O0 === O7) · N× Batch Ops (...) · M× Logical Work (...)`。
-5. **查看计划与差异**：计划面板提供 `Physical Plan`、`Logical Plan`、`O0 vs O7 Diff` 三个标签页；标题栏显示 `Memo: N groups / M exprs · Est Cost=...`，遥测栏显示 `Batch Ops`、`Logical Work`、`Scanned`、`Join Cmps`、`Hash Probes`、`Subq Evals`。
-6. **查看查询结果**：`Verified Query Output` 面板展示 `O7` 的执行结果表格（`NULL` 显示为 `NULL`，最多展示前 100 行，并显示总行数与执行耗时）。
+4. **查看多阶优化进展**：`Multi-Round Optimizer Progression` 区域展示 `O0`..`O8` 共 9 张卡片，每张卡片显示该阶的 `Batch Ops`、`Logical Work`、相对上一阶的降幅与工作量条形图。点击任意卡片即可在下方查看该阶的计划。区域右上角显示等价性状态，例如 `✓ Bit-Exact Verified (O0 === O8) · N× Batch Ops (...) · M× Logical Work (...)`。
+5. **查看计划与差异**：计划面板提供 `Physical Plan`、`Logical Plan`、`O0 vs O8 Diff` 三个标签页；标题栏显示 `Memo: N groups / M exprs · Est Cost=...`，遥测栏显示 `Batch Ops`、`Logical Work`、`Scanned`、`Join Cmps`、`Hash Probes`、`Subq Evals`。
+6. **查看查询结果**：`Verified Query Output` 面板展示 `O8` 的执行结果表格（`NULL` 显示为 `NULL`，最多展示前 100 行，并显示总行数与执行耗时）。
 7. **查看 `ANALYZE` 统计**：页面底部 `ANALYZE Catalog Statistics` 面板按表列出每列的 `NDV`、直方图桶数（`H16`）与 `CLUSTERED` 标记；鼠标悬停在列上可查看 Top MCV。
 8. **自定义表与数据**：展开 `Custom Schema / DDL & ANALYZE Scratchpad` 折叠面板，其中预置了：
 
@@ -292,7 +431,15 @@ o_orderkey | items
    ANALYZE;
    ```
 
-   点击 `Execute DDL/DML Script` 执行，成功后显示 `✓ Script executed & catalog updated`，底部目录统计随之更新。随后在 SQL 编辑器中输入下面的查询并运行即可看到结果：
+   点击 `Execute DDL/DML Script` 执行，成功后显示 `✓ Script executed & catalog updated`，底部目录统计随之更新。草稿区同样支持 `CREATE VIEW` 与 `INSERT ... SELECT`，例如：
+
+   ```sql
+   CREATE VIEW demo_alpha AS SELECT tag, price FROM demo_items WHERE tag = 'alpha';
+   INSERT INTO demo_items (id, tag, price) SELECT 4, 'gamma', 25.0;
+   ANALYZE;
+   ```
+
+   随后在 SQL 编辑器中输入下面的查询并运行即可看到结果：
 
    ```sql
    SELECT tag, COUNT(*) AS cnt, SUM(price) AS total
@@ -312,12 +459,13 @@ o_orderkey | items
 
 ---
 
-## 8. 下一步
+## 9. 下一步
 
-- 中文项目总览与 8 阶优化数据：[`README.zh-CN.md`](../README.zh-CN.md)
+- 中文项目总览与 9 阶优化数据：[`README.zh-CN.md`](../README.zh-CN.md)
 - 英文主 README（含可运行 doctest）：[`README.mbt.md`](../README.mbt.md)
 - 架构与算法深入解析：[`DESIGN.md`](../DESIGN.md)
 - 基准测试报告：[`BENCHMARK.md`](../BENCHMARK.md)
+- 泛化抗过拟合基线（`G01–G30`）：[`docs/genbench_baseline.md`](genbench_baseline.md)
 - SQLite 差分一致性报告：[`CONFORMANCE.md`](../CONFORMANCE.md)
 - AI Agent 集成指南：[`SKILL.md`](../SKILL.md)
 - 路线图与开放工作项：[`ROADMAP.md`](../ROADMAP.md)
