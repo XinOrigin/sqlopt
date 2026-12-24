@@ -192,27 +192,48 @@ fn rec_select_refs_table(sel : @sql.SelectStmt, lname : String) -> Bool {
 }
 
 ///|
-fn rec_value_key(v : @types.Value) -> String {
-  match v {
-    Null => "N"
-    Bool(true) => "B1"
-    Bool(false) => "B0"
-    Int(i) => "I" + i.to_string()
-    Float(f) => "F" + f.to_string()
-    Str(s) => "S" + s.length().to_string() + ":" + s
+fn rec_row_hash(row : Array[@types.Value]) -> UInt32 {
+  let mut h = 0x811c9dc5U
+  for v in row {
+    h = @types.hash_combine_u32(h, @types.value_hash(v))
   }
+  h
 }
 
 ///|
-fn rec_row_key(row : Array[@types.Value]) -> String {
-  let sb = StringBuilder()
-  for i in 0..<row.length() {
-    if i > 0 {
-      sb.write_char('|')
-    }
-    sb.write_string(rec_value_key(row[i]))
+fn rec_row_equiv(a : Array[@types.Value], b : Array[@types.Value]) -> Bool {
+  if a.length() != b.length() {
+    return false
   }
-  sb.to_string()
+  for i in 0..<a.length() {
+    if !@types.exact_key_equiv(a[i], b[i]) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn rec_seen_insert(
+  seen : Map[UInt32, Array[Array[@types.Value]]],
+  row : Array[@types.Value],
+) -> Bool {
+  let h = rec_row_hash(row)
+  match seen.get(h) {
+    Some(bucket) => {
+      for prev in bucket {
+        if rec_row_equiv(prev, row) {
+          return false
+        }
+      }
+      bucket.push(row)
+      true
+    }
+    None => {
+      seen[h] = [row]
+      true
+    }
+  }
 }
 
 ///|
@@ -411,12 +432,10 @@ fn Database::materialize_recursive_ctes(
     }
     let all_rows : Array[Array[@types.Value]] = []
     let working : Array[Array[@types.Value]] = []
-    let seen : Map[String, Bool] = Map([])
+    let seen : Map[UInt32, Array[Array[@types.Value]]] = Map([])
     for row in base_res.rows {
       if is_distinct {
-        let key = rec_row_key(row)
-        if !seen.contains(key) {
-          seen[key] = true
+        if rec_seen_insert(seen, row) {
           all_rows.push(row)
           working.push(row)
         }
@@ -459,9 +478,7 @@ fn Database::materialize_recursive_ctes(
         }
         for row in step_res.rows {
           if is_distinct {
-            let key = rec_row_key(row)
-            if !seen.contains(key) {
-              seen[key] = true
+            if rec_seen_insert(seen, row) {
               all_rows.push(row)
               next_working.push(row)
             }

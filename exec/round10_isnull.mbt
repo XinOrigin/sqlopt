@@ -167,7 +167,11 @@ pub fn collect_null_rows(
     for i in 0..<span {
       rows[i] = start + i
     }
-    return (rows, @types.valid_word_count(span), span)
+    return (
+      rows,
+      @types.valid_word_count(span),
+      @verified.is_null_probe_complement(0, span),
+    )
   }
   let buf = FixedArray::make(span, 0)
   let mut out = 0
