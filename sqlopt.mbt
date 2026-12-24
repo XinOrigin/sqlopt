@@ -238,8 +238,8 @@ pub fn Database::explain(
 }
 
 ///|
-/// Execute a semicolon-separated SQL script (`CREATE TABLE`, `INSERT INTO`, `ANALYZE`,
-/// `EXPLAIN`, `SELECT`), returning the result of the final statement (if any).
+/// Execute a semicolon-separated SQL script (`CREATE TABLE`, `CREATE VIEW`, `INSERT INTO`,
+/// `ANALYZE`, `EXPLAIN`, `SELECT`), returning the result of the final statement (if any).
 pub fn Database::exec_script(
   self : Database,
   script : String,
@@ -253,10 +253,21 @@ pub fn Database::exec_script(
       CreateTable(name~, columns~) => {
         let _ = self.catalog.create_table(name, columns)
       }
+      CreateView(name~, columns~, query=_, query_sql~) => {
+        let _ = self.catalog.create_view(name, columns, query_sql)
+      }
       InsertValues(table~, rows~) => {
         let tbl = match self.catalog.get_table(table) {
           Some(t) => t
-          None => raise @types.BindError("Unknown table in INSERT: " + table)
+          None =>
+            match self.catalog.get_view(table) {
+              Some(_) =>
+                raise @types.BindError(
+                  "cannot modify " + table + " because it is a view",
+                )
+              None =>
+                raise @types.BindError("Unknown table in INSERT: " + table)
+            }
         }
         let empty_scope_cols : Array[@plan.ColMeta] = []
         let dummy_sub = fn(
@@ -313,7 +324,12 @@ pub fn Database::exec_script(
       Analyze(table=Some(tname)) =>
         match self.catalog.get_table(tname) {
           Some(t) => self.stats.analyze_table(t)
-          None => raise @types.BindError("Unknown table in ANALYZE: " + tname)
+          None =>
+            match self.catalog.get_view(tname) {
+              Some(_) => ()
+              None =>
+                raise @types.BindError("Unknown table in ANALYZE: " + tname)
+            }
         }
       Analyze(table=None) => self.analyze_all()
       Explain(analyze~, sel) =>
