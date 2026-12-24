@@ -1,4 +1,4 @@
-# 2026 MoonBit 线上开源黑客松（12 月赛季）参赛申报与验收指南（`sqlopt v1.3.0`，mooncakes.io 发布为 `0.13.0`）
+# 2026 MoonBit 线上开源黑客松（12 月赛季）参赛申报与验收指南（`sqlopt v1.4.0`，mooncakes.io 发布为 `0.14.0`）
 
 本文档提供可直接复制粘贴至 **2026 MoonBit 线上开源黑客松（12 月赛季）飞书初审报名表** 的完整立项文案，以及确保稳拿 **初审 300 元 MoonBit365 Token** + **终审 500 元完赛现金支持** 并冲击 **季度大奖（3,000–12,000 元）** 的逐项验收核对单。
 
@@ -10,7 +10,7 @@
 `sqlopt` — 纯 MoonBit 基于代价的 SQL 查询优化器（Cascades + `DPhyp`）、`ColIndex`/`ClusteredCSR` 列式引擎与全阶段融合推送执行引擎
 
 ### 2. 一句话简介
-零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O8` 九阶优化体系（含 `O8_CompiledPipeline` 扁平编译管线；6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **75/75** 项验证目标（27 个生产直连定理，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 机器整数溢出检查下 99/108 通过，9 项非线性算术目标超时）及 **SQLite 3.45.1** 外部独立差分预言机 **108/108** 全部一致，全量支持 `wasm-gc`（**515 KB / 183 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台；已发布至 mooncakes.io（`XinOrigin/sqlopt@0.13.0`，内容与 GitHub `v1.3.0` 一致）。
+零外部依赖的纯 MoonBit 分析型 SQL 查询优化器与列式向量化引擎，完整实现 `O0..O8` 九阶优化体系（含 `O8_CompiledPipeline` 扁平编译管线；6 态 `NullAbs` 代数重写 / 子查询解嵌套、无排序列式 `ANALYZE` + MCV/16 桶等深直方图、`DPhyp` 超图稠密连接枚举、Columbia/Cascades 自顶向下 `Memo`、`#valtype` 扁平 Arena + 64-bit SWAR、64 行 ZoneMap + `ClusteredCSR` / `ColIndex` 主键直寻址 + 自适应按需 `UnclusteredCSR` + 有序字典字符串区间裁剪、无数据快照 `HolisticProgram` 全阶段融合推送 IR），并通过 `moon prove`（Why3 + Z3）证毕 **75/75** 项验证目标（27 个生产直连定理，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 机器整数溢出检查下 99/108 通过，9 项非线性算术目标超时）及 **SQLite 3.45.1** 外部独立差分预言机 **108/108** 全部一致，全量支持 `wasm-gc`（**515 KB / 183 KB gz** 零 JS 胶水直连加载）/ `wasm` / `js` / `native` 四大后端与浏览器实时交互工作台；已发布至 mooncakes.io（`XinOrigin/sqlopt@0.14.0`，内容与 GitHub `v1.4.0` 一致）。
 
 ### 3. 生态查重与立项价值说明（防“生态重叠”驳回核心段）
 经对 `mooncakes.io` 检索核验：现有 SQL 相关包主要是 SQLite C FFI 绑定或简易 SQL 字符串拼接器，未发现纯 MoonBit 原生实现的 Cost-Based SQL Query Optimizer（Cascades Memo + `DPhyp` 超图枚举 + 直方图代价模型 + `ColIndex`/`ClusteredCSR` / ZoneMap + 全阶段融合推送引擎），**生态重叠度为 0**。
@@ -43,9 +43,9 @@
 - [ ] **2. 加入官方选手群并修改群昵称**：按照 12 月赛事页面要求加入赛事群，将群昵称改为 `XinOrigin`（GitHub ID，避免影响奖金发放）。
 - [ ] **3. 注册并登录 MoonBit365**：使用飞书报名时填写的 GitHub 账号 `XinOrigin` 注册并登录 MoonBit365，否则无法发放 300 元 Token。
 - [ ] **4. 提交飞书初审报名表**：使用本文档第一节文案填写（表单最多可提交 3 次，可修改）。
-- [x] **5. 发布到 mooncakes.io**：已执行 `moon login`（GitHub 账号 `XinOrigin`）。注册表在 MoonBit 1.0 正式版前只接受主版本为 `0` 的包，因此以 **`XinOrigin/sqlopt@0.13.0`** 发布（内容与 GitHub `v1.3.0` 一致）；验收要求包含 Mooncakes 发布与 CI 覆盖。
+- [x] **5. 发布到 mooncakes.io**：已执行 `moon login`（GitHub 账号 `XinOrigin`）。注册表在 MoonBit 1.0 正式版前只接受主版本为 `0` 的包，因此以 **`XinOrigin/sqlopt@0.14.0`** 发布（内容与 GitHub `v1.4.0` 一致；此前 `0.13.0` 对应 `v1.3.0`）；验收要求包含 Mooncakes 发布与 CI 覆盖。
 - [x] **6. GitHub Actions 与 GitHub Pages 已配置**：
   - `.github/workflows/ci.yml`：Ubuntu / macOS / Windows 三平台 4 后端矩阵测试 + Windows MSVC native + `z3` `moon prove` + Node 22 WasmGC `js-string` 冒烟测试 + `scripts/sqlite_conformance.py` 全自动流水线。
   - `.github/workflows/pages.yml`：将 `web/` 部署到 GitHub Pages，在线 Live Demo：`https://xinorigin.github.io/sqlopt/`。
-- [ ] **7. 十二月赛季实质新增工作（`v1.4.0`）**：按 [`ROADMAP.md`](ROADMAP.md) 推进，完成后打 `v1.4.0` tag 并发布 Release，再提交结项验收。
+- [x] **7. 十二月赛季实质新增工作（`v1.4.0`）**：按 [`ROADMAP.md`](ROADMAP.md) 完成 CTE、集合运算、`JOIN USING`、`O8_CompiledPipeline`、证明/一致性扩展、genbench 与中文文档，已打 `v1.4.0` tag 并发布 Release（mooncakes.io `0.14.0`），可提交结项验收。
 - [ ] **8. 提交初审 → 领取 300 元 Token → 提交结项验收 → 领取 500 元现金支持 → 参与季度优秀项目评选**。

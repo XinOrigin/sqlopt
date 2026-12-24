@@ -19,7 +19,7 @@ Goal: close the most visible SQL feature gaps and make `sqlopt` usable as a stan
 - [x] **Conformance expansion** — add CTE / set-op / `USING` / CSV cases to `scripts/sqlite_conformance.py` (target ≥ 60 differential queries).
 - [x] **`O8_CompiledPipeline`** — flat `#valtype` compiled pipeline (`CPred` / `CStep`) with O7 fallback, exposed in the CLI, `EXPLAIN` and the WasmGC browser bridge.
 - [x] **Docs** — Chinese README (`README.zh-CN.md`) and a step-by-step quickstart tutorial.
-- [ ] **Release** — publish `XinOrigin/sqlopt@0.14.0` to mooncakes.io, tag `v1.4.0`, update the browser workbench presets.
+- [x] **Release** — publish `XinOrigin/sqlopt@0.14.0` to mooncakes.io, tag `v1.4.0`, update the browser workbench presets.
 
 ## `v1.5.0` — Query Power & Community (January 2027 quarterly review)
 

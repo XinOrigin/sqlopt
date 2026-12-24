@@ -10,11 +10,11 @@
 
 [English](README.mbt.md) | 简体中文
 
-`sqlopt`（GitHub 发布版本 **`v1.3.0`**，mooncakes.io 注册表版本 **`0.13.0`**，两者内容一致）是一个**零外部依赖、纯 MoonBit** 的分析型 SQL 查询优化器与列式向量化执行引擎，面向浏览器内嵌 OLAP（`wasm-gc` 仅 **`515 KB`** / gzip 后 **`183 KB`**，通过 WasmGC `js-string` 内置直接加载，零 JS 胶水）、边缘分析与数据库编译器研究。
+`sqlopt`（GitHub 发布版本 **`v1.4.0`**，mooncakes.io 注册表版本 **`0.14.0`**，两者内容一致）是一个**零外部依赖、纯 MoonBit** 的分析型 SQL 查询优化器与列式向量化执行引擎，面向浏览器内嵌 OLAP（`wasm-gc` 仅 **`515 KB`** / gzip 后 **`183 KB`**，通过 WasmGC `js-string` 内置直接加载，零 JS 胶水）、边缘分析与数据库编译器研究。
 
 它完整实现了 **8 阶优化体系（`O0_Baseline` → `O7_HolisticFusion`）与第 9 阶 `O8_CompiledPipeline` 扁平编译管线**，组合了 **6 态 `NullAbs` 代数重写**、**关联子查询解嵌套**、**无排序列式 `ANALYZE`（Top-K MCV + 16 桶等深直方图）**、**Moerkotte-Neumann `DPhyp` 超图稠密连接枚举**、**Columbia/Cascades 自顶向下属性驱动 `Memo` 搜索**、**64-bit SWAR 有效位图列式执行**、**64 行 ZoneMap + $O(1)$ `ClusteredCSR` / `ColIndex`（`DenseIdentityPK`、`UniqueDirect`、`MultiCSR`）/ 惰性 `UnclusteredCSR` + 有序 `StrCol` 字典**、**无数据快照 `HolisticProgram` 全阶段融合推送**、**`moon prove`（`Why3` + `Z3`）形式化验证不变量（`27` 个生产直连定理，`75/75` 项验证目标，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 下 99/108 通过，9 项非线性算术目标超时）**，以及 **独立的 `SQLite 3.45.1` 差分一致性验证（`108/108` 通过）**。
 
-> **版本说明**：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表以 **`XinOrigin/sqlopt@0.13.0`** 发布，内容与 GitHub 发布 **`v1.3.0`** 完全一致。`moon add XinOrigin/sqlopt` 会安装 `0.13.0`。
+> **版本说明**：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表以 **`XinOrigin/sqlopt@0.14.0`** 发布，内容与 GitHub 发布 **`v1.4.0`** 完全一致。`moon add XinOrigin/sqlopt` 会安装 `0.14.0`。
 
 ---
 

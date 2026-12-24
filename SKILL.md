@@ -3,7 +3,7 @@ name: sqlopt
 description: Use the pure-MoonBit `XinOrigin/sqlopt` Cost-Based SQL Query Optimizer (Cascades Memo, DPhyp hypergraph bushy join enumeration, MCV + equi-depth histograms, ColIndex PK/UnclusteredCSR, 64-row ZoneMaps, ClusteredCSR, Whole-Stage Push Fusion, O8 flat compiled pipeline, 75/75 Z3 moon prove goals, and 64-bit SWAR columnar vectorized engine) to embed analytical SQL, inspect multi-level query plans (`O0_Baseline` through `O8_CompiledPipeline`), run differential SQL testing, or extend optimizer rules.
 ---
 
-# `XinOrigin/sqlopt` — MoonBit Agent Skill Guide (`v1.3.0`)
+# `XinOrigin/sqlopt` — MoonBit Agent Skill Guide (`v1.4.0`)
 
 `XinOrigin/sqlopt` is a zero-dependency, pure-MoonBit analytical SQL query optimizer and vectorized execution engine supporting all 4 MoonBit backends (`wasm-gc`, `wasm`, `js`, `native`), `moon prove` formal verification (**`75/75` Z3 goals across `27` live-wired theorems**, `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout), and independent `SQLite 3.45.1` differential conformance (**`108/108` PASS**).
 

@@ -8,7 +8,7 @@
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-22c55e.svg)](https://xinorigin.github.io/sqlopt/)
 
-`sqlopt` (`v1.3.0`) is a **zero-dependency, pure-MoonBit** analytical SQL query optimizer and columnar vectorized execution engine built for embedded browser OLAP (**`515 KB`** `wasm-gc` / **`183 KB`** gzipped, loaded directly via WasmGC `js-string` builtins with zero JS glue), edge analytics, and database compiler research.
+`sqlopt` (`v1.4.0`) is a **zero-dependency, pure-MoonBit** analytical SQL query optimizer and columnar vectorized execution engine built for embedded browser OLAP (**`515 KB`** `wasm-gc` / **`183 KB`** gzipped, loaded directly via WasmGC `js-string` builtins with zero JS glue), edge analytics, and database compiler research.
 
 ## Install
 
@@ -18,7 +18,7 @@ moon add XinOrigin/sqlopt
 
 Import `"XinOrigin/sqlopt"` (and optionally `"XinOrigin/sqlopt/plan"` or `"XinOrigin/sqlopt/types"`) in your `moon.pkg`. Try the live browser workbench at **https://xinorigin.github.io/sqlopt/**.
 
-> **Version note**: mooncakes.io only accepts `0.x` versions before MoonBit 1.0 GA, so the registry package is published as **`0.13.0`** — the same content as GitHub release **`v1.3.0`**.
+> **Version note**: mooncakes.io only accepts `0.x` versions before MoonBit 1.0 GA, so the registry package is published as **`0.14.0`** — the same content as GitHub release **`v1.4.0`**.
 
 It implements a complete **8-tier optimization hierarchy (`O0_Baseline` → `O7_HolisticFusion`) plus the `O8_CompiledPipeline` flat compiled-pipeline tier** combining **6-state `NullAbs` algebraic rewrites**, **correlated subquery unnesting**, **zero-sorting columnar `ANALYZE` (Top-K MCV + 16-bucket equi-depth histograms)**, **Moerkotte-Neumann `DPhyp` hypergraph bushy join enumeration**, **Columbia/Cascades top-down property-driven `Memo` search**, **64-bit SWAR validity-bitmap columnar execution**, **64-row ZoneMaps + $O(1)$ `ClusteredCSR` / `ColIndex` (`DenseIdentityPK`, `UniqueDirect`, `MultiCSR`) / lazy `UnclusteredCSR` + sorted `StrCol` dictionaries**, **data-free `HolisticProgram` Whole-Stage Push Fusion**, **`moon prove` (`Why3` + `Z3`) formally verified invariants (`75/75` goals across `27` live-wired theorems, 0 timeouts; `prelude_proof_machine_int`: 99/108 proved, 9 nonlinear goals timeout)**, and **independent `SQLite 3.45.1` differential conformance (`108/108` passed)**.
 

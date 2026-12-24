@@ -1,8 +1,8 @@
 # `sqlopt` 快速上手：从 `CREATE TABLE` 到 `EXPLAIN ANALYZE`
 
-本教程带你从零创建一个 MoonBit 项目，接入 `XinOrigin/sqlopt`，依次完成建表、插入数据、`ANALYZE`、查询、对比 `O0` 与 `O7` 优化级别、查看 `EXPLAIN ANALYZE` 执行计划，最后介绍浏览器工作台的使用方法。文中所有代码片段与输出均已在 `XinOrigin/sqlopt@0.13.0`（内容同 GitHub `v1.3.0`）上实际运行验证。
+本教程带你从零创建一个 MoonBit 项目，接入 `XinOrigin/sqlopt`，依次完成建表、插入数据、`ANALYZE`、查询、对比 `O0` 与 `O7` 优化级别、查看 `EXPLAIN ANALYZE` 执行计划，最后介绍浏览器工作台的使用方法。文中所有代码片段与输出均已在 `XinOrigin/sqlopt@0.14.0`（内容同 GitHub `v1.4.0`）上实际运行验证。
 
-> 版本说明：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表版本为 **`0.13.0`**，与 GitHub 发布 **`v1.3.0`** 内容一致。
+> 版本说明：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表版本为 **`0.14.0`**，与 GitHub 发布 **`v1.4.0`** 内容一致。
 
 ---
 
@@ -36,7 +36,7 @@ cd sqlopt_demo
 moon add XinOrigin/sqlopt
 ```
 
-`moon add` 会在 `moon.mod` 末尾写入依赖（当前为 `"XinOrigin/sqlopt@0.13.0"`）。接着编辑 `cmd/main/moon.pkg`，导入 `sqlopt` 与 `types` 包：
+`moon add` 会在 `moon.mod` 末尾写入依赖（当前为 `"XinOrigin/sqlopt@0.14.0"`）。接着编辑 `cmd/main/moon.pkg`，导入 `sqlopt` 与 `types` 包：
 
 ```moonbit
 import {

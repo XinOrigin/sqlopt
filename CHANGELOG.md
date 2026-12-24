@@ -2,7 +2,11 @@
 
 All notable changes to `sqlopt` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.14.0] — 2026-12-24
+
+### Note
+
+- Round 9 release. The registry does not accept major versions greater than `0` before MoonBit 1.0 GA, so the `v1.4.0` content is published as `0.14.0`; the GitHub release is `v1.4.0`.
 
 ### Added
 
@@ -31,7 +35,7 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 - CI: added the `G01`–`G20` anti-overfit gate and WasmGC smoke assertions for CTE / `USING` / set operations / `LIMIT` overflow; Pages workflow now builds `web_api` to `web/sqlopt_engine.wasm` before deploying and triggers on engine source changes.
 - Packaging: `.moonignore` now keeps docs/scripts/web files linked from `README.mbt.md` in the mooncakes package.
 
-### Planned for `v1.4.0`
+### Planned for `v1.5.0`
 
 - Interactive CLI REPL with CSV import/export.
 
@@ -52,6 +56,8 @@ All notable changes to `sqlopt` are documented in this file. The format follows 
 - Zero-glue WasmGC browser workbench (`web/index.html` + `web/sqlopt_engine.wasm`, `477 KB` / `175 KB` gzip).
 - 4-target CI (`wasm`, `wasm-gc`, `js`, `native`) on Ubuntu, macOS, and Windows, plus formal verification, WasmGC smoke test, and SQLite conformance jobs.
 
-[Unreleased]: https://github.com/XinOrigin/sqlopt/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/XinOrigin/sqlopt/compare/v1.4.0...HEAD
+[0.14.0]: https://mooncakes.io/docs/XinOrigin/sqlopt
+[1.4.0]: https://github.com/XinOrigin/sqlopt/releases/tag/v1.4.0
 [0.13.0]: https://mooncakes.io/docs/XinOrigin/sqlopt
 [1.3.0]: https://github.com/XinOrigin/sqlopt/releases/tag/v1.3.0
