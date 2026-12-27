@@ -1,0 +1,6 @@
+import {
+  "XinOrigin/sqlopt",
+  "XinOrigin/sqlopt/types",
+}
+
+pkgtype(kind: "executable")
