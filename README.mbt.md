@@ -34,6 +34,15 @@ Import `"XinOrigin/sqlopt"` (and optionally `"XinOrigin/sqlopt/plan"` or `"XinOr
 
 ---
 
+## Quickstart Example
+
+The standalone program in [`examples/quickstart`](examples/quickstart) creates an in-memory customer and order database, runs `ANALYZE`, and compares the `O0_Baseline` and `O7_HolisticFusion` plans. From the repository root, run:
+
+```bash
+moon run examples/quickstart --target js
+moon run examples/quickstart --target native --release
+```
+
 ## Runnable Quickstart (`moon test` Doctest Verified)
 
 Every `mbt check` block below is compiled and executed across `wasm`, `wasm-gc`, `js`, and `native` during `moon test`:
@@ -222,6 +231,9 @@ python3 -m http.server 8080 -d web
 - [`docs/quickstart-zh.md`](docs/quickstart-zh.md) — 中文逐步教程（含 Round 10 新特性与浏览器工作台说明）。
 - [`docs/audits/`](docs/audits/) — Per-round optimization, backend, and benchmark audit reports.
 - [`LICENSE`](LICENSE) — Apache-2.0.
+- [`NOTICE`](NOTICE) — Third-party notices.
+- [`AI_USAGE.md`](AI_USAGE.md) — AI usage and contribution disclosure.
+- [`PROJECT_PROPOSAL.md`](PROJECT_PROPOSAL.md) — Project proposal and acceptance criteria.
 
 ## Roadmap & Contributing
 

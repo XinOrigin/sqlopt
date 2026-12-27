@@ -47,6 +47,15 @@ import {
 
 ---
 
+## Quickstart 示例
+
+[`examples/quickstart`](examples/quickstart) 是一个可直接运行的内存数据库示例，会创建客户与订单表、执行 `ANALYZE`，并对比 `O0_Baseline` 与 `O7_HolisticFusion` 计划。在仓库根目录运行：
+
+```bash
+moon run examples/quickstart --target js
+moon run examples/quickstart --target native --release
+```
+
 ## 快速开始（Quickstart）
 
 下面的代码与 [`README.mbt.md`](README.mbt.md) 中的 `mbt check` 代码块一致，会在 `moon test` 期间于 `wasm`、`wasm-gc`、`js`、`native` 四个后端上编译并执行：
@@ -238,6 +247,9 @@ python3 -m http.server 8080 -d web
 - [`CHANGELOG.md`](CHANGELOG.md) — 版本变更记录（`0.15.0` / `v1.5.0`）。
 - [`docs/audits/`](docs/audits/) — 各轮优化、跨后端与基准审计报告。
 - [`LICENSE`](LICENSE) — Apache-2.0。
+- [`NOTICE`](NOTICE) — 第三方声明。
+- [`AI_USAGE.md`](AI_USAGE.md) — AI 使用与贡献披露。
+- [`PROJECT_PROPOSAL.md`](PROJECT_PROPOSAL.md) — 项目提案与验收标准。
 
 ---
 

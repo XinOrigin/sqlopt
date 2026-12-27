@@ -51,6 +51,14 @@ jobs:
         shell: bash
         run: moon check --deny-warn --target all
 
+      - name: Check examples/quickstart across all targets
+        shell: bash
+        run: moon check examples/quickstart --target all --deny-warn
+
+      - name: Run examples/quickstart (native release)
+        shell: bash
+        run: moon run examples/quickstart --target native --release
+
       - name: Run full test & differential fuzz suite (wasm, wasm-gc, js, native)
         shell: bash
         run: moon test --deny-warn --target all
