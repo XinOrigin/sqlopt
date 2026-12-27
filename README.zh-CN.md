@@ -6,7 +6,7 @@
 [![Formal Verification: moon prove 92/92 Z3](https://img.shields.io/badge/moon_prove-92%2F92_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
 [![SQLite 3.45.1 Conformance: 180/180](https://img.shields.io/badge/SQLite_3.45.1_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
 [![Tests: 248](https://img.shields.io/badge/tests-248%2F248_PASS-22c55e)](sqlopt_test.mbt)
-[![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-585%2C761_B_raw_%2F_206%2C110_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
+[![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-596%2C650_B_raw_%2F_209%2C928_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-22c55e.svg)](https://xinorigin.github.io/sqlopt/)
 
@@ -58,7 +58,7 @@ moon run examples/quickstart --target native --release
 
 ## 快速开始（Quickstart）
 
-下面的代码与 [`README.mbt.md`](README.mbt.md) 中的 `mbt check` 代码块一致，会在 `moon test` 期间于 `wasm`、`wasm-gc`、`js`、`native` 四个后端上编译并执行：
+下面的 `moonbit` 代码块仅供阅读，`moon test` 不会将它作为 doctest 执行。对应的测试位于 [`README.mbt.md`](README.mbt.md) 的 `mbt check` 代码块中，可用 `moon test --target all` 在四个后端上运行。
 
 ```moonbit
 let db = @sqlopt.Database::new(level=O7_HolisticFusion)

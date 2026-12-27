@@ -1,3 +1,5 @@
+// The @plan.OptLevel parameters of Database methods let MoonBit resolve
+// O0_Baseline and O7_HolisticFusion without a separate plan import.
 import {
   "XinOrigin/sqlopt",
   "XinOrigin/sqlopt/types",
