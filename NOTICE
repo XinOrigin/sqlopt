@@ -1,0 +1,39 @@
+xinorigin/sqlopt
+Copyright 2026 xinorigin and the sqlopt contributors
+
+This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+These notices are informational and do not modify the License.
+
+Research and algorithm acknowledgments
+
+  Vaughan R. Pratt, "Top Down Operator Precedence" (POPL, 1973).
+  The SQL expression parser uses Pratt's parsing technique.
+
+  Goetz Graefe, "The Cascades Framework for Query Optimization"
+  (IEEE Data Engineering Bulletin, 1995).
+  The optimizer uses Cascades/Columbia-style memoization, physical
+  properties and top-down search.
+
+  Guido Moerkotte and Thomas Neumann, "Dynamic Programming Strikes Back"
+  (SIGMOD, 2008).
+  The join enumerator uses DPhyp to explore connected subgraphs and
+  their complements in a join hypergraph.
+
+These references credit the published ideas. They do not attribute
+ownership of the sqlopt implementation to the authors or imply endorsement.
+
+External tests and tools
+
+  The differential test script (scripts/sqlite_conformance.py) uses the
+  host Python sqlite3 module to run an independent, in-memory SQLite
+  oracle. The recorded results in CONFORMANCE.md used SQLite 3.45.1.
+  The MoonBit engine does not link to SQLite. This distribution includes
+  neither SQLite source code nor SQLite binaries.
+
+  The TPC-H-style queries use project-generated test data. Benchmark
+  results describe this workload only and are not official TPC results.
+  Why3 and Z3 are external verification tools.
+
+No GPL-licensed or otherwise Apache-2.0-incompatible code from the
+referenced implementations or test tools is copied into or bundled with
+sqlopt. External tools remain subject to their own terms.
