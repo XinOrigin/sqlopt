@@ -1,0 +1,54 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/internal/query"
+
+import {
+  "XinOrigin/sqlopt/plan",
+  "XinOrigin/sqlopt/sql",
+  "XinOrigin/sqlopt/stats",
+  "XinOrigin/sqlopt/types",
+}
+
+// Values
+pub fn inspect(@types.Catalog, @stats.StatsCatalog, String) -> Inspection raise @types.SqlOptError
+
+pub fn merge_exec_stats(@types.ExecStats, @types.ExecStats) -> Unit
+
+pub fn prepare(@types.Catalog, @stats.StatsCatalog, @sql.SelectStmt, @plan.OptLevel) -> Prepared raise @types.SqlOptError
+
+// Errors
+
+// Types and methods
+pub(all) enum Comparison {
+  Skipped
+  Reference
+  Matched
+  Mismatched
+}
+
+pub struct Inspection {
+  reference_level : @plan.OptLevel
+  result_level : @plan.OptLevel
+  result : @types.QueryResult
+  levels : Array[LevelReport]
+}
+
+pub struct LevelReport {
+  level : @plan.OptLevel
+  comparison : Comparison
+  stats : @types.ExecStats
+  memo_groups : Int32
+  memo_exprs : Int32
+  cost : @plan.PlanCost
+  logical_plan : String
+  physical_plan : String
+}
+
+type Prepared
+pub fn Prepared::execute(Self) -> @types.QueryResult raise @types.SqlOptError
+pub fn Prepared::explain(Self) -> String
+pub fn Prepared::explain_with_stats(Self, Bool, physical_only? : Bool) -> (String, @types.ExecStats) raise @types.SqlOptError
+pub fn Prepared::physical_plan(Self) -> String
+
+// Type aliases
+
+// Traits

@@ -6,6 +6,10 @@ on:
     paths:
       - 'web/**'
       - 'web_api/**'
+      - 'internal/**'
+      - 'sqlopt.mbt'
+      - 'moon.pkg'
+      - 'verified/**'
       - 'sql/**'
       - 'plan/**'
       - 'optimizer/**'

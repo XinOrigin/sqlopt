@@ -1059,3 +1059,51 @@ pub fn window_row_number_next(
 } {
   rn + 1
 }
+
+///|
+/// 45. Clip a ROWS boundary before addition, even for INT32_MAX FOLLOWING.
+/// Use pos for an inclusive start and pos + 1 for an exclusive end.
+pub fn window_rows_boundary(
+  base : Int32,
+  delta : Int32,
+  len : Int32,
+) -> Int32 where {
+  proof_require: 0 <= base && base <= len && len <= 2147483647,
+  proof_ensure: edge => {
+    0 <= edge &&
+    edge <= len &&
+    (delta < -base || delta > len - base || edge == base + delta) &&
+    (delta >= -base || edge == 0) &&
+    (delta <= len - base || edge == len)
+  },
+} {
+  if delta < -base {
+    0
+  } else if delta > len - base {
+    len
+  } else {
+    base + delta
+  }
+}
+
+///|
+/// 46. Normalize an empty or reversed window to [start, start).
+pub fn window_exclusive_end(
+  start : Int32,
+  stop : Int32,
+  len : Int32,
+) -> Int32 where {
+  proof_require: 0 <= start && start <= len && 0 <= stop && stop <= len,
+  proof_ensure: edge => {
+    start <= edge &&
+    edge <= len &&
+    (stop < start || edge == stop) &&
+    (stop >= start || edge == start)
+  },
+} {
+  if stop < start {
+    start
+  } else {
+    stop
+  }
+}

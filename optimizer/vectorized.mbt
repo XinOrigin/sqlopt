@@ -419,6 +419,7 @@ pub fn mark_plan_columnar(plan : @plan.PhysicalPlan) -> @plan.PhysicalPlan {
         nspecs.push({
           func: spec.func,
           arg: narg,
+          frame: spec.frame,
           partition_by: npart,
           order_by: nord,
         })
@@ -1591,41 +1592,11 @@ fn lower_holistic_scan(
     }
   }
 
-  let mut clustered_base_idx = -1
-  let mut clustered_sample : @types.Value? = None
   let ts_opt = lookup_table_stats_fast(stats, table_name)
-  match ts_opt {
-    Some(ts) if ts.row_count == tbl.row_count() && ts.row_count > 0 =>
-      if ts.col_by_idx.length() == tbl.columns.length() {
-        for c_idx in 0..<tbl.columns.length() {
-          match ts.col_by_idx[c_idx] {
-            Some(cs) if cs.is_sorted_asc && cs.null_count == 0 => {
-              clustered_base_idx = c_idx
-              clustered_sample = cs.min_val
-              break
-            }
-            _ => ()
-          }
-        }
-      } else {
-        for c_idx in 0..<tbl.columns.length() {
-          let cname = tbl.columns[c_idx].name
-          match lookup_col_stats_fast(ts, cname) {
-            Some(cs) if cs.is_sorted_asc && cs.null_count == 0 => {
-              clustered_base_idx = c_idx
-              clustered_sample = cs.min_val
-              break
-            }
-            _ => ()
-          }
-        }
-      }
-    _ => ()
-  }
-
+  let clustered = verified_clustered_column(tbl, ts_opt)
   let delivered : Array[@plan.SortKey] = []
   let mut clust_cid_opt : @plan.ColId? = None
-  if clustered_base_idx >= 0 {
+  if clustered is Some((clustered_base_idx, _)) {
     for i in 0..<ncols {
       if col_indices[i] == clustered_base_idx {
         let cid = out_cols[i].col_id
@@ -1649,10 +1620,9 @@ fn lower_holistic_scan(
     } else {
       nrows
     }
-    let scan_range : @plan.ClusteredScanRange? = if clustered_base_idx >= 0 {
-      Some({ base_col: clustered_base_idx, lo: None, hi: None, })
-    } else {
-      None
+    let scan_range : @plan.ClusteredScanRange? = match clustered {
+      Some((base_col, _)) => Some({ base_col, lo: None, hi: None, })
+      None => None
     }
     let sp = @plan.PhysicalPlan::PSeqScan(
       table_name~,
@@ -1684,7 +1654,7 @@ fn lower_holistic_scan(
   let mut scan_range : @plan.ClusteredScanRange? = None
   let mut residual_preds_opt : Array[@plan.BExpr]? = None
   let mut range_only_preds_opt : Array[@plan.BExpr]? = None
-  if clustered_base_idx >= 0 {
+  if clustered is Some((clustered_base_idx, clustered_sample)) {
     let residual_preds : Array[@plan.BExpr] = []
     let range_only_preds : Array[@plan.BExpr] = []
     let mut lo_b : (@types.Value, Bool)? = None
@@ -1711,8 +1681,9 @@ fn lower_holistic_scan(
             }
             _ => None
           }
-          match (norm, clustered_sample) {
-            (Some((op, bv)), Some(sv)) if @types.sql_compare(sv, bv) is Some(_) => {
+          match norm {
+            Some((op, bv)) if @types.sql_compare(clustered_sample, bv)
+              is Some(_) => {
               absorbed = true
               match op {
                 Eq => {
@@ -2687,30 +2658,14 @@ fn optimize_holistic_core(
         enable_pruning~,
         use_holistic~,
       )
-      let pspecs : Array[@plan.PWindowSpec] = []
-      for spec in specs {
-        let parg : @plan.PExpr? = match spec.arg {
-          Some(a) => Some(compile_pexpr_fast(a, child.schema, rec_sub))
-          None => None
-        }
-        let ppart : Array[@plan.PExpr] = []
-        for p in spec.partition_by {
-          ppart.push(compile_pexpr_fast(p, child.schema, rec_sub))
-        }
-        let pord : Array[@plan.PSortItem] = []
-        for o in spec.order_by {
-          pord.push({
-            expr: compile_pexpr_fast(o.expr, child.schema, rec_sub),
-            asc: o.asc,
-          })
-        }
-        pspecs.push({
-          func: spec.func,
-          arg: parg,
-          partition_by: ppart,
-          order_by: pord,
-        })
-      }
+      let out_cols = window_output_schema(
+        child.schema,
+        out_cols,
+        specs.length(),
+      )
+      let pspecs = compile_window_specs(specs, expr => {
+        compile_pexpr_fast(expr, child.schema, rec_sub)
+      })
       let cc = child.physical.cost()
       let pw = @plan.PhysicalPlan::PWindow(input=child.physical, specs=pspecs, cost={
         est_rows: cc.est_rows,

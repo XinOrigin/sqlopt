@@ -32,6 +32,8 @@ pub fn lower_physical_o2(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog)
 
 pub fn mark_plan_columnar(@plan.PhysicalPlan) -> @plan.PhysicalPlan
 
+pub fn optimize_all(@plan.BoundQuery, @types.Catalog, @stats.StatsCatalog) -> Array[OptimizedQuery] raise @types.SqlOptError
+
 pub fn optimize_bound(@plan.BoundQuery, @types.Catalog, @stats.StatsCatalog, @plan.OptLevel) -> OptimizedQuery raise @types.SqlOptError
 
 pub fn optimize_cascades(@plan.LogicalPlan, @types.Catalog, @stats.StatsCatalog, req_order? : Array[@plan.SortKey], limit_hint? : Int32?, enable_pruning? : Bool) -> CascadesPlanResult raise @types.SqlOptError

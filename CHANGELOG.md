@@ -2,6 +2,27 @@
 
 All notable changes to `sqlopt` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `optimizer.optimize_all` plans O0–O8 with shared rewrites, vectorized input and a data-free HolisticProgram. Single-level planning remains available through `optimize_bound`.
+- Workbench reports now include `reference_level`, `result_level` and a per-tier `comparison` of `reference`, `match`, `mismatch` or `skipped`. The preview uses O7 for both simple and compound queries. Compound plans show each branch and the final sort and limit settings.
+- `DENSE_RANK() OVER (...)` assigns consecutive ranks to distinct sets of ordering keys within each partition. Downstream exhaustive matches on `sql.WindowFunc` must handle the new `DenseRank` variant. Window plans keep the existing O8 fallback.
+- Aggregate windows now accept `ROWS` and `RANGE` with either `BETWEEN ... AND ...` or an implicit `CURRENT ROW` end. Numeric `RANGE` offsets require one ordering key. Ranking functions reject explicit frames. O8 retains its window fallback.
+- SQLite cases A189–A200 bring the report to 212 queries. A separate 896-query matrix covers window boundaries. Two verified helpers clip row offsets and normalize reversed frames.
+
+### Fixed
+
+- The workbench and CLI now use one JSON encoder for query results and errors. Finite floating-point values retain their precision, including values such as `0.0000001` that previously appeared as zero in the workbench. Estimated costs and row counts keep their two-decimal display.
+- Compound `EXPLAIN ANALYZE` executes the displayed branch plans without a second bind or optimization pass.
+- The workbench now guards costly O0/O1 compound queries, reports `exact_match=false` for skipped tiers and compares O8 against O7 when O0 is skipped. The reference keeps `exact_match=true` for compatibility and is excluded from the comparison count.
+- Replacing an analyzed table through `Catalog::register_table` with the same number of rows could drop filters or return rows out of order. Scan planning now checks the replacement's cached column order and uses its own values for range comparisons.
+
+### API migration
+
+- Direct constructors of `sql.Expr::Window` need `frame=None` to retain the default. Add `frame: None` to `plan.WindowSpec` and `plan.PWindowSpec` literals. Match `frame~` or use `..` in window patterns. SQL callers can omit the frame as before.
+
 ## [0.15.0] — 2026-12-24
 
 ### Note

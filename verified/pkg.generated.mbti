@@ -80,6 +80,8 @@ pub fn topk_slice_bounds_safe(Int32, Int32, Int32) -> Int32
 
 pub fn upper_bound_verified(FixedArray[Int32], Int32, Int32, Int32) -> Int32
 
+pub fn window_exclusive_end(Int32, Int32, Int32) -> Int32
+
 pub fn window_frame_end(Int32, Int32, Int32) -> Int32
 
 pub fn window_partition_len(Int32, Int32, Int32) -> Int32
@@ -87,6 +89,8 @@ pub fn window_partition_len(Int32, Int32, Int32) -> Int32
 pub fn window_rank_advance(Int32, Int32) -> Int32
 
 pub fn window_row_number_next(Int32, Int32) -> Int32
+
+pub fn window_rows_boundary(Int32, Int32, Int32) -> Int32
 
 pub fn zonemap_int_classify(Int32, Int32, Int32, Int32) -> Int32
 

@@ -468,7 +468,7 @@
       color: var(--emerald-fg);
     }
 
-    .equiv-warn {
+    .equiv-warn, .tier-label.equiv-warn {
       color: var(--amber-fg);
     }
 
@@ -903,7 +903,7 @@ ANALYZE;</textarea>
       <div id="levels-grid" class="levels-grid"></div>
     </section>
 
-    <!-- Side-by-Side Plan Diff + Verified Query Output -->
+    <!-- Side-by-Side Plan Diff + Query Output -->
     <section class="split-grid" aria-label="Execution Plan and Query Output">
       <div class="panel">
         <div class="panel-header">
@@ -920,7 +920,7 @@ ANALYZE;</textarea>
 
       <div class="panel">
         <div class="panel-header">
-          <h2 class="section-eyebrow">Verified Query Output</h2>
+          <h2 class="section-eyebrow">Query Output</h2>
           <span id="row-count-badge" class="mono" style="font-size: 0.74rem; color: var(--text-muted);"></span>
         </div>
         <div id="result-table-wrap" class="table-wrap"></div>
@@ -938,7 +938,7 @@ ANALYZE;</textarea>
   </main>
 
   <script type="module">
-    const WASM_SIZE_BADGE = 'wasm-gc: 596,650 B (209,928 B gz)';
+    const WASM_SIZE_BADGE = 'wasm-gc: 603,522 B (214,995 B gz)';
     const PROVE_BADGE = 'moon prove: 92/92 Z3 Goals (44 Theorems)';
 
     /**
@@ -1196,6 +1196,15 @@ ANALYZE;</textarea>
       }).join('');
     }
 
+    function comparisonLabel(level) {
+      if (level.skipped) return 'Skipped';
+      if (level.comparison === 'reference') return 'Reference';
+      const ref = splitTierName(level.reference_level).code;
+      if (level.comparison === 'match') return `Matches ${ref}`;
+      if (level.comparison === 'mismatch') return `Differs from ${ref}`;
+      return 'Unverified';
+    }
+
     function renderPlan() {
       syncPlanTabs();
       if (!currentReport || !Array.isArray(currentReport.levels) || currentReport.levels.length === 0) {
@@ -1204,13 +1213,13 @@ ANALYZE;</textarea>
       const levels = currentReport.levels;
       const clampedIdx = Math.min(Math.max(selectedLevelIdx ?? (levels.length - 1), 0), levels.length - 1);
       const lv = levels[clampedIdx];
-      const firstLv = levels[0];
+      const firstLv = levels.find((l) => l.name === currentReport.reference_level) ?? levels[0];
       const lastLv = levels[levels.length - 1];
       const firstCode = splitTierName(firstLv.name).code;
       const lastCode = splitTierName(lastLv.name).code;
 
       tabDiff.textContent = `${firstCode} vs ${lastCode} Diff`;
-      planHeading.textContent = `${lv.name} — Memo: ${lv.memo_groups} groups / ${lv.memo_exprs} exprs · Est Cost=${lv.est_cost}`;
+      planHeading.textContent = `${lv.name} · ${comparisonLabel(lv)} — Memo: ${lv.memo_groups} groups / ${lv.memo_exprs} exprs · Est Cost=${lv.est_cost}`;
 
       if (lv.skipped) {
         planTelemetry.innerHTML =
@@ -1259,40 +1268,31 @@ ANALYZE;</textarea>
 
       levelsGrid.style.setProperty('--tier-count', String(levels.length));
 
-      // Handle l0.skipped === true (or O0..O1 skipped) cleanly by picking first executed reference tier
-      const refIdx = levels.findIndex((l) => !l.skipped);
-      const refLv = refIdx >= 0 ? levels[refIdx] : levels[0];
-      const bestLv = levels[lastIdx];
-      const refCode = splitTierName(refLv.name).code;
-
-      const allExact = levels.every((l) => l.exact_match);
-      const batchRef = Number(refLv.total_work || 0);
-      const batchBestRaw = Number(bestLv.total_work || 0);
-      const logRef = Number(refLv.logical_work ?? refLv.total_work ?? 0);
-      const logBestRaw = Number(bestLv.logical_work ?? bestLv.total_work ?? 0);
-      const batchRatio = (batchRef === 0 && batchBestRaw === 0)
-        ? '1.0'
-        : (batchRef / Math.max(batchBestRaw, 1)).toFixed(1);
-      const logRatio = (logRef === 0 && logBestRaw === 0)
-        ? '1.0'
-        : (logRef / Math.max(logBestRaw, 1)).toFixed(1);
-
-      equivStatus.classList.toggle('equiv-ok', allExact);
-      equivStatus.classList.toggle('equiv-warn', !allExact);
-      if (!allExact) {
-        equivStatus.textContent = '⚠ Result equivalence mismatch detected';
-      } else if (levels[0].skipped) {
-        const skippedCodes = levels.filter((l) => l.skipped).map((l) => splitTierName(l.name).code).join(',');
-        equivStatus.textContent =
-          `✓ Bit-Exact Verified (${refCode} === ${lastCode}; ${skippedCodes} cost-guarded) · ` +
-          `${batchRatio}× Batch Ops (${batchRef.toLocaleString()} → ${batchBestRaw.toLocaleString()}) · ` +
-          `${logRatio}× Logical Work (${logRef.toLocaleString()} → ${logBestRaw.toLocaleString()})`;
+      const refLv = levels.find((l) => l.name === rep.reference_level && l.comparison === 'reference');
+      const skipped = levels.filter((l) => l.skipped).map((l) => splitTierName(l.name).code);
+      const compared = levels.filter((l) => l.comparison === 'match' || l.comparison === 'mismatch');
+      const mismatches = compared.filter((l) => l.comparison === 'mismatch').map((l) => splitTierName(l.name).code);
+      const complete = refLv && compared.length > 0 && compared.length + skipped.length + 1 === levels.length;
+      const verified = Boolean(complete && !mismatches.length);
+      equivStatus.classList.toggle('equiv-ok', verified);
+      equivStatus.classList.toggle('equiv-warn', !verified);
+      const refCode = splitTierName(refLv?.name).code;
+      if (!complete) {
+        equivStatus.textContent = 'Comparison details unavailable';
+      } else if (mismatches.length) {
+        equivStatus.textContent = `⚠ Results differ from ${refCode} at ${mismatches.join(', ')}`;
       } else {
+        const last = levels[lastIdx];
+        const workChange = (label, start, end) => {
+          const ratio = end > 0 ? `${(start / end).toFixed(1)}× ` : '';
+          return `${ratio}${label} (${start.toLocaleString()} → ${end.toLocaleString()})`;
+        };
         equivStatus.textContent =
-          `✓ Bit-Exact Verified (${firstCode} === ${lastCode}) · ` +
-          `${batchRatio}× Batch Ops (${batchRef.toLocaleString()} → ${batchBestRaw.toLocaleString()}) · ` +
-          `${logRatio}× Logical Work (${logRef.toLocaleString()} → ${logBestRaw.toLocaleString()})`;
+          `✓ ${compared.length} tiers match ${refCode} · ${refCode} → ${lastCode} · ` +
+          workChange('Batch Ops', refLv.total_work, last.total_work) + ' · ' +
+          workChange('Logical Work', refLv.logical_work, last.logical_work);
       }
+      if (skipped.length) equivStatus.textContent += ` · Skipped ${skipped.join(', ')} (cost guard)`;
 
       const maxWork = Math.max(...levels.filter((l) => !l.skipped).map((l) => Number(l.total_work || 0)), 1);
 
@@ -1310,12 +1310,8 @@ ANALYZE;</textarea>
         }
 
         let delta;
-        if (l.skipped) {
-          delta = { text: 'Skipped', cls: 'delta-slate' };
-        } else if (idx === 0) {
-          delta = { text: 'Oracle', cls: 'delta-slate' };
-        } else if (!prevNonSkipped) {
-          delta = { text: 'Ref Base', cls: 'delta-slate' };
+        if (l.skipped || !prevNonSkipped) {
+          delta = { text: '—', cls: 'delta-slate' };
         } else {
           delta = formatSignedDelta(Number(prevNonSkipped.total_work), Number(l.total_work));
         }
@@ -1324,7 +1320,7 @@ ANALYZE;</textarea>
           ? 0
           : Math.max(4, Math.min(100, Math.round((Math.log10(Number(l.total_work) + 1) / Math.log10(maxWork + 1)) * 100)));
 
-        const batchDisplay = l.skipped ? 'Skipped' : Number(l.total_work).toLocaleString();
+        const batchDisplay = l.skipped ? '—' : Number(l.total_work).toLocaleString();
         const logicalDisplay = l.skipped ? '—' : Number(l.logical_work ?? l.total_work).toLocaleString();
 
         return `
@@ -1335,6 +1331,7 @@ ANALYZE;</textarea>
                 <span class="delta-pill ${delta.cls}">${escHtml(delta.text)}</span>
               </div>
               <div class="tier-label">${escHtml(label)}</div>
+              <div class="tier-label${l.comparison === 'mismatch' ? ' equiv-warn' : ''}">${escHtml(comparisonLabel(l))}</div>
             </div>
             <div class="tier-metrics">
               <div class="metric-line">
@@ -1365,9 +1362,10 @@ ANALYZE;</textarea>
 
       const totalRows = Number(rep.total_rows ?? rep.rows.length);
       const timingSuffix = lastExecMs !== null ? ` · ${lastExecMs.toFixed(2)} ms` : '';
+      const source = rep.result_level ? `${splitTierName(rep.result_level).code} · ` : '';
       rowBadge.textContent = totalRows > rep.rows.length
-        ? `Showing ${rep.rows.length} of ${totalRows.toLocaleString()} row(s)${timingSuffix}`
-        : `${totalRows.toLocaleString()} row(s)${timingSuffix}`;
+        ? `${source}Showing ${rep.rows.length} of ${totalRows.toLocaleString()} row(s)${timingSuffix}`
+        : `${source}${totalRows.toLocaleString()} row(s)${timingSuffix}`;
 
       if (rep.rows.length === 0) {
         resultWrap.innerHTML = '<div class="empty-state">0 rows returned.</div>';

@@ -1,7 +1,8 @@
 # 发布核对单 — `0.15.0` / `v1.5.0`（Round 10）
 
-> 状态：**发布准备完成，尚未实际发布**（未执行 `moon publish`、未打 tag、未创建 GitHub Release、未 push）。
+> 状态：这是 2026-12-24 的发布准备历史快照。当前发布已完成，GitHub tag/release 为 `v1.5.0`，mooncakes 注册表版本为 `0.15.0`，Pages 在线入口可访问。
 > 版本约定：mooncakes.io 在 MoonBit 1.0 GA 前只接受主版本 `0`，注册表版本为 **`0.15.0`**，GitHub tag/release 为 **`v1.5.0`**，两者内容一致（与 `v1.4.0` → `0.14.0` 相同约定）。
+> 本文的未勾选项保留当时的执行记录，当前状态以 [`docs/audits/round_10_release.md`](audits/round_10_release.md) 为准。
 > 核对日期：2026-12-24 ｜ 分支：`round10/release-prep` ｜ 基线：`round10/integration` @ `8d937f8` ｜ 契约：`R10-W4-05` / §6
 
 ## 1. 发布前门禁（§6.1）实测结果

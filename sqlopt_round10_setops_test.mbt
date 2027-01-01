@@ -756,3 +756,74 @@ test "Round 10 W2-07: O8 and O7 set-op work parity and O0..O8 equivalence" {
     r10_so_assert_stats_equal(r8.stats, r7.stats)
   }
 }
+
+///|
+/// Each compiled HolisticProgram gets a fresh id. Sample the counter on
+/// both sides of EXPLAIN so the test also detects plans built and discarded.
+fn set_op_probe_program_id(db : @sqlopt.Database) -> Int32 raise {
+  let stmt = @sql.parse_select_sql("SELECT COUNT(*) AS n FROM s1")
+  let bound = @plan.bind_select(db.catalog, stmt)
+  let opt = @optimizer.optimize_bound(
+    bound,
+    db.catalog,
+    db.stats,
+    O7_HolisticFusion,
+  )
+  match opt.physical {
+    PVectorTier(prog=Some(prog), ..) => prog.prog_id
+    _ => fail("Expected a compiled COUNT(*) branch")
+  }
+}
+
+///|
+test "compound EXPLAIN ANALYZE prepares each branch once in both entry points" {
+  let db = r10_so_setup_db()
+  let sql = "SELECT COUNT(*) AS n FROM s1 UNION ALL SELECT COUNT(*) FROM s2 ORDER BY n"
+  let before = set_op_probe_program_id(db)
+  let plan = db.explain(sql)
+  let after_plan = set_op_probe_program_id(db)
+  assert_eq(after_plan - before, 3)
+  let report = db.explain(sql, analyze=true)
+  let after_analyze = set_op_probe_program_id(db)
+  assert_eq(after_analyze - after_plan, 3)
+  assert_true(report.has_prefix(plan + "--- Execution Stats ---"))
+  guard db.exec_script("EXPLAIN ANALYZE " + sql) is Some(result) else {
+    fail("Expected a plan")
+  }
+  assert_eq(set_op_probe_program_id(db) - after_analyze, 3)
+  assert_eq(r10_so_plan_text(result), report)
+}
+
+///|
+test "script EXPLAIN preserves compact SELECT output and never evaluates a failing branch" {
+  let db = r10_so_setup_db(level=O0_Baseline)
+  let simple = "SELECT id FROM s1 ORDER BY id"
+  guard db.exec_script("EXPLAIN " + simple) is Some(plain) else {
+    fail("Expected a physical plan")
+  }
+  let physical = r10_so_plan_text(plain)
+  assert_false(physical.contains("--- Logical Plan ---"))
+  assert_true(
+    db.explain(simple).has_suffix("--- Physical Plan ---\n" + physical),
+  )
+  guard db.exec_script("EXPLAIN ANALYZE " + simple) is Some(analyzed) else {
+    fail("Expected a physical plan and counters")
+  }
+  assert_true(
+    r10_so_plan_text(analyzed).has_prefix(physical + "--- Execution Stats ---"),
+  )
+  r10_so_assert_stats_equal(analyzed.stats, db.query(simple).stats)
+  let compound = "SELECT 42 AS k UNION ALL SELECT 1 / 0"
+  guard db.exec_script("EXPLAIN " + compound) is Some(plan) else {
+    fail("Expected the compound plan")
+  }
+  assert_eq(r10_so_plan_text(plan), db.explain(compound))
+  assert_eq(plan.stats.total_work(), 0)
+  let error = try {
+    let _ = db.exec_script("EXPLAIN ANALYZE " + compound)
+    ""
+  } catch {
+    e => e.message()
+  }
+  assert_eq(error, "ExecError: Division by zero")
+}

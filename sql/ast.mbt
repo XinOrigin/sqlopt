@@ -57,10 +57,48 @@ pub(all) enum AggFunc {
 pub(all) enum WindowFunc {
   RowNumber
   Rank
+  DenseRank
   Sum
   Avg
   Count
   CountStar
+}
+
+///|
+/// Offsets are relative to the ordered partition, including for DESC.
+#derive(@debug.Debug, Eq)
+pub(all) enum WindowBound[T] {
+  UnboundedPreceding
+  Preceding(T)
+  CurrentRow
+  Following(T)
+  UnboundedFollowing
+}
+
+///|
+#derive(@debug.Debug, Eq)
+pub(all) enum WindowFrame {
+  Rows(WindowBound[Int32], WindowBound[Int32])
+  Range(WindowBound[Double], WindowBound[Double])
+}
+
+///|
+fn[T : Show] WindowBound::format(self : WindowBound[T]) -> String {
+  match self {
+    UnboundedPreceding => "UNBOUNDED PRECEDING"
+    Preceding(n) => n.to_string() + " PRECEDING"
+    CurrentRow => "CURRENT ROW"
+    Following(n) => n.to_string() + " FOLLOWING"
+    UnboundedFollowing => "UNBOUNDED FOLLOWING"
+  }
+}
+
+///|
+fn WindowFrame::format(self : WindowFrame) -> String {
+  match self {
+    Rows(lo, hi) => "ROWS BETWEEN " + lo.format() + " AND " + hi.format()
+    Range(lo, hi) => "RANGE BETWEEN " + lo.format() + " AND " + hi.format()
+  }
 }
 
 ///|
@@ -80,6 +118,7 @@ pub(all) enum Expr {
     arg~ : Expr?,
     partition_by~ : Array[Expr],
     order_by~ : Array[OrderByItem],
+    frame~ : WindowFrame?,
   )
   CaseWhen(branches~ : Array[(Expr, Expr)], else_expr~ : Expr?)
   Coalesce(Array[Expr])
@@ -237,6 +276,7 @@ pub fn WindowFunc::label(self : WindowFunc) -> String {
   match self {
     RowNumber => "ROW_NUMBER"
     Rank => "RANK"
+    DenseRank => "DENSE_RANK"
     Sum => "SUM"
     Avg => "AVG"
     Count => "COUNT"
@@ -301,7 +341,7 @@ pub fn Expr::format(self : Expr) -> String {
       a.format() +
       ")"
     Agg(func~, distinct=_, arg=None) => func.label() + "()"
-    Window(func~, arg~, partition_by~, order_by~) => {
+    Window(func~, arg~, partition_by~, order_by~, frame~) => {
       let buf = StringBuilder()
       buf.write_string(func.label())
       buf.write_string("(")
@@ -337,6 +377,12 @@ pub fn Expr::format(self : Expr) -> String {
           buf.write_string(order_by[i].expr.format())
           buf.write_string(if order_by[i].asc { " ASC" } else { " DESC" })
         }
+      }
+      if frame is Some(f) {
+        if wrote || order_by.length() > 0 {
+          buf.write_string(" ")
+        }
+        buf.write_string(f.format())
       }
       buf.write_string(")")
       buf.to_string()

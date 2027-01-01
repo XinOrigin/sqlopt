@@ -3,6 +3,7 @@
 > 审计分支：`round10/backend-audit`（基于 `round10/integration` @ `c8d59cf`）
 > 审计日期：2026-12-24
 > 结论：**PASS** — 4 后端编译/测试/构建全绿，新特性在 4 后端行为一致，WasmGC 已由最新 `web_api` 重建并通过 Node 22 冒烟，包内容无泄漏，`moon publish --dry-run` 通过。
+> 当前状态说明：本文是发布前审计的历史记录。递归 CTE 已在当前 `main` 实现并由 `A161–A164` 覆盖，真实发布状态和当前工具链验证见 [`round_10_release.md`](round_10_release.md)。
 
 ## 1. 环境与工具链
 

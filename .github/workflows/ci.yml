@@ -235,6 +235,20 @@ jobs:
               }
             }
 
+            const frameSetup = JSON.parse(ex.exec_script_json(
+              "CREATE TABLE ci_sales (id INT, day INT, amount INT); " +
+                "INSERT INTO ci_sales VALUES (1, 1, 5), (2, 2, 7), (3, 2, 3), (4, 5, 8);"
+            ));
+            assert.equal(frameSetup.ok, true, frameSetup.error);
+            const frames = JSON.parse(ex.inspect_query_json(
+              "SELECT id, SUM(amount) OVER (ORDER BY day, id ROWS 1 PRECEDING), " +
+                "SUM(amount) OVER (ORDER BY day RANGE 1 PRECEDING) FROM ci_sales ORDER BY id"
+            ));
+            assert.equal(frames.ok, true, frames.error);
+            assert.equal(frames.levels.length, 9);
+            assert(frames.levels.every(lv => lv.exact_match));
+            assert.deepEqual(frames.rows, [[1, 5, 5], [2, 12, 15], [3, 10, 15], [4, 11, 8]]);
+
             const recursiveDdl = JSON.parse(
               ex.exec_script_json(
                 "CREATE TABLE ci_rec (x INT NOT NULL); " +
@@ -273,7 +287,7 @@ jobs:
             console.log(
               `WasmGC Node 22 smoke test PASSED: ${(wasmBytes.byteLength / 1024).toFixed(1)} KiB, ` +
                 `${presets.length} presets, ${report.levels.length} tiers verified, ${featureQueries.length} feature queries verified, ` +
-                `recursive CTE + view/INSERT SELECT verified.`
+                `window frames + recursive CTE + view/INSERT SELECT verified.`
             );
           })().catch((err) => {
             console.error(err);
@@ -287,6 +301,12 @@ jobs:
           python3 --version
           python3 -c "import sqlite3; print('SQLite version:', sqlite3.sqlite_version)"
           python3 scripts/sqlite_conformance.py --levels O0,O7,O8
+
+      - name: Compare CLI and WasmGC results, errors and tier status
+        run: node scripts/query_gate.mjs
+
+      - name: Check ROWS and RANGE boundaries against SQLite and O0
+        run: python3 -B scripts/window_frame_gate.py
 
       - name: Anti-overfit generalized workload gate (G01–G30)
         run: python3 scripts/genbench_gate.py

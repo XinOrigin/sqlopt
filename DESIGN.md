@@ -67,7 +67,7 @@ flowchart LR
 - **Honest Dual Telemetry (`ExecStats`)**: Tracks both 64-row SWAR batch/index work (`total_work()`, honestly counting batch hash probes) and uniform tuple-level work (`logical_work() >= total_work()`).
 
 ### 2.8 Formal Verification via `moon prove` (`verified/invariants.mbt`, `verified/specs.mbtp`)
-**92 WhyML proof obligations across 44 live-wired theorem functions** are mechanically discharged by **Why3 1.6.0 + Z3 4.8.12** (`moon prove --deny-warn verified`) with **0 timeouts** under the default unbounded mathematical integers; under `prelude_proof_machine_int` (strict 32-bit signed overflow checking), 116/125 goals are proved and 9 nonlinear-arithmetic goals time out:
+In the published Round 10 baseline, **92 WhyML proof obligations across 44 live-wired theorem functions** are mechanically discharged by **Why3 1.6.0 + Z3 4.8.12** (`moon prove --deny-warn verified`) with **0 timeouts** under the default unbounded mathematical integers; under `prelude_proof_machine_int` (strict 32-bit signed overflow checking), 116/125 goals are proved and 9 nonlinear-arithmetic goals time out:
 1. `clamp_selectivity_bp` — basis-point selectivity clamping (`0 <= res <= 10_000` + idempotence).
 2. `and_selectivity_bp` — conjunctive `AND` monotonicity (`0 <= res <= min(s1, s2)`).
 3. `or_selectivity_bp` — disjunctive `OR` inclusion-exclusion bounds (De Morgan duality).
@@ -109,6 +109,11 @@ flowchart LR
 43. `window_rank_advance` — `RANK` peer-skip advance `rank + peers` strictly increases.
 44. `window_row_number_next` — `ROW_NUMBER` within-partition increment `rn + 1 <= part_len`.
 
+The development branch adds two executable contracts. The current toolchain reports 46 proved goals for the package.
+
+45. `window_rows_boundary` clips a signed delta to the partition before adding it to the base.
+46. `window_exclusive_end` maps reversed bounds to an empty half-open interval and guarantees `start <= end <= len`.
+
 Round 10 adds 17 new theorems (23b, 28–35, 37–44), all machine_int-safe; the 9 machine_int timeouts are the pre-existing nonlinear arithmetic goals (`and_selectivity_bp`, `containment_join_card`, `semi_join_card_bound`, etc.).
 
 ### 2.9 Round 10 SQL Surface (`sql/`, `plan/binder.mbt`, `sqlopt.mbt`)
@@ -117,6 +122,14 @@ Round 10 adds 17 new theorems (23b, 28–35, 37–44), all machine_int-safe; the
 - **`INSERT ... SELECT`**: `INSERT INTO table [(col, ...)] SELECT ...` supports column lists, NULL defaults, aggregate/GROUP BY/UNION ALL sources, 0-row no-op, self-insert snapshot materialization, and atomic rollback on constraint violations; target views are rejected.
 - **Window functions**: `ROW_NUMBER()`, `RANK()`, `SUM`/`AVG`/`COUNT`/`COUNT(*) OVER (PARTITION BY ... ORDER BY ...)`. Default frame is `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` (peers included); NULL ordering follows `ASC NULLS LAST` / `DESC NULLS FIRST`; windows are allowed only in SELECT/ORDER BY (and derived-table SELECT), rejected in WHERE/JOIN ON/GROUP BY/HAVING, and cannot be nested, combined with GROUP BY/aggregates, or use DISTINCT.
 - **CTEs & set ops**: `WITH name(c1, ...) AS (...)` column aliases; `UNION DISTINCT` as a standard alias for `UNION`; `WITH RECURSIVE` supports linear `UNION`/`UNION ALL` recursion, dedup termination, and multi-column state, with 1,000-iteration and 100,000-row limits; non-recursive self-reference is rejected.
+
+#### Aggregate window frames in the development branch
+
+`sql/window_frame.mbt` recognizes contextual frame keywords. `WindowFrame` holds typed `WindowBound[Int32]` row offsets or `WindowBound[Double]` range offsets. A single start bound implies a `CURRENT ROW` end. Category order is checked before binding. Within a category a reversed interval such as `1 PRECEDING AND 2 PRECEDING` can be empty. The binder rejects frames on ranking functions, including `DENSE_RANK`, and requires one ordering expression for offset `RANGE`. It normalizes the explicit default before deduplication. Every tier lowers the remaining frames through `optimizer/window.mbt`.
+
+After stable sorting, `exec/window_frame.mbt` advances two cursors over each partition. `ROWS` advances per physical row. `RANGE` advances per peer group, using all ordering expressions to identify peers. The [SQLite frame rules](https://sqlite.org/windowfunctions.html#frame_boundaries) add the offset to the candidate for ascending `PRECEDING` and descending `FOLLOWING`. The other two cases add it to the current key. Keeping that arithmetic order matters for fractional keys (A198). Text and NULL keys use peer boundaries. With no ordering all rows are peers.
+
+The executor evaluates each argument once, adds and removes it at most once and uses compensated summation for floating values. The scan takes linear time and linear auxiliary storage per partition after sorting. Empty frames yield zero for counts and NULL for sums and averages. Window plans still use the row executor at O8.
 
 ### 2.10 Round 10 Optimizer & Execution Rules (`optimizer/round10_like.mbt`, `exec/round10_*.mbt`)
 - **IN-list hash set**: integer literal lists with ≥ 8 items build an open-addressing hash set (power-of-two capacity, linear probing via `@verified.in_list_hash_probe_slot`); string lists use a sorted `StrCol` dictionary bitset; float and small-int lists use sorted binary search; ANSI 3VL/NULL/NaN semantics are preserved. Wired into O5/O6 `FastColPred::InSet` and O7/O8 `HBoundPred::BPInSet` (O8 falls back to O7 for `BPInSet`).

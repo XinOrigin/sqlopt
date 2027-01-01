@@ -128,7 +128,7 @@ fn window_func_to_agg(func : @sql.WindowFunc) -> @sql.AggFunc {
     Avg => Avg
     Count => Count
     CountStar => CountStar
-    RowNumber | Rank => CountStar
+    RowNumber | Rank | DenseRank => CountStar
   }
 }
 
@@ -1309,7 +1309,7 @@ pub fn exec_plan_rows(
         }
         for part in partitions {
           let plen = @verified.window_partition_len(0, part.length(), n)
-          if spec.order_by.length() == 0 {
+          if spec.order_by.length() == 0 && spec.frame is None {
             match spec.func {
               RowNumber => {
                 let mut rn = 0
@@ -1318,7 +1318,7 @@ pub fn exec_plan_rows(
                   res[part[pos]] = Int(rn)
                 }
               }
-              Rank =>
+              Rank | DenseRank =>
                 for pos in 0..<plen {
                   res[part[pos]] = Int(1)
                 }
@@ -1360,29 +1360,41 @@ pub fn exec_plan_rows(
               }
               keyed.push((keys, idx))
             }
-            keyed.sort_by((a, b) => {
-              stats.sort_comparisons += 1
-              stats.logical_sort_cmps += 1
-              for k in 0..<m_ord {
-                if !@types.exact_key_equiv(a.0[k], b.0[k]) {
-                  let c = @types.value_order_cmp(
-                    a.0[k],
-                    b.0[k],
-                    spec.order_by[k].asc,
-                  )
-                  if c != 0 {
-                    return c
+            if m_ord > 0 {
+              keyed.sort_by((a, b) => {
+                stats.sort_comparisons += 1
+                stats.logical_sort_cmps += 1
+                for k in 0..<m_ord {
+                  if !@types.exact_key_equiv(a.0[k], b.0[k]) {
+                    let c = @types.value_order_cmp(
+                      a.0[k],
+                      b.0[k],
+                      spec.order_by[k].asc,
+                    )
+                    if c != 0 {
+                      return c
+                    }
                   }
                 }
-              }
-              if a.1 < b.1 {
-                -1
-              } else if a.1 > b.1 {
-                1
-              } else {
-                0
-              }
-            })
+                if a.1 < b.1 {
+                  -1
+                } else if a.1 > b.1 {
+                  1
+                } else {
+                  0
+                }
+              })
+            }
+            if spec.frame is Some(frame) {
+              exec_window_frame(frame, spec, keyed, res, idx => {
+                match spec.arg {
+                  Some(a) =>
+                    eval_pexpr(a, child_rows[idx], outer_env, catalog, stats)
+                  None => Int(1)
+                }
+              })
+              continue
+            }
             match spec.func {
               RowNumber => {
                 let mut rn = 0
@@ -1391,20 +1403,22 @@ pub fn exec_plan_rows(
                   res[keyed[pos].1] = Int(rn)
                 }
               }
-              Rank => {
+              Rank | DenseRank => {
                 let mut rank = 1
                 let mut pos = 0
                 while pos < plen {
-                  let mut end = @verified.window_frame_end(0, plen, pos)
-                  while end < plen &&
-                        group_keys_equiv(keyed[end].0, keyed[pos].0) {
-                    end += 1
-                  }
+                  let end = window_peer_end(keyed, pos)
                   for j in pos..<end {
                     res[keyed[j].1] = Int(rank)
                   }
                   if end < plen {
-                    rank = window_rank_next(rank, end - pos)
+                    // DENSE_RANK counts groups, RANK counts rows.
+                    let step = if spec.func == DenseRank {
+                      1
+                    } else {
+                      end - pos
+                    }
+                    rank = window_rank_next(rank, step)
                   }
                   pos = end
                 }
@@ -1417,11 +1431,7 @@ pub fn exec_plan_rows(
                 })
                 let mut pos = 0
                 while pos < plen {
-                  let mut end = @verified.window_frame_end(0, plen, pos)
-                  while end < plen &&
-                        group_keys_equiv(keyed[end].0, keyed[pos].0) {
-                    end += 1
-                  }
+                  let end = window_peer_end(keyed, pos)
                   for j in pos..<end {
                     let idx = keyed[j].1
                     let v = match spec.arg {

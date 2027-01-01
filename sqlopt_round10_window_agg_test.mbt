@@ -122,14 +122,17 @@ test "Round 10: parser accepts SUM/AVG/COUNT OVER and rejects malformed forms" {
     "SELECT id, SUM(v) OVER (PARTITION BY grp ORDER BY k ASC) AS s FROM adv_win",
   )
   match sel_sum.projections[1] {
-    @sql.ExprItem(expr=@sql.Window(func~, arg~, partition_by~, order_by~), ..) => {
+    @sql.ExprItem(
+      expr=@sql.Window(func~, arg~, partition_by~, order_by~, frame~),
+      ..
+    ) => {
       assert_true(func == @sql.WindowFunc::Sum)
       assert_true(arg is Some(_))
       assert_eq(partition_by.length(), 1)
       assert_eq(order_by.length(), 1)
       assert_true(order_by[0].asc)
       assert_eq(
-        @sql.Expr::Window(func~, arg~, partition_by~, order_by~).format(),
+        @sql.Expr::Window(func~, arg~, partition_by~, order_by~, frame~).format(),
         "SUM(v) OVER (PARTITION BY grp ORDER BY k ASC)",
       )
     }
@@ -144,7 +147,7 @@ test "Round 10: parser accepts SUM/AVG/COUNT OVER and rejects malformed forms" {
       assert_true(func == @sql.WindowFunc::CountStar)
       assert_true(arg is None)
       assert_eq(
-        @sql.Expr::Window(func~, arg~, partition_by=[], order_by=[]).format(),
+        @sql.Expr::Window(func~, arg~, partition_by=[], order_by=[], frame=None).format(),
         "COUNT(*) OVER ()",
       )
     }
@@ -155,13 +158,16 @@ test "Round 10: parser accepts SUM/AVG/COUNT OVER and rejects malformed forms" {
     "SELECT AVG(f) OVER (ORDER BY k DESC) AS a FROM adv_win",
   )
   match sel_avg.projections[0] {
-    @sql.ExprItem(expr=@sql.Window(func~, arg~, partition_by~, order_by~), ..) => {
+    @sql.ExprItem(
+      expr=@sql.Window(func~, arg~, partition_by~, order_by~, frame~),
+      ..
+    ) => {
       assert_true(func == @sql.WindowFunc::Avg)
       assert_eq(partition_by.length(), 0)
       assert_eq(order_by.length(), 1)
       assert_true(!order_by[0].asc)
       assert_eq(
-        @sql.Expr::Window(func~, arg~, partition_by~, order_by~).format(),
+        @sql.Expr::Window(func~, arg~, partition_by~, order_by~, frame~).format(),
         "AVG(f) OVER (ORDER BY k DESC)",
       )
     }
@@ -172,13 +178,16 @@ test "Round 10: parser accepts SUM/AVG/COUNT OVER and rejects malformed forms" {
     "SELECT COUNT(v) OVER (PARTITION BY grp) AS c FROM adv_win",
   )
   match sel_count.projections[0] {
-    @sql.ExprItem(expr=@sql.Window(func~, arg~, partition_by~, order_by~), ..) => {
+    @sql.ExprItem(
+      expr=@sql.Window(func~, arg~, partition_by~, order_by~, frame~),
+      ..
+    ) => {
       assert_true(func == @sql.WindowFunc::Count)
       assert_true(arg is Some(_))
       assert_eq(partition_by.length(), 1)
       assert_eq(order_by.length(), 0)
       assert_eq(
-        @sql.Expr::Window(func~, arg~, partition_by~, order_by~).format(),
+        @sql.Expr::Window(func~, arg~, partition_by~, order_by~, frame~).format(),
         "COUNT(v) OVER (PARTITION BY grp)",
       )
     }
@@ -189,13 +198,16 @@ test "Round 10: parser accepts SUM/AVG/COUNT OVER and rejects malformed forms" {
     "SELECT ROW_NUMBER() OVER (PARTITION BY grp ORDER BY k ASC, id ASC) AS rn FROM adv_win",
   )
   match sel_rn.projections[0] {
-    @sql.ExprItem(expr=@sql.Window(func~, arg~, partition_by~, order_by~), ..) => {
+    @sql.ExprItem(
+      expr=@sql.Window(func~, arg~, partition_by~, order_by~, frame~),
+      ..
+    ) => {
       assert_true(func == @sql.WindowFunc::RowNumber)
       assert_true(arg is None)
       assert_eq(partition_by.length(), 1)
       assert_eq(order_by.length(), 2)
       assert_eq(
-        @sql.Expr::Window(func~, arg~, partition_by~, order_by~).format(),
+        @sql.Expr::Window(func~, arg~, partition_by~, order_by~, frame~).format(),
         "ROW_NUMBER() OVER (PARTITION BY grp ORDER BY k ASC, id ASC)",
       )
     }
@@ -206,13 +218,16 @@ test "Round 10: parser accepts SUM/AVG/COUNT OVER and rejects malformed forms" {
     "SELECT RANK() OVER (ORDER BY k DESC) AS rk FROM adv_win",
   )
   match sel_rank.projections[0] {
-    @sql.ExprItem(expr=@sql.Window(func~, arg~, partition_by~, order_by~), ..) => {
+    @sql.ExprItem(
+      expr=@sql.Window(func~, arg~, partition_by~, order_by~, frame~),
+      ..
+    ) => {
       assert_true(func == @sql.WindowFunc::Rank)
       assert_true(arg is None)
       assert_eq(partition_by.length(), 0)
       assert_eq(order_by.length(), 1)
       assert_eq(
-        @sql.Expr::Window(func~, arg~, partition_by~, order_by~).format(),
+        @sql.Expr::Window(func~, arg~, partition_by~, order_by~, frame~).format(),
         "RANK() OVER (ORDER BY k DESC)",
       )
     }

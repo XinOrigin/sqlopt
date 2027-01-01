@@ -35,13 +35,16 @@ Goal: deepen SQL coverage and grow the MoonBit ecosystem footprint.
 - [x] **Formal verification** — 17 new `moon prove` theorems for the new rewrite rules, set operations, and window helpers (44 total, 92/92 goals; `machine_int`: 116/125 proved).
 - [x] **Conformance & genbench** — `A97–A168` (180/180 total) and `G21–G30` (30-query genbench with per-query O8 parity gate).
 - [x] **Release** — publish `XinOrigin/sqlopt@0.15.0` to mooncakes.io, tag `v1.5.0`, and update the browser workbench version/presets (R10-W4-05).
-- [x] **Community** — contribute the `sqlopt` agent skill to `moonbitlang/skills`, publish a technical walkthrough, and curate `good first issue` items (R10-W4-04).
+- [ ] **Community** — local skill draft, technical walkthrough, and Good First Issue curation are ready; the `moonbitlang/skills` upstream PR is still pending (#8).
 
 ## `v1.6.0` — Window Depth, CLI & Holistic Coverage (next quarterly cycle)
 
 Goal: close the remaining SQL surface gaps, make the CLI self-sufficient, and extend holistic compilation to the Round 10 shapes.
 
-- [ ] **Window functions** — `DENSE_RANK`, `NTILE`, `LAG`/`LEAD`, and explicit `ROWS`/`RANGE BETWEEN ...` frames.
+- [x] **Runnable SQL examples** — [README doctests](README.mbt.md#sql-examples-you-can-run) cover windows, DML, joins, set operations and Top-K (#40).
+- [x] **Dense ranking** — `DENSE_RANK()` counts peer groups within each partition across O0–O8 ([#37](https://github.com/XinOrigin/sqlopt/issues/37), unreleased).
+- [x] **Aggregate window frames** — explicit `ROWS` and `RANGE`, two verified boundary helpers, [A189–A200](CONFORMANCE.md) and an [896-query frame matrix](scripts/window_frame_gate.py) with [local verification results](docs/audits/window-frames.md) ([#38](https://github.com/xinorigin/sqlopt/issues/38), unreleased).
+- [ ] **Window functions** — `NTILE`, `LAG` and `LEAD`.
 - [ ] **Views & DML** — `CREATE VIEW IF NOT EXISTS`, `DROP VIEW`, updatable views, `INSERT ... SELECT` with `ON CONFLICT` / `RETURNING`, and multi-table inserts.
 - [ ] **Recursive CTE** — `CYCLE`/`SEARCH` clauses and graph-traversal helpers.
 - [ ] **LIKE** — full `ESCAPE` clause semantics (with conformance coverage).
@@ -49,7 +52,8 @@ Goal: close the remaining SQL surface gaps, make the CLI self-sufficient, and ex
 - [ ] **HolisticProgram coverage** — extend the data-free IR to window functions, `RIGHT`/`FULL OUTER`/`NATURAL` JOIN, `UNION DISTINCT`, and CTE aliases (currently 14/30 genbench queries).
 - [ ] **Distinct aggregates** — optimize `COUNT(DISTINCT)` / `SUM(DISTINCT)` (G14 dominates genbench work/exec time).
 - [ ] **O8 compiled pipeline** — compile the new shapes (`BPInSet`, windows, outer joins) instead of falling back to O7.
-- [ ] **Verification** — add conformance cases beyond `A168`, genbench queries beyond `G30`, and `moon prove` invariants for window frames and recursive CTE termination.
+- [x] **SQLite conformance** — [A169–A188](CONFORMANCE.md) cover ranking, outer joins, views, inserts, predicate boundaries and recursive limits ([#39](https://github.com/XinOrigin/sqlopt/issues/39)). A183 uses SQLite `instr` for literal prefix semantics.
+- [ ] **Verification** — add genbench queries beyond `G30` and `moon prove` invariants for recursive CTE termination.
 - [ ] **Release** — publish `XinOrigin/sqlopt@0.16.0` / `v1.6.0`.
 
 ## Guiding Principles

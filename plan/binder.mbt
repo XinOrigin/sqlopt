@@ -818,12 +818,31 @@ fn BindCtx::make_window_col(
   barg : BExpr?,
   bpart : Array[BExpr],
   bord : Array[BoundSortItem],
+  frame : @sql.WindowFrame?,
   specs : Array[WindowSpec],
   window_cols : Array[ColMeta],
   col_types : Map[ColId, @types.DataType],
-) -> BExpr {
+) -> BExpr raise @types.SqlOptError {
+  if frame is Some(_) && func is (RowNumber | Rank | DenseRank) {
+    raise @types.BindError(
+      func.label() + " does not support an explicit window frame",
+    )
+  }
+  if frame is Some(Range(lo, hi)) &&
+    bord.length() != 1 &&
+    (lo is (Preceding(_) | Following(_)) || hi is (Preceding(_) | Following(_))) {
+    raise @types.BindError(
+      "RANGE with an offset requires exactly one ORDER BY expression",
+    )
+  }
+  // Retain explicit syntax in the AST, but share the default cumulative plan.
+  let frame = match frame {
+    Some(Range(UnboundedPreceding, CurrentRow)) => None
+    _ => frame
+  }
   for existing in specs {
     if existing.func == func &&
+      existing.frame == frame &&
       opt_bexpr_eq(existing.arg, barg) &&
       bexpr_array_eq(existing.partition_by, bpart) &&
       bound_sort_array_eq(existing.order_by, bord) {
@@ -831,7 +850,7 @@ fn BindCtx::make_window_col(
     }
   }
   let out_type : @types.DataType = match func {
-    RowNumber | Rank | Count | CountStar => TInt
+    RowNumber | Rank | DenseRank | Count | CountStar => TInt
     Avg => TFloat
     Sum =>
       match barg {
@@ -848,6 +867,7 @@ fn BindCtx::make_window_col(
     arg: barg,
     partition_by: bpart,
     order_by: bord,
+    frame,
   })
   window_cols.push({
     col_id: wcid,
@@ -872,7 +892,7 @@ fn BindCtx::bind_expr_with_windows(
   window_cols : Array[ColMeta],
 ) -> BExpr raise @types.SqlOptError {
   match expr {
-    Window(func~, arg~, partition_by~, order_by~) => {
+    Window(func~, arg~, partition_by~, order_by~, frame~) => {
       match arg {
         Some(a) => {
           if expr_contains_window(a) {
@@ -922,7 +942,7 @@ fn BindCtx::bind_expr_with_windows(
         })
       }
       self.make_window_col(
-        expr, func, barg, bpart, bord, specs, window_cols, col_types,
+        expr, func, barg, bpart, bord, frame, specs, window_cols, col_types,
       )
     }
     Unary(op~, e) =>
@@ -1189,7 +1209,7 @@ fn BindCtx::bind_agg_expr(
       })
       return Col(out_cid)
     }
-    Window(func~, arg~, partition_by~, order_by~) =>
+    Window(func~, arg~, partition_by~, order_by~, frame~) =>
       match window_ctx {
         Some((specs, window_cols)) => {
           match arg {
@@ -1244,7 +1264,7 @@ fn BindCtx::bind_agg_expr(
             })
           }
           return self.make_window_col(
-            expr, func, barg, bpart, bord, specs, window_cols, col_types,
+            expr, func, barg, bpart, bord, frame, specs, window_cols, col_types,
           )
         }
         None =>

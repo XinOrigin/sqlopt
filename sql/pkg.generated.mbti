@@ -67,7 +67,7 @@ pub(all) enum Expr {
   InSubquery(expr~ : Expr, negated~ : Bool, query~ : SelectStmt)
   Exists(negated~ : Bool, query~ : SelectStmt)
   Agg(func~ : AggFunc, distinct~ : Bool, arg~ : Expr?)
-  Window(func~ : WindowFunc, arg~ : Expr?, partition_by~ : Array[Expr], order_by~ : Array[OrderByItem])
+  Window(func~ : WindowFunc, arg~ : Expr?, partition_by~ : Array[Expr], order_by~ : Array[OrderByItem], frame~ : WindowFrame?)
   CaseWhen(branches~ : Array[(Expr, Expr)], else_expr~ : Expr?)
   Coalesce(Array[Expr])
 }
@@ -181,10 +181,26 @@ pub(all) enum UnaryOp {
   IsNotNull
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowBound[T] {
+  UnboundedPreceding
+  Preceding(T)
+  CurrentRow
+  Following(T)
+  UnboundedFollowing
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowFrame {
+  Rows(WindowBound[Int32], WindowBound[Int32])
+  Range(WindowBound[Double], WindowBound[Double])
+}
+
 #derive(Eq, Hash, @debug.Debug)
 pub(all) enum WindowFunc {
   RowNumber
   Rank
+  DenseRank
   Sum
   Avg
   Count

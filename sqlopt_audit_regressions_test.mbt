@@ -310,3 +310,109 @@ test "Audit M1: derived-table EXISTS/IN, 3-level grandparent OuterCol, out-of-or
   assert_true(@types.value_equiv(db0.query(q_false).rows[0][0], Int(0)))
   assert_true(@types.value_equiv(db7.query(q_false).rows[0][0], Int(0)))
 }
+
+///|
+fn assert_scan_ids(
+  db : @sqlopt.Database,
+  q : String,
+  expected : Array[Int32],
+) -> Unit raise {
+  for
+    level in [
+      @plan.OptLevel::O0_Baseline,
+      O1_Rewrite,
+      O2_Physical,
+      O3_DPhypCBO,
+      O4_Cascades,
+      O5_Vectorized,
+      O6_LateMat,
+      O7_HolisticFusion,
+      O8_CompiledPipeline,
+    ] {
+    let rows = db.query_with_level(q, level).rows
+    assert_eq(rows.length(), expected.length(), msg=level.name() + " " + q)
+    for i, id in expected {
+      assert_true(rows[i][0] is Int(v) && v == id, msg=level.name() + " " + q)
+    }
+  }
+}
+
+///|
+test "same-size table replacement invalidates analyzed scan order" {
+  let db = @sqlopt.Database::new()
+  let _ = db.exec_script(
+    "CREATE TABLE t(id INT NOT NULL); INSERT INTO t VALUES (1), (2), (3); ANALYZE t;",
+  )
+  let replacement = @types.Table::new("t", [
+    { name: "id", col_type: TInt, nullable: false, },
+  ])
+  for id in [3, 1, 2] {
+    replacement.insert_row([Int(id)])
+  }
+  db.catalog.register_table(replacement)
+  let q = "SELECT id FROM t WHERE id >= 2 ORDER BY id"
+  for level in [@plan.OptLevel::O4_Cascades, O7_HolisticFusion] {
+    let plan = db.explain(q, level~)
+    assert_true(
+      plan.contains("SortExec") && plan.contains("pushed=1"),
+      msg=plan,
+    )
+    assert_true(replacement.col_store is None)
+  }
+  assert_scan_ids(db, q, [2, 3])
+
+  // Replanning against a materialized replacement must still keep the sort,
+  // including scans with no predicates.
+  let _ = replacement.ensure_col_store()
+  assert_scan_ids(db, "SELECT id FROM t ORDER BY id", [1, 2, 3])
+  assert_scan_ids(db, q, [2, 3])
+}
+
+///|
+test "a sorted replacement cannot inherit the old range comparison type" {
+  let db = @sqlopt.Database::new()
+  let _ = db.exec_script(
+    "CREATE TABLE t(id INT NOT NULL); INSERT INTO t VALUES (1), (2); ANALYZE t;",
+  )
+  let replacement = @types.Table::new("t", [
+    { name: "id", col_type: TStr, nullable: false, },
+  ])
+  replacement.insert_row([Str("a")])
+  replacement.insert_row([Str("b")])
+  let _ = replacement.ensure_col_store()
+  db.catalog.register_table(replacement)
+  // Comparing text to a number yields UNKNOWN, even if the old minimum was 1.
+  assert_scan_ids(db, "SELECT id FROM t WHERE id >= 2 ORDER BY id", [])
+}
+
+///|
+test "range scans require usable statistics and current column order" {
+  let db = @sqlopt.Database::new()
+  let _ = db.exec_script(
+    "CREATE TABLE t(id INT NOT NULL); INSERT INTO t VALUES (1), (2), (3);",
+  )
+  let q = "SELECT id FROM t WHERE id >= 2 ORDER BY id"
+  let _ = db.catalog.tables["t"].ensure_col_store()
+  let before = db.explain(q, level=O4_Cascades)
+  assert_true(!before.contains("RangeScan") && before.contains("SortExec"))
+  assert_scan_ids(db, q, [2, 3])
+
+  let _ = db.exec_script("ANALYZE t;")
+  let analyzed = db.explain(q, level=O4_Cascades)
+  assert_true(analyzed.contains("RangeScan") && !analyzed.contains("SortExec"))
+  let vectorized = db.explain(q, level=O7_HolisticFusion)
+  assert_true(
+    vectorized.contains("pushed=0") && !vectorized.contains("SortExec"),
+    msg=vectorized,
+  )
+  assert_scan_ids(db, q, [2, 3])
+
+  // A direct write invalidates the column store but leaves the old statistics.
+  db.catalog.tables["t"].insert_row([Int(4)])
+  assert_scan_ids(db, q, [2, 3, 4])
+  assert_false(db.explain(q, level=O4_Cascades).contains("RangeScan"))
+
+  // An out-of-order SQL insert after a fresh ANALYZE must be visible in order.
+  let _ = db.exec_script("ANALYZE t; INSERT INTO t VALUES (2);")
+  assert_scan_ids(db, q, [2, 2, 3, 4])
+}

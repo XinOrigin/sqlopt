@@ -6,3 +6,7 @@ import {
   "XinOrigin/sqlopt/stats",
   "XinOrigin/sqlopt/verified",
 }
+
+import {
+  "XinOrigin/sqlopt/exec",
+} for "test"

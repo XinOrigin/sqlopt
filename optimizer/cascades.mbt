@@ -268,35 +268,16 @@ fn lower_cascades_scan(
     pushed_preds, stats, schema_map,
   )
 
-  // Detect verified clustered ascending column (`ts.row_count == tbl.row_count()`)
-  let mut clustered_base_idx = -1
-  let mut clustered_col_name = ""
-  let mut clustered_sample : @types.Value? = None
-  match stats.tables.get(table_name.to_lower()) {
-    Some(ts) if ts.row_count == tbl.row_count() && ts.row_count > 0 =>
-      for c_idx in 0..<tbl.columns.length() {
-        let cname = tbl.columns[c_idx].name.to_lower()
-        match ts.columns.get(cname) {
-          Some(cs) if cs.is_sorted_asc && cs.null_count == 0 => {
-            clustered_base_idx = c_idx
-            clustered_col_name = cname
-            clustered_sample = cs.min_val
-            break
-          }
-          _ => ()
-        }
-      }
-    _ => ()
-  }
-
+  let ts_opt = lookup_table_stats_fast(stats, table_name)
+  let clustered = verified_clustered_column(tbl, ts_opt)
   let delivered : Array[@plan.SortKey] = []
   let mut scan_range : @plan.ClusteredScanRange? = None
   let residual_preds : Array[@plan.BExpr] = []
 
-  if clustered_base_idx >= 0 {
+  if clustered is Some((clustered_base_idx, clustered_sample)) {
     let mut clust_cid_opt : @plan.ColId? = None
-    for c in out_cols {
-      if c.base_col == clustered_col_name {
+    for i, c in out_cols {
+      if col_indices[i] == clustered_base_idx {
         clust_cid_opt = Some(c.col_id)
         delivered.push({ col_id: c.col_id, asc: true, })
         break
@@ -326,8 +307,9 @@ fn lower_cascades_scan(
             }
             _ => None
           }
-          match (norm, clustered_sample) {
-            (Some((op, bv)), Some(sv)) if @types.sql_compare(sv, bv) is Some(_) => {
+          match norm {
+            Some((op, bv)) if @types.sql_compare(clustered_sample, bv)
+              is Some(_) => {
               absorbed = true
               match op {
                 Eq => {
@@ -1448,30 +1430,14 @@ pub fn optimize_cascades(
         req_order=[],
         enable_pruning~,
       )
-      let pspecs : Array[@plan.PWindowSpec] = []
-      for spec in specs {
-        let parg : @plan.PExpr? = match spec.arg {
-          Some(a) => Some(@plan.compile_pexpr(a, child.schema, rec_sub))
-          None => None
-        }
-        let ppart : Array[@plan.PExpr] = []
-        for p in spec.partition_by {
-          ppart.push(@plan.compile_pexpr(p, child.schema, rec_sub))
-        }
-        let pord : Array[@plan.PSortItem] = []
-        for o in spec.order_by {
-          pord.push({
-            expr: @plan.compile_pexpr(o.expr, child.schema, rec_sub),
-            asc: o.asc,
-          })
-        }
-        pspecs.push({
-          func: spec.func,
-          arg: parg,
-          partition_by: ppart,
-          order_by: pord,
-        })
-      }
+      let out_cols = window_output_schema(
+        child.schema,
+        out_cols,
+        specs.length(),
+      )
+      let pspecs = compile_window_specs(specs, expr => {
+        @plan.compile_pexpr(expr, child.schema, rec_sub)
+      })
       let cc = child.physical.cost()
       let pw = @plan.PhysicalPlan::PWindow(input=child.physical, specs=pspecs, cost={
         est_rows: cc.est_rows,

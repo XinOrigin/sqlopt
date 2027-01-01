@@ -6,6 +6,12 @@
 
 ---
 
+## 在仓库中运行示例
+
+本教程对应发布版。检出开发源码后，可在仓库根目录执行 `moon test README.mbt.md --deny-warn --target all`。打开[可运行示例](../README.mbt.md#sql-examples-you-can-run)，对照同分的两行，观察下一行的 `RANK` 为 3、`DENSE_RANK` 为 2。后者尚未包含在 `0.15.0`。视图与快照、外连接、集合运算和 Top-K 示例均可单独运行。
+
+开发源码还提供[两笔销售与两天销售的对照测试](../README.mbt.md#two-rows-or-two-days)。第 2 天有两笔销售，`ROWS 1 PRECEDING` 按日期和编号取最近两笔，合计依次为 12 和 10。`RANGE 1 PRECEDING` 只按日期排序，包含当天及前一天的所有销售，两笔都得到 15。第 5 天没有前一天的销售，两个结果分别为 11 和 8。显式窗口帧尚未发布。
+
 ## 0. 前置条件
 
 安装 MoonBit 工具链（已安装可跳过）：
@@ -412,16 +418,16 @@ o_orderkey | items
 
   然后访问 <http://localhost:8080/>。
 
-工作台是单文件 `web/index.html`，直接加载同目录的 `web/sqlopt_engine.wasm`（**`596,650 B`** / gzip 后 **`209,928 B`**，`582.7 KiB` / `205.0 KiB`），不依赖任何 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
+本节说明当前源码中的本地工作台。已发布的在线演示仍使用旧版界面。`web/index.html` 直接加载同目录的 `web/sqlopt_engine.wasm`，不依赖 CDN 或 JS 胶水。需要支持 WasmGC 与 `js-string` 内置的现代浏览器（推荐使用最新版 Chrome / Edge），并且必须通过 HTTP 服务访问（直接双击 `file://` 打开无法加载 `.wasm`）。
 
 ### 8.2 界面与操作步骤
 
 1. **等待引擎就绪**：页面右上角徽标从 `Loading WasmGC Engine...` 变为 `WasmGC Engine Ready (xx ms)` 后，按钮才可点击。页面会自动加载第 2 条 TPC-H 预设查询并执行。
 2. **选择预设查询与数据规模**：左侧 `12 Canonical TPC-H Queries + Round 10 Feature Presets` 面板列出 `Q01`–`Q12` 与 `R10-01`–`R10-10`（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、窗口函数、IN-list、`LIKE` 前缀、`IS NULL`、Top-K、CTE 列别名、`UNION DISTINCT`），点击任意卡片即可切换查询并立即运行。右上角 `Scale` 下拉框可切换 `SF=1 (1,040 rows)` / `SF=2 (2,050 rows)` / `SF=3 (3,060 rows)` / `SF=5 (5,080 rows)`；切换 Scale 会重置 TPC-H 目录并重新执行当前查询。
 3. **编辑并运行 SQL**：在 `Interactive SQL Editor` 文本框中修改查询，按 `Ctrl+Enter`（macOS 为 `⌘+Enter`）或点击 `Run & Compare O0 → O8` 运行。SQL 出错时，编辑器下方会显示红色错误横幅。
-4. **查看多阶优化进展**：`Multi-Round Optimizer Progression` 区域展示 `O0`..`O8` 共 9 张卡片，每张卡片显示该阶的 `Batch Ops`、`Logical Work`、相对上一阶的降幅与工作量条形图。点击任意卡片即可在下方查看该阶的计划。区域右上角显示等价性状态，例如 `✓ Bit-Exact Verified (O0 === O8) · N× Batch Ops (...) · M× Logical Work (...)`。
-5. **查看计划与差异**：计划面板提供 `Physical Plan`、`Logical Plan`、`O0 vs O8 Diff` 三个标签页；标题栏显示 `Memo: N groups / M exprs · Est Cost=...`，遥测栏显示 `Batch Ops`、`Logical Work`、`Scanned`、`Join Cmps`、`Hash Probes`、`Subq Evals`。
-6. **查看查询结果**：`Verified Query Output` 面板展示 `O8` 的执行结果表格（`NULL` 显示为 `NULL`，最多展示前 100 行，并显示总行数与执行耗时）。
+4. **核对结果和工作量**。九张卡片分别显示本档与参考档的对比结果，以及 `Batch Ops`、`Logical Work` 和相对上一实际执行档的工作量变化。通常以 `O0` 为参考。当 `O0`、`O1` 的预计成本超过阈值时，相应卡片会标为 `Skipped`。如果跳过 `O0`，工作台会把 `O7` 标为 `Reference`，并将 `O8` 等实际执行档与它对比。
+5. **查看计划与差异**。点击任意卡片可查看该档的逻辑计划和物理计划。复合查询会列出各分支和末尾的排序、截取信息。差异页显示参考档与 `O8` 的物理计划。跳过的档次仍可查看计划与估算成本。
+6. **查看查询结果**。`Query Output` 显示 `O7` 结果的前 100 行、总行数与执行耗时。各档之间比较完整结果。有最外层 `ORDER BY` 时按顺序比较，否则忽略行的排列并保留重复次数。
 7. **查看 `ANALYZE` 统计**：页面底部 `ANALYZE Catalog Statistics` 面板按表列出每列的 `NDV`、直方图桶数（`H16`）与 `CLUSTERED` 标记；鼠标悬停在列上可查看 Top MCV。
 8. **自定义表与数据**：展开 `Custom Schema / DDL & ANALYZE Scratchpad` 折叠面板，其中预置了：
 
