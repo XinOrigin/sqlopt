@@ -2,6 +2,7 @@ import {
   "moonbitlang/core/env",
   "XinOrigin/sqlopt",
   "XinOrigin/sqlopt/types",
+  "XinOrigin/sqlopt/internal/result_json",
   "XinOrigin/sqlopt/plan",
   "XinOrigin/sqlopt/bench_suite",
 }

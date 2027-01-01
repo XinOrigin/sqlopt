@@ -6,7 +6,7 @@
 [![Formal Verification: moon prove 92/92 Z3](https://img.shields.io/badge/moon_prove-92%2F92_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
 [![SQLite 3.45.1 Conformance: 180/180](https://img.shields.io/badge/SQLite_3.45.1_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
 [![Tests: 248](https://img.shields.io/badge/tests-248%2F248_PASS-22c55e)](sqlopt_test.mbt)
-[![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-596%2C650_B_raw_%2F_209%2C928_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
+[![WasmGC (source): 603,522 B raw / 214,995 B gzip](https://img.shields.io/badge/WasmGC_(source)-603%2C522_B_raw_%2F_214%2C995_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-22c55e.svg)](https://xinorigin.github.io/sqlopt/)
 
@@ -23,6 +23,8 @@ It implements a complete **9-tier optimization hierarchy (`O0_Baseline` → `O8_
 - **Verification**: 17 new `moon prove` theorems (44 total, **92/92** goals, 0 timeouts; `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout); 72 new SQLite conformance cases (`A97–A168`, **180/180** total: 12 TPC-H + 168 adversarial, O0/O7/O8); 10 new genbench queries (`G21–G30`, **30** total, SF=50 O7 work `694,353` / logical `810,471`, 14/30 HolisticProgram coverage, O8 per-query parity gate); **248** tests × 4 backends = **992** executions.
 - **Fixes**: negative `OFFSET`/`LIMIT` clamped to 0; duplicate column names preserved in `SELECT *` joins; CLI JSON escaping aligned with RFC 8259; `UNION ALL` linear preallocation/merge; `EXPLAIN ANALYZE` single execution for set operations; composite `ORDER BY` + `SELECT *` + `GROUP BY` binding/ordering.
 - **WasmGC workbench**: **596,650 B** raw (`582.7 KiB`) / **209,928 B** gzip (`205.0 KiB`), 5 exports, 12 TPC-H presets + 10 Round 10 feature presets, 9 tiers (`O0` → `O8`), Node 22 smoke verified.
+
+> **Source checkout** — The figures above describe the published release. The current checkout adds `DENSE_RANK`, explicit aggregate frames and [32 differential tests](CONFORMANCE.md). The local workbench now shows which tiers ran and which reference they used. The published package and Pages demo still use the release code.
 
 ## Install
 
@@ -79,44 +81,173 @@ test "readme quickstart: DDL, ANALYZE, NullAbs rewrite, and O0 === O7 holistic e
 }
 ```
 
-Round 10 SQL surface example (covered by the `sqlopt_round10_*_test.mbt` suites across all 4 backends):
+### SQL examples you can run
 
-```moonbit nocheck
-let db = @sqlopt.Database::new(level=O8_CompiledPipeline)
-let _ = db.exec_script(
-  "CREATE TABLE depts (id INT NOT NULL, name TEXT NOT NULL);" +
-  "CREATE TABLE staff (id INT NOT NULL, dept_id INT, salary FLOAT);" +
-  "INSERT INTO depts VALUES (1, 'Optimizer'), (2, 'Storage'), (3, 'Unstaffed');" +
-  "INSERT INTO staff VALUES (10, 1, 210.0), (11, 1, 190.0), (12, 2, 175.0);" +
-  "CREATE VIEW staff_view (dept_id, salary) AS SELECT dept_id, salary FROM staff;" +
-  "CREATE TABLE staff_copy (id INT NOT NULL, dept_id INT, salary FLOAT);" +
-  "INSERT INTO staff_copy (id, dept_id, salary) SELECT id + 100, dept_id, salary FROM staff;" +
-  "ANALYZE;",
-)
-let sql =
-  #|SELECT d.name, s.salary,
-  #|       ROW_NUMBER() OVER (PARTITION BY d.name ORDER BY s.salary DESC) AS rn,
-  #|       RANK() OVER (PARTITION BY d.name ORDER BY s.salary DESC) AS rk,
-  #|       SUM(s.salary) OVER (PARTITION BY d.name ORDER BY s.salary DESC) AS running
-  #|FROM depts d RIGHT JOIN staff s ON d.id = s.dept_id
-  #|ORDER BY d.name ASC, s.salary DESC
-let r0 = db.query_with_level(sql, O0_Baseline)
-let r8 = db.query_with_level(sql, O8_CompiledPipeline)
-assert_true(@types.results_equiv(r0, r8, ordered=true))
-let view_rows = db.query("SELECT COUNT(*) AS n FROM staff_view")
-assert_eq(view_rows.rows[0][0].format(), "3")
-let rec = db.query(
-  "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5) SELECT SUM(n) AS total FROM seq",
-)
-assert_eq(rec.rows[0][0].format(), "15")
-let nat = db.query(
-  "WITH a(k, v) AS (SELECT id, name FROM depts), b(k, w) AS (SELECT id, name FROM depts) SELECT COUNT(*) AS n FROM a NATURAL JOIN b",
-)
-assert_eq(nat.rows[0][0].format(), "3")
-let un = db.query(
-  "SELECT dept_id FROM staff UNION DISTINCT SELECT dept_id FROM staff_copy ORDER BY dept_id",
-)
-assert_eq(un.rows.length(), 2)
+From the repository root, run `moon test README.mbt.md --deny-warn --target all`. Each example creates its own in-memory database. The ranking and frame examples use **unreleased** window features. The other examples also work with the published `0.15.0` API.
+
+#### Count rows or count groups?
+
+The first two scores tie. `RANK` counts both tied rows and gives the next score rank 3. `DENSE_RANK` gives it rank 2. Only `ROW_NUMBER` uses the ID as a tie-breaker. Adding that key to the ranking windows would split the tie.
+
+```mbt check
+///|
+test "readme: ties and NULLs in ranking and aggregate windows" {
+  let db = @sqlopt.Database::new(level=O8_CompiledPipeline)
+  let setup =
+    #|CREATE TABLE scores (id INT, team TEXT, score INT, bonus INT);
+    #|INSERT INTO scores VALUES
+    #|  (1, 'A', 9, 4), (2, 'A', 9, NULL), (3, 'A', 7, 8), (4, 'B', 5, NULL);
+  let _ = db.exec_script(setup)
+  let sql =
+    #|SELECT id,
+    #|  ROW_NUMBER() OVER (PARTITION BY team ORDER BY score DESC, id) AS rn,
+    #|  RANK() OVER (PARTITION BY team ORDER BY score DESC) AS rk,
+    #|  DENSE_RANK() OVER (PARTITION BY team ORDER BY score DESC) AS dr,
+    #|  SUM(bonus) OVER (PARTITION BY team ORDER BY score DESC) AS running,
+    #|  AVG(bonus) OVER (PARTITION BY team) AS mean_bonus,
+    #|  COUNT(bonus) OVER (PARTITION BY team) AS paid
+    #|FROM scores ORDER BY id
+  let result = db.query(sql)
+  let baseline = db.query_with_level(sql, O0_Baseline)
+  assert_true(@types.results_equiv(baseline, result, ordered=true))
+  assert_eq(result.rows.map(row => row.map(v => v.format())), [
+    ["1", "1", "1", "1", "4", "6", "2"],
+    ["2", "2", "1", "1", "4", "6", "2"],
+    ["3", "3", "3", "2", "12", "6", "2"],
+    ["4", "1", "1", "1", "NULL", "NULL", "0"],
+  ])
+}
+```
+
+#### Two rows or two days?
+
+Day 2 has two sales. The first window includes the current sale and the previous sale, with `id` breaking ties. The second includes every sale on the current and previous calendar day. Both day-2 sales see the same total. On day 5 the gap matters.
+
+```mbt check
+///|
+test "readme: compare a physical ROWS frame with a numeric RANGE frame" {
+  let db = @sqlopt.Database::new(level=O8_CompiledPipeline)
+  let setup =
+    #|CREATE TABLE sales (id INT, day INT, amount INT);
+    #|INSERT INTO sales VALUES (1, 1, 5), (2, 2, 7), (3, 2, 3), (4, 5, 8);
+  let _ = db.exec_script(setup)
+  let sql =
+    #|SELECT id,
+    #|  SUM(amount) OVER (ORDER BY day, id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),
+    #|  SUM(amount) OVER (ORDER BY day RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)
+    #|FROM sales ORDER BY id
+  let result = db.query(sql)
+  assert_eq(result.rows.map(row => row.map(v => v.format())), [
+    ["1", "5", "5"],
+    ["2", "12", "15"],
+    ["3", "10", "15"],
+    ["4", "11", "8"],
+  ])
+}
+```
+
+Use non-negative integer literals for `ROWS`. A numeric `RANGE` offset requires one ordering expression and may be fractional. For text and NULL keys, offset bounds use the current peer group. `ROWS 1 PRECEDING` abbreviates `ROWS BETWEEN 1 PRECEDING AND CURRENT ROW`.
+
+#### A live view and a snapshot
+
+The view exposes two named columns. Rows added later appear in the view. The copy keeps the rows visible when `INSERT ... SELECT` ran.
+
+```mbt check
+///|
+test "readme: a live view and a copy made with INSERT SELECT" {
+  let db = @sqlopt.Database::new()
+  let setup =
+    #|CREATE TABLE sales (id INT, amount INT);
+    #|INSERT INTO sales VALUES (1, 5), (2, 12);
+    #|CREATE VIEW large_sales (sale_id, total) AS
+    #|  SELECT id, amount FROM sales WHERE amount >= 10;
+    #|CREATE TABLE snapshot (amount INT, id INT);
+    #|INSERT INTO snapshot (id, amount) SELECT sale_id, total FROM large_sales;
+    #|INSERT INTO sales VALUES (3, 20);
+  let _ = db.exec_script(setup)
+  let live = db.query("SELECT SUM(total) FROM large_sales")
+  let copy = db.query("SELECT id, amount FROM snapshot")
+  assert_true(live.rows[0][0] is Int(32))
+  assert_eq(copy.rows.map(row => row.map(v => v.format())), [["2", "12"]])
+}
+```
+
+#### Which keys survive a join?
+
+Both tables have a column named `k`. `NATURAL JOIN` matches that column automatically. `USING (k)` makes the choice explicit and returns one key column, including keys from unmatched rows in an outer join.
+
+```mbt check
+///|
+test "readme: NATURAL, USING and outer joins" {
+  let db = @sqlopt.Database::new()
+  let setup =
+    #|CREATE TABLE stock (k INT, units INT);
+    #|CREATE TABLE prices (k INT, price INT);
+    #|INSERT INTO stock VALUES (1, 7), (2, 8);
+    #|INSERT INTO prices VALUES (2, 20), (3, 30);
+  let _ = db.exec_script(setup)
+  let inner = db.query("SELECT k FROM stock NATURAL JOIN prices")
+  let explicit = db.query("SELECT k FROM stock JOIN prices USING (k)")
+  assert_true(@types.results_equiv(inner, explicit, ordered=true))
+  assert_eq(inner.rows.map(row => row[0].format()), ["2"])
+  let right = db.query(
+    "SELECT k FROM stock RIGHT JOIN prices USING (k) ORDER BY k",
+  )
+  assert_eq(right.rows.map(row => row[0].format()), ["2", "3"])
+  let full = db.query(
+    "SELECT k, units, price FROM stock FULL OUTER JOIN prices USING (k) ORDER BY k",
+  )
+  assert_eq(full.rows.map(row => row.map(v => v.format())), [
+    ["1", "7", "NULL"],
+    ["2", "8", "20"],
+    ["3", "NULL", "30"],
+  ])
+}
+```
+
+#### Keep duplicates or remove them
+
+```mbt check
+///|
+test "readme: CTE column aliases and set operations" {
+  let db = @sqlopt.Database::new()
+  let prefix = "WITH ids(k) AS (SELECT 1 UNION ALL SELECT 1) SELECT k FROM ids "
+  let all_rows = db.query(prefix + "UNION ALL SELECT 2 ORDER BY k")
+  let unique_rows = db.query(prefix + "UNION DISTINCT SELECT 2 ORDER BY k")
+  assert_eq(all_rows.rows.map(row => row[0].format()), ["1", "1", "2"])
+  assert_eq(unique_rows.rows.map(row => row[0].format()), ["1", "2"])
+  let recursive_sql =
+    #|WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5)
+    #|SELECT SUM(n) FROM seq
+  let seq = db.query(recursive_sql)
+  assert_true(seq.rows[0][0] is Int(15))
+}
+```
+
+#### Verify a Top-K query against the baseline
+
+Filter by a list of IDs, a prefix and a missing value. The last sort key makes the two highest-scoring matches deterministic even when scores tie.
+
+```mbt check
+///|
+test "readme: IN, LIKE, IS NULL and Top-K" {
+  let db = @sqlopt.Database::new()
+  let setup =
+    #|CREATE TABLE tasks (id INT, name TEXT, done INT, score INT);
+    #|INSERT INTO tasks VALUES
+    #|  (1, 'sql-a', NULL, 8), (2, 'sql-b', NULL, 9), (3, 'sql-c', 1, 10),
+    #|  (4, 'web-a', NULL, 12), (5, 'sql-d', NULL, 8), (9, 'sql-e', NULL, 11);
+    #|ANALYZE;
+  let _ = db.exec_script(setup)
+  let sql =
+    #|SELECT id FROM tasks
+    #|WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8) AND name LIKE 'sql-%' AND done IS NULL
+    #|ORDER BY score DESC, id LIMIT 2
+  let baseline = db.query_with_level(sql, O0_Baseline)
+  let optimized = db.query_with_level(sql, O8_CompiledPipeline)
+  assert_true(@types.results_equiv(baseline, optimized, ordered=true))
+  assert_eq(optimized.rows.map(row => row[0].format()), ["2", "1"])
+}
 ```
 
 ---
@@ -173,7 +304,9 @@ flowchart LR
 | [`exec/`](exec/) | Reference row executor (`executor.mbt`), 64-bit SWAR columnar engine (`columnar.mbt`), late-materialization `ClusteredCSR` + `FAffineMul` engine (`latemat.mbt`), fused push pipeline with `LProbePK`, `LProbeUnclusteredCSR`, `BPStrCmp`, and unboxed `HAVING`/Top-K (`holistic.mbt`), plus Round 10 IN-list hash set (`round10_inlist.mbt`), `IS NULL` bitmap probe (`round10_isnull.mbt`), bounded Top-K heap (`round10_topk.mbt`), window helpers (`round10_window.mbt`), set-op linear merge (`round10_setop.mbt`), and the O8 flat compiled pipeline (`holistic_o8.mbt`). |
 | [`verified/`](verified/) | 44 live-wired optimizer, 6-state `NullAbs`, 6-op `IntZoneMap`, loop-invariant binary search, `DenseIdentityPK`, `ClusteredCSR`, sorted-dict, Top-K, IN-list, `LIKE` prefix, `IS NULL`, set-op, and window theorems across `invariants.mbt` + `specs.mbtp` (**`92/92` goals proved** via `moon prove --deny-warn verified`, `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout). |
 | [`bench_suite/`](bench_suite/) | Deterministic skewed 7-table TPC-H workload (`Q01`–`Q12`, `30 + 1,010 * s` rows), 30-query generalized anti-overfit suite (`G01`–`G30`), and 315-row adversarial SQL generator (`diff_fuzzer.mbt`) for QuickCheck differential fuzzing. |
-| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` foreign-library bridge (**`596,650 B`** `.wasm` / **`209,928 B`** gz, zero JS glue, 5 exports) + self-contained browser SQL plan explorer (`web/index.html`, 12 TPC-H + 10 Round 10 feature presets, 9 tiers `O0` → `O8`). |
+| [`internal/query/`](internal/query/) | Statement-scoped SELECT preparation, execution, plan formatting and tier comparison for the library, CLI and workbench. |
+| [`internal/result_json/`](internal/result_json/) | Shared JSON encoding of column names, SQL values and errors for the CLI and workbench. |
+| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` foreign-library bridge (**`603,522 B`** `.wasm` / **`214,995 B`** gz, zero JS glue, 5 exports) + self-contained browser SQL plan explorer (`web/index.html`, 12 TPC-H + 10 Round 10 feature presets, 9 tiers `O0` → `O8`). |
 
 ---
 
@@ -182,12 +315,13 @@ flowchart LR
 ```bash
 # 1. Check formatting, interfaces, and zero-warning compilation across all 4 targets
 moon fmt --check
+moon info && git diff --exit-code -- '*.mbti'
 moon check --deny-warn --target all
 
-# 2. Run all 248 unit tests, Catalan optimality proofs, README doctests & 315-row QuickCheck fuzz queries
+# 2. Run the unit tests, Catalan optimality proofs, README doctests & 315-row QuickCheck fuzz queries
 moon test --deny-warn --target all
 
-# 3. Formally verify all 44 live-wired invariants (92/92 Z3 goals) via Why3 + Z3
+# 3. Verify the invariants with moon prove and Z3
 moon prove --deny-warn verified
 
 # 4. Run full 9-level TPC-H progression CLI & statistical benchmarks (SF=1, SF=20, SF=50, E2E)
@@ -195,9 +329,11 @@ moon run cmd/main --target native --release
 moon bench --target native --release
 moon bench --target wasm-gc --release
 
-# 5. Run independent external differential conformance against SQLite 3.45.1 (180/180 queries)
+# 5. Compare the CLI results with the SQLite oracle
 moon build cmd/main --target native --release
 python3 scripts/sqlite_conformance.py --levels O0,O7,O8
+python3 -B scripts/window_frame_gate.py
+node scripts/query_gate.mjs  # Node 22+, native CLI + web/sqlopt_engine.wasm
 
 # 6. Run the generalized anti-overfit gate (G01–G30, O7 === O0, O8 === O7 work/logical/rows)
 python3 scripts/genbench_gate.py
@@ -210,18 +346,18 @@ python3 -m http.server 8080 -d web
 
 `sqlopt` targets analytical SQL (TPC-H-style) and is not a drop-in SQLite replacement:
 
-- **SQL surface**: scalar subqueries in `SELECT`/`WHERE` are not supported; window functions support the default frame only (no explicit `ROWS`/`RANGE BETWEEN ... AND ...`), and `DENSE_RANK` / `LAG` / `LEAD` / `NTILE` are not implemented; `LIKE` has no `ESCAPE` clause.
+- **SQL surface**: scalar subqueries in `SELECT`/`WHERE` are not supported; explicit frames are limited to `SUM`, `AVG` and `COUNT` windows with literal offsets. `GROUPS`, `EXCLUDE`, `LAG`, `LEAD` and `NTILE` are unsupported. `LIKE` has no `ESCAPE` clause.
 - **Recursive CTEs**: `WITH RECURSIVE` is supported at the top level of a `SELECT` only (not inside derived tables/subqueries); recursive terms must use `UNION` / `UNION ALL`.
 - **Views**: a view body may not contain set operations (`UNION`/`INTERSECT`/`EXCEPT`); nested view expansion is capped at 64 levels / 2000 expansions.
 - **Persistence & concurrency**: in-memory only — no transactions, WAL, or concurrent writers; DDL/DML are single-process.
 - **Optimizer trade-offs**: the `LIKE 'prefix%'` rewrite turns one predicate into two range comparisons; on non-clustered columns this can raise `predicate_evals` (e.g. genbench `G07` +26% vs v1.4.0) even though results are identical. The genbench baseline is refreshed per release.
-- **WasmGC bundle**: ~596 KB raw / ~210 KB gzip (grows with each new SQL feature).
+- **WasmGC bundle**: ~602 KB raw / ~214 KB gzip (grows with each new SQL feature).
 
 ## Documentation
 
 - [`README.zh-CN.md`](README.zh-CN.md) — 简体中文 README (installation, quickstart, 9-tier optimization table, verification commands, live demo, and documentation index).
 - [`BENCHMARK.md`](BENCHMARK.md) — Full `O0..O8` `native` & `wasm-gc` `moon bench` progression, `SF=20`/`SF=50` scaling, E2E latency, 3-stage planner throughput, and per-query `scale=2` tables.
-- [`CONFORMANCE.md`](CONFORMANCE.md) — Automated `SQLite 3.45.1` differential conformance report (`180/180` PASS across 12 TPC-H + 168 adversarial 3VL/NULL/outer-join/window/set-op queries, O0/O7/O8).
+- [`CONFORMANCE.md`](CONFORMANCE.md) — Automated `SQLite 3.45.1` differential conformance report (`212/212` PASS across 12 TPC-H + 200 adversarial 3VL/NULL/outer-join/window/set-op queries, O0/O7/O8).
 - [`docs/genbench_baseline.md`](docs/genbench_baseline.md) — Generalized anti-overfit workload `G01–G30` (30 queries, SF=50 baseline, O8 parity gate).
 - [`DESIGN.md`](DESIGN.md) — Deep dive into 6-state `NullAbs`, `DPhyp`, Cascades `Memo`, SWAR, `ColIndex`/`ClusteredCSR`/`UnclusteredCSR`, `HolisticProgram` push fusion, Round 10 SQL/optimizer rules, `92/92` Z3 goals, and `Audit-0`..`Audit-10`.
 - [`SKILL.md`](SKILL.md) — MoonBit AI agent integration guide.
@@ -237,12 +373,16 @@ python3 -m http.server 8080 -d web
 
 ## Roadmap & Contributing
 
-See [`ROADMAP.md`](ROADMAP.md) and the [open issues](https://github.com/XinOrigin/sqlopt/issues) for planned work. Contributions are welcome — before opening a PR, run:
+See the [contributor guide](docs/good-first-issues.md), [toolchain notes](docs/audits/moonbit-native-ice.md), [`ROADMAP.md`](ROADMAP.md) and the [open issues](https://github.com/XinOrigin/sqlopt/issues) for planned work. Contributions are welcome — before opening a PR, run:
 
 ```bash
 moon fmt --check
+moon info && git diff --exit-code -- '*.mbti'
 moon check --deny-warn --target all
 moon test --deny-warn --target all
+moon prove --deny-warn verified
 moon build cmd/main --target native --release && python3 scripts/sqlite_conformance.py --levels O0,O7,O8
+python3 -B scripts/window_frame_gate.py
+node scripts/query_gate.mjs  # Node 22+, native CLI + web/sqlopt_engine.wasm
 python3 scripts/genbench_gate.py
 ```

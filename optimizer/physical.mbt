@@ -520,30 +520,9 @@ pub fn lower_physical_o2(
     LWindow(input~, specs~, ..) => {
       let child = lower_physical_o2(input, catalog, stats)
       let in_schema = input.schema()
-      let pspecs : Array[@plan.PWindowSpec] = []
-      for spec in specs {
-        let parg : @plan.PExpr? = match spec.arg {
-          Some(a) => Some(@plan.compile_pexpr(a, in_schema, rec_sub))
-          None => None
-        }
-        let ppart : Array[@plan.PExpr] = []
-        for p in spec.partition_by {
-          ppart.push(@plan.compile_pexpr(p, in_schema, rec_sub))
-        }
-        let pord : Array[@plan.PSortItem] = []
-        for o in spec.order_by {
-          pord.push({
-            expr: @plan.compile_pexpr(o.expr, in_schema, rec_sub),
-            asc: o.asc,
-          })
-        }
-        pspecs.push({
-          func: spec.func,
-          arg: parg,
-          partition_by: ppart,
-          order_by: pord,
-        })
-      }
+      let pspecs = compile_window_specs(specs, expr => {
+        @plan.compile_pexpr(expr, in_schema, rec_sub)
+      })
       let cc = child.cost()
       let cost : @plan.PlanCost = {
         est_rows: cc.est_rows,

@@ -6,7 +6,7 @@
 [![Formal Verification: moon prove 92/92 Z3](https://img.shields.io/badge/moon_prove-92%2F92_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
 [![SQLite 3.45.1 Conformance: 180/180](https://img.shields.io/badge/SQLite_3.45.1_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
 [![Tests: 248](https://img.shields.io/badge/tests-248%2F248_PASS-22c55e)](sqlopt_test.mbt)
-[![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-596%2C650_B_raw_%2F_209%2C928_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
+[![WasmGC (source): 603,522 B raw / 214,995 B gzip](https://img.shields.io/badge/WasmGC_(source)-603%2C522_B_raw_%2F_214%2C995_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-22c55e.svg)](https://xinorigin.github.io/sqlopt/)
 
@@ -27,6 +27,8 @@
 - **WasmGC 工作台**：**596,650 B** raw（`582.7 KiB`）/ **209,928 B** gzip（`205.0 KiB`），5 个导出，12 条 TPC-H 预设 + 10 条 Round 10 特性预设，9 档（`O0` → `O8`），Node 22 冒烟通过。
 
 ---
+
+> 上方数据对应已发布版本。当前源码新增 `DENSE_RANK`、聚合窗口显式帧和 [32 条差分用例](CONFORMANCE.md)。在仓库根目录运行 `moon test README.mbt.md --deny-warn --target all` 可验证[全部示例](README.mbt.md#sql-examples-you-can-run)。本地工作台会标明各档的执行与对比状态。已发布的包和 Pages 演示仍使用旧版代码。
 
 ## 安装
 
@@ -176,7 +178,9 @@ assert_eq(un.rows.length(), 2)
 | [`exec/`](exec/) | 参考行执行器（`executor.mbt`）、64-bit SWAR 列式引擎（`columnar.mbt`）、延迟物化 `ClusteredCSR` + `FAffineMul` 引擎（`latemat.mbt`），以及带 `LProbePK`、`LProbeUnclusteredCSR`、`BPStrCmp` 与无装箱 `HAVING`/Top-K 的融合推送管线（`holistic.mbt`）；另含 Round 10 IN-list 哈希集合（`round10_inlist.mbt`）、`IS NULL` 位图探测（`round10_isnull.mbt`）、有界 Top-K 堆（`round10_topk.mbt`）、窗口辅助（`round10_window.mbt`）、集合运算线性合并（`round10_setop.mbt`）与 O8 扁平编译管线（`holistic_o8.mbt`）。 |
 | [`verified/`](verified/) | 44 个生产直连定理，覆盖优化器、6 态 `NullAbs`、6 算子 `IntZoneMap`、循环不变式二分查找、`DenseIdentityPK`、`ClusteredCSR`、有序字典、Top-K、IN-list、`LIKE` 前缀、`IS NULL`、集合运算与窗口辅助（`invariants.mbt` + `specs.mbtp`，经 `moon prove --deny-warn verified` 证毕 **`92/92`** 项验证目标，`prelude_proof_machine_int` 下 116/125 通过，9 项非线性算术目标超时）。 |
 | [`bench_suite/`](bench_suite/) | 确定性倾斜 7 表 TPC-H 负载（`Q01`–`Q12`，`30 + 1,010 * s` 行）、30 条泛化抗过拟合查询（`G01`–`G30`）与 315 行对抗式 SQL 生成器（`diff_fuzzer.mbt`），用于 QuickCheck 差分模糊测试。 |
-| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` 外部库桥接（**`596,650 B`** `.wasm` / **`209,928 B`** gz，零 JS 胶水，5 个导出）+ 自包含浏览器 SQL 计划浏览器（`web/index.html`，12 条 TPC-H + 10 条 Round 10 特性预设，9 档 `O0` → `O8`）。 |
+| [`internal/query/`](internal/query/) | 库、CLI 和工作台共用的 SELECT 准备、执行、计划展示和跨档结果对比。 |
+| [`internal/result_json/`](internal/result_json/) | CLI 和工作台共享的 JSON 编码器，统一列名、结果值和错误的输出。 |
+| [`web_api/`](web_api/) & [`web/`](web/) | `#export_name` WasmGC `js-string` 外部库桥接（**`603,522 B`** `.wasm` / **`214,995 B`** gz，零 JS 胶水，5 个导出）+ 自包含浏览器 SQL 计划浏览器（`web/index.html`，12 条 TPC-H + 10 条 Round 10 特性预设，9 档 `O0` → `O8`）。 |
 
 ---
 
@@ -185,12 +189,13 @@ assert_eq(un.rows.length(), 2)
 ```bash
 # 1. 检查格式、接口与四后端零警告编译
 moon fmt --check
+moon info && git diff --exit-code -- '*.mbti'
 moon check --deny-warn --target all
 
-# 2. 运行全部 248 项单元测试、卡特兰数最优性证明、README doctest 与 315 行 QuickCheck 模糊查询
+# 2. 运行全部单元测试、卡特兰数最优性证明、README doctest 与 315 行 QuickCheck 模糊查询
 moon test --deny-warn --target all
 
-# 3. 形式化验证全部 44 个生产直连定理（92/92 项 Z3 验证目标，需要 Why3 + Z3）
+# 3. 运行形式化验证（需安装 Z3）
 moon prove --deny-warn verified
 
 # 4. 运行完整 9 阶 TPC-H 进展 CLI 与统计基准（SF=1、SF=20、SF=50、E2E）
@@ -198,9 +203,11 @@ moon run cmd/main --target native --release
 moon bench --target native --release
 moon bench --target wasm-gc --release
 
-# 5. 运行独立的 SQLite 3.45.1 外部差分一致性验证（180/180 条查询）
+# 5. 用 SQLite 对照 CLI 查询结果
 moon build cmd/main --target native --release
 python3 scripts/sqlite_conformance.py --levels O0,O7,O8
+python3 -B scripts/window_frame_gate.py
+node scripts/query_gate.mjs  # Node 22+, native CLI + web/sqlopt_engine.wasm
 
 # 6. 运行泛化抗过拟合门禁（G01–G30，O7 === O0，O8 === O7 work/logical/rows）
 python3 scripts/genbench_gate.py
@@ -218,7 +225,7 @@ python3 -m http.server 8080 -d web
 - **在线 Demo**：**https://xinorigin.github.io/sqlopt/**（由 GitHub Pages 部署 `web/`）
 - **本地启动**：`python3 -m http.server 8080 -d web`，然后打开 `http://localhost:8080/`
 
-工作台直接加载 `web/sqlopt_engine.wasm`（`596,650 B` / `209,928 B` gzip，`582.7 KiB` / `205.0 KiB`），无需任何 JS 胶水或 CDN。页面提供 12 条 TPC-H 预设查询（`SF=1/2/3/5`）+ 10 条 Round 10 特性预设（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、窗口函数、IN-list、`LIKE` 前缀、`IS NULL`、Top-K、CTE 列别名、`UNION DISTINCT`）、可编辑 SQL 编辑器（`Ctrl/⌘+Enter` 运行）、`O0` → `O8` 9 档计划卡片、`Physical Plan` / `Logical Plan` / `O0 vs O8 Diff` 视图、`Batch Ops` 与 `Logical Work` 遥测、`ANALYZE` 目录统计（NDV、聚簇键、Top-K MCV、16 桶直方图），以及可执行 `CREATE TABLE` / `CREATE VIEW` / `INSERT` / `INSERT ... SELECT` / `ANALYZE` 的自定义 DDL 草稿区。详细操作步骤见 [`docs/quickstart-zh.md`](docs/quickstart-zh.md#8-浏览器工作台使用说明)。
+工作台直接加载 `web/sqlopt_engine.wasm`（`603,522 B` / `214,995 B` gzip，`589.4 KiB` / `210.0 KiB`），无需任何 JS 胶水或 CDN。页面提供 12 条 TPC-H 预设查询（`SF=1/2/3/5`）+ 10 条 Round 10 特性预设（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、窗口函数、IN-list、`LIKE` 前缀、`IS NULL`、Top-K、CTE 列别名、`UNION DISTINCT`）、可编辑 SQL 编辑器（`Ctrl/⌘+Enter` 运行）、`O0` → `O8` 9 档计划卡片、`Physical Plan` / `Logical Plan` / 参考档与 `O8` 的计划差异视图、`Batch Ops` 与 `Logical Work` 遥测、`ANALYZE` 目录统计（NDV、聚簇键、Top-K MCV、16 桶直方图），以及可执行 `CREATE TABLE` / `CREATE VIEW` / `INSERT` / `INSERT ... SELECT` / `ANALYZE` 的自定义 DDL 草稿区。详细操作步骤见 [`docs/quickstart-zh.md`](docs/quickstart-zh.md#8-浏览器工作台使用说明)。
 
 ---
 
@@ -226,19 +233,19 @@ python3 -m http.server 8080 -d web
 
 `sqlopt` 面向分析型 SQL（TPC-H 风格），不是 SQLite 的即插即用替代品：
 
-- **SQL 表面**：不支持 `SELECT`/`WHERE` 中的标量子查询；窗口函数仅支持默认帧（不支持显式 `ROWS`/`RANGE BETWEEN ... AND ...`），未实现 `DENSE_RANK` / `LAG` / `LEAD` / `NTILE`；`LIKE` 无 `ESCAPE` 子句。
+- **SQL 表面**：不支持 `SELECT`/`WHERE` 中的标量子查询；显式帧限于 `SUM`、`AVG` 和 `COUNT` 聚合窗口，偏移量须为非负字面量。暂不支持 `GROUPS`、`EXCLUDE`、`LAG`、`LEAD` 和 `NTILE`；`LIKE` 无 `ESCAPE` 子句。
 - **递归 CTE**：`WITH RECURSIVE` 仅在顶层 `SELECT` 支持（派生表/子查询内不支持）；递归项必须使用 `UNION` / `UNION ALL`。
 - **视图**：视图体不能包含集合运算（`UNION`/`INTERSECT`/`EXCEPT`）；嵌套视图展开上限为 64 层 / 2000 次。
 - **持久化与并发**：纯内存——无事务、WAL 或并发写；DDL/DML 为单进程。
 - **优化器权衡**：`LIKE 'prefix%'` 重写会把 1 个谓词变成 2 个范围比较；在非聚簇列上可能提高 `predicate_evals`（例如 genbench `G07` 相对 v1.4.0 +26%），但结果完全一致。genbench 基线按版本刷新。
-- **WasmGC 体积**：约 596 KB raw / 210 KB gzip（随新 SQL 特性增长）。
+- **WasmGC 体积**：约 602 KB raw / 214 KB gzip（随新 SQL 特性增长）。
 
 ## 文档索引
 
 - [`docs/quickstart-zh.md`](docs/quickstart-zh.md) — 中文逐步教程：从 `CREATE TABLE` 到 `EXPLAIN ANALYZE`、Round 10 新特性，以及浏览器工作台使用说明。
 - [`README.mbt.md`](README.mbt.md) — 英文主 README（含可运行的 `mbt check` Quickstart）。
 - [`BENCHMARK.md`](BENCHMARK.md) — 完整 `O0..O8` `native` & `wasm-gc` `moon bench` 进展、`SF=20`/`SF=50` 扩展性、E2E 延迟、三阶段规划器吞吐与逐查询 `scale=2` 数据表。
-- [`CONFORMANCE.md`](CONFORMANCE.md) — `SQLite 3.45.1` 自动差分一致性报告（12 条 TPC-H + 168 条对抗式 3VL/NULL/外连接/窗口/集合运算查询，`180/180` PASS，O0/O7/O8）。
+- [`CONFORMANCE.md`](CONFORMANCE.md) — `SQLite 3.45.1` 自动差分一致性报告（12 条 TPC-H + 200 条对抗式 3VL/NULL/外连接/窗口/集合运算查询，`212/212` PASS，O0/O7/O8）。
 - [`docs/genbench_baseline.md`](docs/genbench_baseline.md) — 泛化抗过拟合负载 `G01–G30`（30 条查询、SF=50 基线、O8 一致性门禁）。
 - [`DESIGN.md`](DESIGN.md) — 深入解析 6 态 `NullAbs`、`DPhyp`、Cascades `Memo`、SWAR、`ColIndex`/`ClusteredCSR`/`UnclusteredCSR`、`HolisticProgram` 推送融合、Round 10 SQL/优化器规则、`92/92` Z3 验证目标与 `Audit-0`..`Audit-10`。
 - [`SKILL.md`](SKILL.md) — MoonBit AI Agent 集成指南。
@@ -255,12 +262,16 @@ python3 -m http.server 8080 -d web
 
 ## 路线图与贡献
 
-计划中的工作见 [`ROADMAP.md`](ROADMAP.md) 与 [open issues](https://github.com/XinOrigin/sqlopt/issues)。欢迎贡献——提交 PR 前请先运行：
+[贡献指南](docs/good-first-issues.md)列出了验证入口和[工具链说明](docs/audits/moonbit-native-ice.md)。计划中的工作见 [`ROADMAP.md`](ROADMAP.md) 与 [open issues](https://github.com/XinOrigin/sqlopt/issues)。欢迎贡献——提交 PR 前请先运行：
 
 ```bash
 moon fmt --check
+moon info && git diff --exit-code -- '*.mbti'
 moon check --deny-warn --target all
 moon test --deny-warn --target all
+moon prove --deny-warn verified
 moon build cmd/main --target native --release && python3 scripts/sqlite_conformance.py --levels O0,O7,O8
+python3 -B scripts/window_frame_gate.py
+node scripts/query_gate.mjs  # Node 22+, native CLI + web/sqlopt_engine.wasm
 python3 scripts/genbench_gate.py
 ```

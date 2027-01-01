@@ -140,8 +140,9 @@ fn is_bool_or_null_bexpr(expr : @plan.BExpr) -> Bool {
 fn bexpr_may_error(expr : @plan.BExpr) -> Bool {
   match expr {
     Lit(_) | Col(_) | OuterCol(_) => false
+    Unary(op=Neg, _) => true
     Unary(e, ..) => bexpr_may_error(e)
-    Binary(op=Div | Mod | Like, _, _) => true
+    Binary(op=Add | Sub | Mul | Div | Mod | Like, _, _) => true
     Binary(l, r, ..) => bexpr_may_error(l) || bexpr_may_error(r)
     InList(expr=e, list~, ..) => {
       if bexpr_may_error(e) {
@@ -178,6 +179,67 @@ fn bexpr_may_error(expr : @plan.BExpr) -> Bool {
 }
 
 ///|
+/// Simplify a boolean operator whose operands have already been folded.
+fn simplify_boolean_binary(
+  op : @sql.BinOp,
+  left : @plan.BExpr,
+  right : @plan.BExpr,
+) -> @plan.BExpr? {
+  match (op, left, right) {
+    (And, Lit(Bool(false)), _) | (Or, Lit(Bool(true)), _) => Some(left)
+    (And, _, Lit(Bool(false))) | (Or, _, Lit(Bool(true))) if !bexpr_may_error(
+        left,
+      ) => Some(right)
+    (And, Lit(Bool(true)), x)
+    | (And, x, Lit(Bool(true)))
+    | (Or, Lit(Bool(false)), x)
+    | (Or, x, Lit(Bool(false))) if is_bool_or_null_bexpr(x) => Some(x)
+    _ =>
+      if is_bool_or_null_bexpr(left) &&
+        @plan.bexpr_eq(left, right) &&
+        !bexpr_may_error(left) {
+        Some(left)
+      } else {
+        None
+      }
+  }
+}
+
+///|
+/// Negate an already folded expression. Callers guard compound rewrites whose
+/// new top-level AND could expose fallible operands to predicate pushdown.
+fn simplify_negation(expr : @plan.BExpr) -> @plan.BExpr? {
+  match expr {
+    Unary(op=Not, inner) if is_bool_or_null_bexpr(inner) => Some(inner)
+    Lit(v) => Some(Lit(@plan.tribool_to_value(@plan.value_to_tribool(v).not())))
+    Unary(op=IsNull, inner) => Some(Unary(op=IsNotNull, inner))
+    Unary(op=IsNotNull, inner) => Some(Unary(op=IsNull, inner))
+    ExistsSubq(negated~, subquery~) =>
+      Some(ExistsSubq(negated=!negated, subquery~))
+    InSubq(expr~, negated~, subquery~) =>
+      Some(InSubq(expr~, negated=!negated, subquery~))
+    InList(expr~, negated~, list~) =>
+      Some(InList(expr~, negated=!negated, list~))
+    Binary(op=And | Or as op, l, r) => {
+      let dual : @sql.BinOp = if op == And { Or } else { And }
+      let nl = match simplify_negation(l) {
+        Some(e) => e
+        None => Unary(op=Not, l)
+      }
+      let nr = match simplify_negation(r) {
+        Some(e) => e
+        None => Unary(op=Not, r)
+      }
+      match simplify_boolean_binary(dual, nl, nr) {
+        Some(e) => Some(e)
+        None => Some(Binary(op=dual, nl, nr))
+      }
+    }
+    _ => None
+  }
+}
+
+///|
 fn opt_bexpr_same(a : @plan.BExpr?, b : @plan.BExpr?) -> Bool {
   match (a, b) {
     (None, None) => true
@@ -194,15 +256,17 @@ pub fn fold_expr(expr : @plan.BExpr) -> @plan.BExpr {
     Unary(op~, e) => {
       let fe = fold_expr(e)
       match (op, fe) {
-        (Not, Unary(op=Not, inner)) if is_bool_or_null_bexpr(inner) => inner
-        (Not, Lit(Bool(b))) => Lit(Bool(!b))
-        (Not, Lit(Null)) => Lit(Null)
-        (Not, ExistsSubq(negated~, subquery~)) =>
-          ExistsSubq(negated=!negated, subquery~)
-        (Not, InSubq(expr=ie, negated~, subquery~)) =>
-          InSubq(expr=ie, negated=!negated, subquery~)
-        (Not, InList(expr=ie, negated~, list~)) =>
-          InList(expr=ie, negated=!negated, list~)
+        (Not, Binary(op=And | Or, _, _)) if bexpr_may_error(fe) =>
+          if physical_equal(fe, e) {
+            expr
+          } else {
+            Unary(op~, fe)
+          }
+        (Not, _) =>
+          match simplify_negation(fe) {
+            Some(ne) => ne
+            None => if physical_equal(fe, e) { expr } else { Unary(op~, fe) }
+          }
         (IsNull, Lit(Null)) => Lit(Bool(true))
         (IsNull, Lit(_)) => Lit(Bool(false))
         (IsNotNull, Lit(Null)) => Lit(Bool(false))
@@ -221,44 +285,16 @@ pub fn fold_expr(expr : @plan.BExpr) -> @plan.BExpr {
         _ => if physical_equal(fe, e) { expr } else { Unary(op~, fe) }
       }
     }
-    Binary(op=And, l, r) => {
+    Binary(op=And | Or as op, l, r) => {
       let fl = fold_expr(l)
       let fr = fold_expr(r)
-      match (fl, fr) {
-        (Lit(Bool(false)), _) => Lit(Bool(false))
-        (_, Lit(Bool(false))) if !bexpr_may_error(fl) => Lit(Bool(false))
-        (Lit(Bool(true)), x) | (x, Lit(Bool(true))) if is_bool_or_null_bexpr(x) =>
-          x
-        _ =>
-          if is_bool_or_null_bexpr(fl) &&
-            @plan.bexpr_eq(fl, fr) &&
-            !bexpr_may_error(fl) {
-            fl
-          } else if physical_equal(fl, l) && physical_equal(fr, r) {
+      match simplify_boolean_binary(op, fl, fr) {
+        Some(e) => e
+        None =>
+          if physical_equal(fl, l) && physical_equal(fr, r) {
             expr
           } else {
-            Binary(op=And, fl, fr)
-          }
-      }
-    }
-    Binary(op=Or, l, r) => {
-      let fl = fold_expr(l)
-      let fr = fold_expr(r)
-      match (fl, fr) {
-        (Lit(Bool(true)), _) => Lit(Bool(true))
-        (_, Lit(Bool(true))) if !bexpr_may_error(fl) => Lit(Bool(true))
-        (Lit(Bool(false)), x) | (x, Lit(Bool(false))) if is_bool_or_null_bexpr(
-            x,
-          ) => x
-        _ =>
-          if is_bool_or_null_bexpr(fl) &&
-            @plan.bexpr_eq(fl, fr) &&
-            !bexpr_may_error(fl) {
-            fl
-          } else if physical_equal(fl, l) && physical_equal(fr, r) {
-            expr
-          } else {
-            Binary(op=Or, fl, fr)
+            Binary(op~, fl, fr)
           }
       }
     }
@@ -305,11 +341,21 @@ pub fn fold_expr(expr : @plan.BExpr) -> @plan.BExpr {
     }
     InList(expr=e, negated~, list~) => {
       let fe = fold_expr(e)
+      if fe is Lit(Null) {
+        return fe
+      }
       let n = list.length()
       if n == 1 {
         let f0 = fold_expr(list[0])
-        let cmp_op : @sql.BinOp = if negated { Ne } else { Eq }
-        return fold_expr(Binary(op=cmp_op, fe, f0))
+        // IN skips the list for a NULL left operand, while comparison evaluates both sides.
+        if !bexpr_may_error(f0) {
+          let cmp_op : @sql.BinOp = if negated { Ne } else { Eq }
+          return fold_expr(Binary(op=cmp_op, fe, f0))
+        }
+        if physical_equal(fe, e) && physical_equal(f0, list[0]) {
+          return expr
+        }
+        return InList(expr=fe, negated~, list=[f0])
       }
       for i in 0..<n {
         let fi = fold_expr(list[i])
@@ -724,11 +770,21 @@ fn extract_exists_subquery_fast(
   let mut saw_filter = false
   while true {
     match cur {
-      LProject(input~, ..) if !stripped_proj && !saw_filter => {
+      LProject(input~, exprs~, ..) if !stripped_proj && !saw_filter => {
+        // O0 evaluates the SELECT list even for EXISTS.
+        if exprs.any(pair => bexpr_may_error(pair.1)) {
+          return None
+        }
         stripped_proj = true
         cur = input
       }
-      LDistinct(input~, ..) | LSort(input~, ..) => cur = input
+      LDistinct(input~, ..) => cur = input
+      LSort(input~, items~, ..) => {
+        if items.any(item => bexpr_may_error(item.expr)) {
+          return None
+        }
+        cur = input
+      }
       LFilter(input~, pred~, ..) => {
         saw_filter = true
         @plan.split_conjuncts(pred, preds)
@@ -799,7 +855,13 @@ fn extract_in_subquery_fast(
   let mut cur = sub
   while true {
     match cur {
-      LDistinct(input~, ..) | LSort(input~, ..) => cur = input
+      LDistinct(input~, ..) => cur = input
+      LSort(input~, items~, ..) => {
+        if items.any(item => bexpr_may_error(item.expr)) {
+          return None
+        }
+        cur = input
+      }
       _ => break
     }
   }
@@ -807,7 +869,8 @@ fn extract_in_subquery_fast(
     LProject(input~, exprs~, ..) if exprs.length() == 1 => (exprs[0].1, input)
     _ => return None
   }
-  if @plan.contains_subquery(rhs_expr) {
+  // A join can evaluate its key before the correlated filter has run.
+  if bexpr_may_error(rhs_expr) {
     return None
   }
   match outer_mask_opt {
@@ -1110,6 +1173,7 @@ fn fold_and_unnest_plan_core(
           out_col: spec.out_col,
           func: spec.func,
           arg: farg,
+          frame: spec.frame,
           partition_by: fpart,
           order_by: ford,
         })
@@ -2380,6 +2444,28 @@ fn pushdown_predicates_fast(
     }
     LFilter(input~, pred~, ..) => {
       let fpred = if already_folded { pred } else { fold_expr(pred) }
+      if fpred is Binary(op=And, _, _) && bexpr_may_error(fpred) {
+        // A separate filter drops UNKNOWN rows before a later conjunct can run.
+        let child = pushdown_predicates_fast(input, [], max_cid, already_folded)
+        let filtered = if physical_equal(child, input) &&
+          physical_equal(fpred, pred) {
+          plan
+        } else {
+          @plan.LogicalPlan::LFilter(
+            input=child,
+            pred=fpred,
+            out_cols=child.schema(),
+          )
+        }
+        if incoming_preds.is_empty() {
+          return filtered
+        }
+        return LFilter(
+          input=filtered,
+          pred=@plan.combine_conjuncts(incoming_preds),
+          out_cols=filtered.schema(),
+        )
+      }
       if incoming_preds.is_empty() && !(fpred is Binary(op=And, _, _)) {
         if fpred is Lit(Bool(true)) {
           return pushdown_predicates_fast(
@@ -2840,6 +2926,15 @@ fn pushdown_predicates_fast(
         }
         return LProject(input=new_in, exprs~, out_cols~)
       }
+      // Filtering the input first could suppress an error on a rejected row.
+      if exprs.any(pair => bexpr_may_error(pair.1)) {
+        let child = pushdown_predicates_fast(plan, [], max_cid, already_folded)
+        return LFilter(
+          input=child,
+          pred=@plan.combine_conjuncts(incoming_preds),
+          out_cols~,
+        )
+      }
       let pushed_below : Array[@plan.BExpr] = Array(
         capacity=incoming_preds.length(),
       )
@@ -3056,357 +3151,6 @@ fn pushdown_predicates_fast(
 }
 
 ///|
-/// Register-passed `UInt64` bitmask top-down column pruner (`max_cid < 63` — zero `FixedArray` allocs!).
-fn prune_columns_bits(
-  plan : @plan.LogicalPlan,
-  req_bits : UInt64,
-) -> @plan.LogicalPlan {
-  match plan {
-    LSingleRow(..) => plan
-    LScan(rel_id~, table_name~, table_alias~, pushed_preds~, out_cols~) => {
-      let mut req = req_bits
-      for p in pushed_preds {
-        req = req | expr_col_bits(p)
-      }
-      let mut kept_cnt = 0
-      for c in out_cols {
-        let id = c.col_id.id
-        if id >= 0 && id < 63 && ((req >> id) & 1UL) != 0UL {
-          kept_cnt += 1
-        }
-      }
-      if kept_cnt == out_cols.length() {
-        return plan
-      }
-      let pruned : Array[@plan.ColMeta] = Array(capacity=kept_cnt)
-      for c in out_cols {
-        let id = c.col_id.id
-        if id >= 0 && id < 63 && ((req >> id) & 1UL) != 0UL {
-          pruned.push(c)
-        }
-      }
-      LScan(rel_id~, table_name~, table_alias~, pushed_preds~, out_cols=pruned)
-    }
-    LFilter(input~, pred~, ..) => {
-      let req = req_bits | expr_col_bits(pred)
-      let new_in = prune_columns_bits(input, req)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LFilter(input=new_in, pred~, out_cols=new_in.schema())
-      }
-    }
-    LProject(input~, exprs~, out_cols~) => {
-      let n = exprs.length()
-      let mut kept_cnt = 0
-      let mut child_req = 0UL
-      for i in 0..<n {
-        let id = exprs[i].0.id
-        if id >= 0 && id < 63 && ((req_bits >> id) & 1UL) != 0UL {
-          kept_cnt += 1
-          child_req = child_req | expr_col_bits(exprs[i].1)
-        }
-      }
-      let new_in = prune_columns_bits(input, child_req)
-      if kept_cnt == n {
-        if physical_equal(new_in, input) {
-          return plan
-        }
-        return LProject(input=new_in, exprs~, out_cols~)
-      }
-      let kept_exprs : Array[(@plan.ColId, @plan.BExpr)] = Array(
-        capacity=kept_cnt,
-      )
-      let kept_cols : Array[@plan.ColMeta] = Array(capacity=kept_cnt)
-      for i in 0..<n {
-        let id = exprs[i].0.id
-        if id >= 0 && id < 63 && ((req_bits >> id) & 1UL) != 0UL {
-          kept_exprs.push(exprs[i])
-          kept_cols.push(out_cols[i])
-        }
-      }
-      LProject(input=new_in, exprs=kept_exprs, out_cols=kept_cols)
-    }
-    LJoin(left~, right~, kind~, cond~, out_cols~) => {
-      let req = match cond {
-        Some(c) => req_bits | expr_col_bits(c)
-        None => req_bits
-      }
-      let new_left = prune_columns_bits(left, req)
-      let new_right = prune_columns_bits(right, req)
-      if physical_equal(new_left, left) && physical_equal(new_right, right) {
-        return plan
-      }
-      let new_out : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
-        new_left.schema()
-      } else if physical_equal(new_left.schema(), left.schema()) &&
-        physical_equal(new_right.schema(), right.schema()) {
-        out_cols
-      } else {
-        combine_join_schemas_kind(new_left.schema(), new_right.schema(), kind)
-      }
-      LJoin(left=new_left, right=new_right, kind~, cond~, out_cols=new_out)
-    }
-    LAggregate(input~, group_keys~, aggs~, out_cols~) => {
-      let mut child_req = 0UL
-      for gk in group_keys {
-        child_req = child_req | expr_col_bits(gk.1)
-      }
-      for ag in aggs {
-        match ag.arg {
-          Some(a) => child_req = child_req | expr_col_bits(a)
-          None => ()
-        }
-      }
-      let new_in = prune_columns_bits(input, child_req)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LAggregate(input=new_in, group_keys~, aggs~, out_cols~)
-      }
-    }
-    LSort(input~, items~, ..) => {
-      let mut req = req_bits
-      for it in items {
-        req = req | expr_col_bits(it.expr)
-      }
-      let new_in = prune_columns_bits(input, req)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LSort(input=new_in, items~, out_cols=new_in.schema())
-      }
-    }
-    LWindow(input~, specs~, out_cols~) => {
-      let mut child_req = req_bits
-      for spec in specs {
-        match spec.arg {
-          Some(a) => child_req = child_req | expr_col_bits(a)
-          None => ()
-        }
-        for p in spec.partition_by {
-          child_req = child_req | expr_col_bits(p)
-        }
-        for o in spec.order_by {
-          child_req = child_req | expr_col_bits(o.expr)
-        }
-      }
-      let new_in = prune_columns_bits(input, child_req)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        let in_len = input.schema().length()
-        let new_out : Array[@plan.ColMeta] = []
-        for c in new_in.schema() {
-          new_out.push(c)
-        }
-        for i in in_len..<out_cols.length() {
-          new_out.push(out_cols[i])
-        }
-        LWindow(input=new_in, specs~, out_cols=new_out)
-      }
-    }
-    LDistinct(input~, out_cols~) => {
-      let all_req = schema_bits(out_cols)
-      let new_in = prune_columns_bits(input, all_req)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LDistinct(input=new_in, out_cols=new_in.schema())
-      }
-    }
-    LLimit(input~, limit~, offset~, ..) => {
-      let new_in = prune_columns_bits(input, req_bits)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LLimit(input=new_in, limit~, offset~, out_cols=new_in.schema())
-      }
-    }
-    LSetOp(..) => plan
-  }
-}
-
-///|
-/// Fallback `FixedArray[Bool]` column pruner when `max_cid >= 63` (with structural sharing).
-fn prune_columns_fast(
-  plan : @plan.LogicalPlan,
-  req_mask : FixedArray[Bool],
-  max_cid : Int32,
-) -> @plan.LogicalPlan {
-  match plan {
-    LSingleRow(..) => plan
-    LScan(rel_id~, table_name~, table_alias~, pushed_preds~, out_cols~) => {
-      for p in pushed_preds {
-        mark_bexpr_cols_mask(p, req_mask)
-      }
-      let mut kept_cnt = 0
-      for c in out_cols {
-        if c.col_id.id >= 0 && c.col_id.id <= max_cid && req_mask[c.col_id.id] {
-          kept_cnt += 1
-        }
-      }
-      if kept_cnt == out_cols.length() {
-        return plan
-      }
-      let pruned : Array[@plan.ColMeta] = Array(capacity=kept_cnt)
-      for c in out_cols {
-        if c.col_id.id >= 0 && c.col_id.id <= max_cid && req_mask[c.col_id.id] {
-          pruned.push(c)
-        }
-      }
-      LScan(rel_id~, table_name~, table_alias~, pushed_preds~, out_cols=pruned)
-    }
-    LFilter(input~, pred~, ..) => {
-      mark_bexpr_cols_mask(pred, req_mask)
-      let new_in = prune_columns_fast(input, req_mask, max_cid)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LFilter(input=new_in, pred~, out_cols=new_in.schema())
-      }
-    }
-    LProject(input~, exprs~, out_cols~) => {
-      let n = exprs.length()
-      let child_req = FixedArray::make(max_cid + 1, false)
-      let mut kept_cnt = 0
-      for i in 0..<n {
-        let cid = exprs[i].0
-        if cid.id >= 0 && cid.id <= max_cid && req_mask[cid.id] {
-          kept_cnt += 1
-          mark_bexpr_cols_mask(exprs[i].1, child_req)
-        }
-      }
-      let new_in = prune_columns_fast(input, child_req, max_cid)
-      if kept_cnt == n {
-        if physical_equal(new_in, input) {
-          return plan
-        }
-        return LProject(input=new_in, exprs~, out_cols~)
-      }
-      let kept_exprs : Array[(@plan.ColId, @plan.BExpr)] = Array(
-        capacity=kept_cnt,
-      )
-      let kept_cols : Array[@plan.ColMeta] = Array(capacity=kept_cnt)
-      for i in 0..<n {
-        let cid = exprs[i].0
-        if cid.id >= 0 && cid.id <= max_cid && req_mask[cid.id] {
-          kept_exprs.push(exprs[i])
-          kept_cols.push(out_cols[i])
-        }
-      }
-      LProject(input=new_in, exprs=kept_exprs, out_cols=kept_cols)
-    }
-    LJoin(left~, right~, kind~, cond~, out_cols~) => {
-      match cond {
-        Some(c) => mark_bexpr_cols_mask(c, req_mask)
-        None => ()
-      }
-      let new_left = prune_columns_fast(left, req_mask, max_cid)
-      let new_right = prune_columns_fast(right, req_mask, max_cid)
-      if physical_equal(new_left, left) && physical_equal(new_right, right) {
-        return plan
-      }
-      let new_out : Array[@plan.ColMeta] = if kind == Semi || kind == Anti {
-        new_left.schema()
-      } else if physical_equal(new_left.schema(), left.schema()) &&
-        physical_equal(new_right.schema(), right.schema()) {
-        out_cols
-      } else {
-        combine_join_schemas_kind(new_left.schema(), new_right.schema(), kind)
-      }
-      LJoin(left=new_left, right=new_right, kind~, cond~, out_cols=new_out)
-    }
-    LAggregate(input~, group_keys~, aggs~, out_cols~) => {
-      let child_req = FixedArray::make(max_cid + 1, false)
-      for gk in group_keys {
-        mark_bexpr_cols_mask(gk.1, child_req)
-      }
-      for ag in aggs {
-        match ag.arg {
-          Some(a) => mark_bexpr_cols_mask(a, child_req)
-          None => ()
-        }
-      }
-      let new_in = prune_columns_fast(input, child_req, max_cid)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LAggregate(input=new_in, group_keys~, aggs~, out_cols~)
-      }
-    }
-    LSort(input~, items~, ..) => {
-      for it in items {
-        mark_bexpr_cols_mask(it.expr, req_mask)
-      }
-      let new_in = prune_columns_fast(input, req_mask, max_cid)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LSort(input=new_in, items~, out_cols=new_in.schema())
-      }
-    }
-    LWindow(input~, specs~, out_cols~) => {
-      let child_req = FixedArray::make(max_cid + 1, false)
-      for i in 0..<child_req.length() {
-        if req_mask[i] {
-          child_req[i] = true
-        }
-      }
-      for spec in specs {
-        match spec.arg {
-          Some(a) => mark_bexpr_cols_mask(a, child_req)
-          None => ()
-        }
-        for p in spec.partition_by {
-          mark_bexpr_cols_mask(p, child_req)
-        }
-        for o in spec.order_by {
-          mark_bexpr_cols_mask(o.expr, child_req)
-        }
-      }
-      let new_in = prune_columns_fast(input, child_req, max_cid)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        let in_len = input.schema().length()
-        let new_out : Array[@plan.ColMeta] = []
-        for c in new_in.schema() {
-          new_out.push(c)
-        }
-        for i in in_len..<out_cols.length() {
-          new_out.push(out_cols[i])
-        }
-        LWindow(input=new_in, specs~, out_cols=new_out)
-      }
-    }
-    LDistinct(input~, out_cols~) => {
-      let all_req = FixedArray::make(max_cid + 1, false)
-      for c in out_cols {
-        if c.col_id.id >= 0 && c.col_id.id <= max_cid {
-          all_req[c.col_id.id] = true
-        }
-      }
-      let new_in = prune_columns_fast(input, all_req, max_cid)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LDistinct(input=new_in, out_cols=new_in.schema())
-      }
-    }
-    LLimit(input~, limit~, offset~, ..) => {
-      let new_in = prune_columns_fast(input, req_mask, max_cid)
-      if physical_equal(new_in, input) {
-        plan
-      } else {
-        LLimit(input=new_in, limit~, offset~, out_cols=new_in.schema())
-      }
-    }
-    LSetOp(..) => plan
-  }
-}
-
-///|
 fn pushdown_semi_anti_joins_fast(
   plan : @plan.LogicalPlan,
   max_cid : Int32,
@@ -3610,6 +3354,17 @@ pub fn rewrite_and_pushdown_fast(
   plan : @plan.LogicalPlan,
   next_col_id : Int32,
 ) -> @plan.LogicalPlan {
+  let state : PruneState = { needs_eager: false, }
+  state.rewrite(plan, next_col_id, push=true)
+}
+
+///|
+fn PruneState::rewrite(
+  self : PruneState,
+  plan : @plan.LogicalPlan,
+  next_col_id : Int32,
+  push~ : Bool,
+) -> @plan.LogicalPlan {
   let max_cid = if next_col_id < 0 {
     scan_max_col_id_plan(plan, 0)
   } else {
@@ -3624,13 +3379,8 @@ pub fn rewrite_and_pushdown_fast(
   let p1_like = rewrite_like_prefix_plan(p1)
   let empty_preds : Array[@plan.BExpr] = []
   let p2 = pushdown_predicates_fast(p1_like, empty_preds, max_cid, true)
-  let p3 = if max_cid >= 0 && max_cid < 63 {
-    prune_columns_bits(p2, schema_bits(p2.schema()))
-  } else {
-    let req_mask = build_schema_mask(p2.schema(), max_cid)
-    prune_columns_fast(p2, req_mask, max_cid)
-  }
-  if has_subq || plan_has_semi_anti_fast(p3) {
+  let p3 = self.prune_root(p2, max_cid)
+  if push && (has_subq || plan_has_semi_anti_fast(p3)) {
     pushdown_semi_anti_joins_fast(p3, max_cid)
   } else {
     p3
@@ -3699,57 +3449,11 @@ pub fn pushdown_predicates(
 }
 
 ///|
-/// Pass 3: Top-down dead-column projection pruning so base `LScan`s and `LJoin`s
-/// only materialize columns actually referenced upstream!
-pub fn prune_columns(
-  plan : @plan.LogicalPlan,
-  required : Map[@plan.ColId, Bool],
-) -> @plan.LogicalPlan {
-  let mut max_cid = scan_max_col_id_plan(plan, 0)
-  for cid, v in required {
-    if v && cid.id > max_cid {
-      max_cid = cid.id
-    }
-  }
-  if max_cid >= 0 && max_cid < 63 {
-    let mut req_bits = 0UL
-    for cid, v in required {
-      if v && cid.id >= 0 && cid.id < 63 {
-        req_bits = req_bits | (1UL << cid.id)
-      }
-    }
-    prune_columns_bits(plan, req_bits)
-  } else {
-    let req_mask = FixedArray::make(max_cid + 1, false)
-    for cid, v in required {
-      if v && cid.id >= 0 && cid.id <= max_cid {
-        req_mask[cid.id] = true
-      }
-    }
-    prune_columns_fast(plan, req_mask, max_cid)
-  }
-}
-
-///|
 /// Full logical rewrite pipeline (backed by zero-`Map` `UInt64` bitmask / `FixedArray[Bool]` passes):
-/// `fold_and_unnest_plan_core` (or `fold_plan_no_subquery`) -> `pushdown_predicates_fast` -> `prune_columns_bits`.
+/// `fold_and_unnest_plan_core` (or `fold_plan_no_subquery`) -> `pushdown_predicates_fast` -> `prune_root`.
 pub fn rewrite_logical(plan : @plan.LogicalPlan) -> @plan.LogicalPlan {
-  let max_cid = scan_max_col_id_plan(plan, 0)
-  let has_subq = plan_has_subquery_fast(plan)
-  let p1 = if has_subq {
-    fold_and_unnest_plan_core(plan, max_cid, true)
-  } else {
-    fold_plan_no_subquery(plan)
-  }
-  let p1_like = rewrite_like_prefix_plan(p1)
-  let empty_preds : Array[@plan.BExpr] = []
-  let p2 = pushdown_predicates_fast(p1_like, empty_preds, max_cid, true)
-  if max_cid >= 0 && max_cid < 63 {
-    prune_columns_bits(p2, schema_bits(p2.schema()))
-  } else {
-    let req_mask = build_schema_mask(p2.schema(), max_cid)
-    prune_columns_fast(p2, req_mask, max_cid)
-  }
+  let state : PruneState = { needs_eager: false, }
+  state.rewrite(plan, -1, push=false)
 }
 
 ///|

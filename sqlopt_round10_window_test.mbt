@@ -117,7 +117,8 @@ test "Round 10: parser accepts ROW_NUMBER/RANK/SUM/AVG/COUNT OVER and rejects ma
   )
   assert_eq(rn.format(), "ROW_NUMBER() OVER (PARTITION BY grp ORDER BY v ASC)")
   match rn {
-    @sql.Window(func~, arg~, partition_by~, order_by~) => {
+    @sql.Window(func~, arg~, partition_by~, order_by~, frame~) => {
+      assert_true(frame is None)
       assert_true(func == @sql.WindowFunc::RowNumber)
       assert_true(arg is None)
       assert_eq(partition_by.length(), 1)

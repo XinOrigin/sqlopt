@@ -859,30 +859,10 @@ pub fn lower_dphyp_cbo(
     }
     LWindow(input~, specs~, out_cols~) => {
       let (child, c_sch, memo_cnt) = lower_dphyp_cbo(input, catalog, stats)
-      let pspecs : Array[@plan.PWindowSpec] = []
-      for spec in specs {
-        let parg : @plan.PExpr? = match spec.arg {
-          Some(a) => Some(@plan.compile_pexpr(a, c_sch, rec_sub))
-          None => None
-        }
-        let ppart : Array[@plan.PExpr] = []
-        for p in spec.partition_by {
-          ppart.push(@plan.compile_pexpr(p, c_sch, rec_sub))
-        }
-        let pord : Array[@plan.PSortItem] = []
-        for o in spec.order_by {
-          pord.push({
-            expr: @plan.compile_pexpr(o.expr, c_sch, rec_sub),
-            asc: o.asc,
-          })
-        }
-        pspecs.push({
-          func: spec.func,
-          arg: parg,
-          partition_by: ppart,
-          order_by: pord,
-        })
-      }
+      let out_cols = window_output_schema(c_sch, out_cols, specs.length())
+      let pspecs = compile_window_specs(specs, expr => {
+        @plan.compile_pexpr(expr, c_sch, rec_sub)
+      })
       let cc = child.cost()
       let cost : @plan.PlanCost = {
         est_rows: cc.est_rows,

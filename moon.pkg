@@ -4,7 +4,7 @@ import {
   "XinOrigin/sqlopt/sql",
   "XinOrigin/sqlopt/plan",
   "XinOrigin/sqlopt/stats",
-  "XinOrigin/sqlopt/optimizer",
+  "XinOrigin/sqlopt/internal/query",
   "XinOrigin/sqlopt/exec",
   "XinOrigin/sqlopt/bench_suite",
 }
@@ -13,4 +13,5 @@ import {
   "moonbitlang/core/bench",
   "moonbitlang/core/quickcheck",
   "XinOrigin/sqlopt/verified",
+  "XinOrigin/sqlopt/optimizer",
 } for "test"

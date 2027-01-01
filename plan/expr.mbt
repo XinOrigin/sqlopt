@@ -144,6 +144,7 @@ pub(all) struct WindowSpec {
   arg : BExpr?
   partition_by : Array[BExpr]
   order_by : Array[BoundSortItem]
+  frame : @sql.WindowFrame?
 }
 
 ///|
@@ -155,6 +156,7 @@ pub(all) struct PWindowSpec {
   arg : PExpr?
   partition_by : Array[PExpr]
   order_by : Array[PSortItem]
+  frame : @sql.WindowFrame?
 }
 
 ///|

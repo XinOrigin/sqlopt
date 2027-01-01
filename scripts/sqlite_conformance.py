@@ -3,7 +3,7 @@
 
 Verifies bit/tolerance-exact semantic equivalence across:
   1. All 12 canonical skewed TPC-H / JOB analytical queries (Q01-Q12) at scale=2.
-  2. 168 adversarial SQL edge-case queries (A01-A168) covering ANSI three-valued
+  2. 200 adversarial SQL edge-case queries (A01-A200) covering ANSI three-valued
      logic (3VL), NOT IN with NULLs vs non-nulls vs empty subqueries, correlated
      EXISTS / NOT EXISTS, LEFT JOIN ON vs WHERE predicates, NULL = NULL join
      non-matching, COALESCE, searched CASE WHEN fallthrough, HAVING over NULL
@@ -22,7 +22,8 @@ Verifies bit/tolerance-exact semantic equivalence across:
      features (RIGHT/FULL OUTER JOIN, CREATE VIEW/INSERT ... SELECT, window
      functions, IN-list hash set/LIKE prefix/IS NULL probe/Top-K heap,
      NATURAL JOIN, WITH column aliases, UNION DISTINCT, WITH RECURSIVE,
-     negative OFFSET/LIMIT, duplicate column names, CLI JSON escaping).
+     negative OFFSET/LIMIT, duplicate column names, CLI JSON escaping),
+     dense ranking and explicit ROWS/RANGE windows.
 
 CLI protocol expected from `cmd/main/main.exe`:
   - `main.exe --dump-tpch <scale>`
@@ -58,7 +59,7 @@ class QueryCase:
     category: str
     title: str
     sql: str
-    sqlite_sql: str | None = None  # Optional SQLite NULLS FIRST/LAST / UNION alignment
+    sqlite_sql: str | None = None  # Optional equivalent SQLite expression (NULL order, UNION, literal prefix)
     setup_sql: str | None = None  # Optional per-case setup executed before the query
     check_columns: bool = False  # Compare output column names as well as values
 
@@ -432,6 +433,14 @@ INSERT INTO adv_tree VALUES (1,NULL,'root'),(2,1,'a'),(3,1,'b'),(4,2,'a1'),(5,4,
 
 ANALYZE;
 """.strip()
+
+
+def bitmap_setup_sql(table: str) -> str:
+    """Exercise both sides of two 64-row boundaries and a partial final word."""
+    null_ids = {1, 63, 64, 65, 127, 128, 129, 131}
+    rows = ", ".join(f"({i}, {'NULL' if i in null_ids else i})" for i in range(1, 132))
+    return f"CREATE TABLE {table} (id INT NOT NULL, v INT); INSERT INTO {table} VALUES {rows}; ANALYZE;"
+
 
 ADVERSARIAL_QUERIES: list[QueryCase] = [
     # --- 3VL IN / NOT IN with NULLs vs non-null vs empty subquery ---
@@ -2054,6 +2063,330 @@ INSERT INTO adv_json VALUES
         sql="SELECT id, s, id AS \"weird\"\"col\" FROM adv_json ORDER BY id ASC",
         check_columns=True,
     ),
+    # --- Ranking and aggregate windows (A169-A174) ---
+    QueryCase(
+        qid="A169",
+        suite="Adversarial",
+        category="Window / DENSE_RANK vs RANK",
+        title="按组排名，含并列与 NULL 分区键",
+        sql="""SELECT id, DENSE_RANK() OVER (PARTITION BY grp ORDER BY k) AS dr,
+       RANK() OVER (PARTITION BY grp ORDER BY k) AS rk
+FROM adv_win ORDER BY id""",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A170",
+        suite="Adversarial",
+        category="Window / DENSE_RANK Nullable Peers",
+        title="同一批 NULL 排序键在升序排末尾，降序排开头",
+        sql="""SELECT id, DENSE_RANK() OVER (PARTITION BY grp ORDER BY k) AS up,
+       DENSE_RANK() OVER (PARTITION BY grp ORDER BY k DESC) AS down
+FROM adv_win_null ORDER BY id""",
+        sqlite_sql="""SELECT id, DENSE_RANK() OVER (PARTITION BY grp ORDER BY k NULLS LAST) AS up,
+       DENSE_RANK() OVER (PARTITION BY grp ORDER BY k DESC NULLS FIRST) AS down
+FROM adv_win_null ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A171",
+        suite="Adversarial",
+        category="Window / DENSE_RANK Without Ordering",
+        title="无窗口排序时所有行并列第一",
+        sql="""SELECT id, DENSE_RANK() OVER () AS global_rank,
+       DENSE_RANK() OVER (PARTITION BY grp) AS group_rank
+FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A172",
+        suite="Adversarial",
+        category="Window / DENSE_RANK Empty Partitioned Input",
+        title="空输入保留排名列名，不产生结果行",
+        sql="SELECT id, DENSE_RANK() OVER (PARTITION BY label ORDER BY v) AS dr FROM adv_empty",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A173",
+        suite="Adversarial",
+        category="Window / DISTINCT Ranks + Pagination",
+        title="先计算稠密排名，再去重与分页",
+        sql="""WITH ranks AS (
+  SELECT DENSE_RANK() OVER (ORDER BY k) AS dr FROM adv_win WHERE grp = 'A'
+)
+SELECT DISTINCT dr FROM ranks ORDER BY dr LIMIT 2 OFFSET 1""",
+    ),
+    QueryCase(
+        qid="A174",
+        suite="Adversarial",
+        category="Window / All-NULL Aggregate Partition",
+        title="全 NULL 分区的 SUM、AVG 为空，COUNT 为零",
+        sql="""SELECT n_id, SUM(a) OVER (PARTITION BY grp) AS s,
+       AVG(a) OVER (PARTITION BY grp) AS mean_a,
+       COUNT(a) OVER (PARTITION BY grp) AS n
+FROM adv_nums ORDER BY n_id""",
+    ),
+    # --- Outer joins and three-valued logic (A175-A178) ---
+    QueryCase(
+        qid="A175",
+        suite="Adversarial",
+        category="FULL JOIN / Multi-Key USING + NULLs",
+        title="两个 USING 键中的 NULL 不匹配，保留左右未匹配行与重复匹配",
+        sql="SELECT k1, k2, lv, rv FROM adv_u_l FULL OUTER JOIN adv_u_r USING (k1, k2)",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A176",
+        suite="Adversarial",
+        category="RIGHT JOIN / Empty Left Input",
+        title="左侧为空时保留右侧全部键，包括 NULL",
+        sql="SELECT e.id, r.k, r.rv FROM adv_empty e RIGHT JOIN adv_rj_r r ON e.v = r.k",
+    ),
+    QueryCase(
+        qid="A177",
+        suite="Adversarial",
+        category="FULL JOIN / Filter in ON",
+        title="ON 过滤重复键中的一行，该行仍作为未匹配行保留",
+        sql="""SELECT l.k, l.lv, r.k, r.rv FROM adv_rj_l l FULL OUTER JOIN adv_rj_r r
+ON l.k = r.k AND l.lv <> 'L2b'""",
+    ),
+    QueryCase(
+        qid="A178",
+        suite="Adversarial",
+        category="FULL JOIN / Filter in WHERE",
+        title="相同条件放到 WHERE 后，移除假值与 UNKNOWN 行",
+        sql="""SELECT l.k, l.lv, r.k, r.rv FROM adv_rj_l l FULL OUTER JOIN adv_rj_r r
+ON l.k = r.k WHERE l.lv <> 'L2b'""",
+    ),
+    # --- Views and INSERT SELECT (A179-A181) ---
+    QueryCase(
+        qid="A179",
+        suite="Adversarial",
+        category="VIEW / Nested Aggregate After Insert",
+        title="列名表与嵌套聚合视图反映基表追加的数据",
+        setup_sql="""CREATE TABLE live_items (g TEXT, v INT);
+INSERT INTO live_items VALUES ('A', 1), ('B', NULL);
+CREATE VIEW totals(team, score) AS SELECT g, SUM(v) FROM live_items GROUP BY g;
+CREATE VIEW leaders AS SELECT team, score FROM totals WHERE score >= 5;
+INSERT INTO live_items VALUES ('A', 4), ('B', 8);""",
+        sql="SELECT team, score FROM leaders ORDER BY team",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A180",
+        suite="Adversarial",
+        category="INSERT SELECT / Ranked Snapshot",
+        title="从窗口查询按指定列序插入，省略的列保留 NULL",
+        setup_sql="""CREATE TABLE ranked_copy (id INT NOT NULL, note TEXT, position INT);
+INSERT INTO ranked_copy (position, id)
+SELECT DENSE_RANK() OVER (PARTITION BY grp ORDER BY k), id FROM adv_win;""",
+        sql="SELECT id, note, position FROM ranked_copy ORDER BY id",
+        check_columns=True,
+    ),
+    QueryCase(
+        qid="A181",
+        suite="Adversarial",
+        category="INSERT SELECT / Self-Insert Through View",
+        title="通过视图读写同一张表时仅复制语句开始时可见的行",
+        setup_sql="""CREATE TABLE copy_src (id INT NOT NULL, v INT);
+INSERT INTO copy_src VALUES (1, 8), (2, NULL);
+CREATE VIEW copy_v AS SELECT id, v FROM copy_src WHERE id < 30;
+INSERT INTO copy_src SELECT id + 10, v FROM copy_v;""",
+        sql="SELECT id, v FROM copy_src ORDER BY id",
+    ),
+    # --- Predicate, bitmap and Top-K boundaries (A182-A187) ---
+    QueryCase(
+        qid="A182",
+        suite="Adversarial",
+        category="IN List / Duplicates, Negative Keys + NULL",
+        title="大整数集合中重复的负数与 NULL 对命中和未命中的影响",
+        sql="""SELECT n_id, a IN (-7, -7, -1, 0, 2, 4, 6, 8, 10, NULL) AS hit
+FROM adv_nums ORDER BY n_id""",
+    ),
+    QueryCase(
+        qid="A183",
+        suite="Adversarial",
+        category="LIKE Prefix / No Finite Upper Bound",
+        title="U+FFFF 前缀不能通过末位加一生成上界",
+        setup_sql="""CREATE TABLE max_prefix (id INT, s TEXT);
+INSERT INTO max_prefix VALUES (1, '\uffff'), (2, '\uffffx'), (3, '\ufffe'), (4, NULL), (5, '\ufffd');""",
+        sql="SELECT id FROM max_prefix WHERE s LIKE '\uffff%' ORDER BY id",
+        # SQLite's LIKE decoder maps both U+FFFE and U+FFFF to U+FFFD.
+        # instr compares the literal prefix without that normalization.
+        sqlite_sql="SELECT id FROM max_prefix WHERE instr(s, '\uffff') = 1 ORDER BY id",
+    ),
+    QueryCase(
+        qid="A184",
+        suite="Adversarial",
+        category="LIKE Prefix / Emoji + Literal Backslash",
+        title="非 BMP 字符与字面反斜杠前缀",
+        setup_sql=r"""CREATE TABLE emoji_prefix (id INT, s TEXT);
+INSERT INTO emoji_prefix VALUES (1, '🚀\a'), (2, '🚀b'), (3, '🚀\'), (4, NULL);""",
+        sql=r"SELECT id FROM emoji_prefix WHERE s LIKE '🚀\%' ORDER BY id",
+    ),
+    QueryCase(
+        qid="A185",
+        suite="Adversarial",
+        category="IS NULL / Bitmap Word Boundary",
+        title="位图第 63、64、65 行与末尾残块的空值",
+        setup_sql=bitmap_setup_sql("bitmap_rows"),
+        sql="SELECT id FROM bitmap_rows WHERE v IS NULL ORDER BY id",
+    ),
+    QueryCase(
+        qid="A186",
+        suite="Adversarial",
+        category="IS NOT NULL / Bitmap Tail",
+        title="跨两条 64 行边界计数，尾部填充位不参与聚合",
+        setup_sql=bitmap_setup_sql("bitmap_nonnull"),
+        sql="SELECT COUNT(*), SUM(id) FROM bitmap_nonnull WHERE v IS NOT NULL",
+    ),
+    QueryCase(
+        qid="A187",
+        suite="Adversarial",
+        category="Top-K / Float Keys + Negative Offset",
+        title="浮点键降序，NULL 优先，负 OFFSET 归零",
+        sql="SELECT n_id, f FROM adv_nums ORDER BY f DESC, n_id LIMIT 6 OFFSET -2",
+        sqlite_sql="SELECT n_id, f FROM adv_nums ORDER BY f DESC NULLS FIRST, n_id LIMIT 6 OFFSET -2",
+    ),
+    QueryCase(
+        qid="A188",
+        suite="Adversarial",
+        category="WITH RECURSIVE / Term Limit + Offset",
+        title="跳过前两项仍参与递推，限制递归表的输出行数",
+        sql="""WITH RECURSIVE seq(n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 12 LIMIT 4 OFFSET 2
+)
+SELECT n FROM seq ORDER BY n""",
+    ),
+    # --- Explicit aggregate window frames (A189-A200) ---
+    QueryCase(
+        qid="A189",
+        suite="Adversarial",
+        category="Window / ROWS Partition Edges",
+        title="相邻三行按分区截断，NULL 分区独立计算",
+        sql="""SELECT id, SUM(v) OVER (
+  PARTITION BY grp ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
+) AS s FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A190",
+        suite="Adversarial",
+        category="Window / ROWS Stable Ties",
+        title="同键行按输入顺序编号，物理相邻行各自求和",
+        sql="""SELECT id, SUM(v) OVER (ORDER BY k ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A191",
+        suite="Adversarial",
+        category="Window / ROWS Empty and NULL",
+        title="反向偏移产生空帧，NULL 行计入 COUNT(*)",
+        sql="""SELECT id,
+  COUNT(*) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING),
+  COUNT(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING),
+  AVG(f) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING),
+  SUM(v) OVER (ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING)
+FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A192",
+        suite="Adversarial",
+        category="Window / ROWS Suffix",
+        title="降序后缀帧忽略 NULL 并排除当前行",
+        sql="""SELECT id, AVG(f) OVER (
+  PARTITION BY grp ORDER BY id DESC ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING
+) FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A193",
+        suite="Adversarial",
+        category="Window / ROWS Without Ordering",
+        title="未排序分区内使用物理位置，包含单行分区",
+        sql="""SELECT id, COUNT(*) OVER (PARTITION BY grp ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)
+FROM adv_win_null ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A194",
+        suite="Adversarial",
+        category="Window / ROWS vs RANGE Peers",
+        title="相同排序下默认帧与显式 RANGE 一致，ROWS 按行累积",
+        sql="""SELECT id,
+  SUM(v) OVER (ORDER BY k),
+  SUM(v) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+  SUM(v) OVER (ORDER BY k ROWS UNBOUNDED PRECEDING)
+FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A195",
+        suite="Adversarial",
+        category="Window / RANGE Descending Offsets",
+        title="降序区间反转数值方向，边界包含所有并列行",
+        sql="""SELECT id,
+  SUM(v) OVER (ORDER BY k DESC RANGE BETWEEN 9 PRECEDING AND 10 FOLLOWING),
+  COUNT(*) OVER (ORDER BY k DESC RANGE BETWEEN 10 FOLLOWING AND 10 FOLLOWING)
+FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A196",
+        suite="Adversarial",
+        category="Window / RANGE TEXT Peers",
+        title="文本与 NULL 键的数值偏移使用同值组",
+        sql="""SELECT id, COUNT(*) OVER (ORDER BY grp RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING)
+FROM adv_win ORDER BY id""",
+        sqlite_sql="""SELECT id, COUNT(*) OVER (ORDER BY grp NULLS LAST RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING)
+FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A197",
+        suite="Adversarial",
+        category="Window / RANGE NULL Boundaries",
+        title="可空数值键的升降序区间与无界末端",
+        sql="""SELECT id,
+  COUNT(*) OVER (ORDER BY k DESC RANGE BETWEEN CURRENT ROW AND 10 FOLLOWING),
+  SUM(v) OVER (ORDER BY k RANGE BETWEEN 10 PRECEDING AND UNBOUNDED FOLLOWING)
+FROM adv_win_null ORDER BY id""",
+        sqlite_sql="""SELECT id,
+  COUNT(*) OVER (ORDER BY k DESC NULLS FIRST RANGE BETWEEN CURRENT ROW AND 10 FOLLOWING),
+  SUM(v) OVER (ORDER BY k NULLS LAST RANGE BETWEEN 10 PRECEDING AND UNBOUNDED FOLLOWING)
+FROM adv_win_null ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A198",
+        suite="Adversarial",
+        category="Window / RANGE Decimal Rounding",
+        title="0.1 偏移按 SQLite 运算顺序比较边界",
+        setup_sql="""CREATE TABLE adv_ticks (id INT, k FLOAT);
+INSERT INTO adv_ticks VALUES (1,0.1),(2,0.2),(3,0.3),(4,0.4);""",
+        sql="""SELECT id,
+  COUNT(*) OVER (ORDER BY k RANGE 0.1 PRECEDING),
+  COUNT(*) OVER (ORDER BY k DESC RANGE 0.1 PRECEDING),
+  COUNT(*) OVER (ORDER BY k RANGE BETWEEN 0.1 FOLLOWING AND 0.1 FOLLOWING)
+FROM adv_ticks ORDER BY id""",
+        # Before SQLite 3.55, DESC could subtract the offset from the
+        # candidate. Reverse the order and bounds to preserve addition as
+        # specified in https://sqlite.org/windowfunctions.html#frame_boundaries.
+        sqlite_sql="""SELECT id,
+  COUNT(*) OVER (ORDER BY k RANGE 0.1 PRECEDING),
+  COUNT(*) OVER (ORDER BY k RANGE BETWEEN CURRENT ROW AND 0.1 FOLLOWING),
+  COUNT(*) OVER (ORDER BY k RANGE BETWEEN 0.1 FOLLOWING AND 0.1 FOLLOWING)
+FROM adv_ticks ORDER BY id""" if sqlite3.sqlite_version_info < (3, 55, 0) else None,
+    ),
+    QueryCase(
+        qid="A199",
+        suite="Adversarial",
+        category="Window / RANGE Composite and Empty Keys",
+        title="无偏移时允许多键和零键排序",
+        sql="""SELECT id,
+  COUNT(*) OVER (ORDER BY k, grp RANGE BETWEEN CURRENT ROW AND CURRENT ROW),
+  AVG(v) OVER (RANGE CURRENT ROW)
+FROM adv_win ORDER BY id""",
+    ),
+    QueryCase(
+        qid="A200",
+        suite="Adversarial",
+        category="Window / Frame in ORDER BY",
+        title="排序子句直接引用帧，限制结果数量",
+        sql="""SELECT id FROM adv_win
+ORDER BY COUNT(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) DESC, id
+LIMIT 4""",
+    ),
 ]
 
 
@@ -2555,8 +2888,10 @@ def format_markdown_report(
         f"- **Reference Oracle**: SQLite `{sqlite3.sqlite_version}` (Python `{platform.python_version()}` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)",
         f"- **Verified Engine Tiers**: {', '.join(f'`{lv}`' for lv in levels)}",
         f"- **TPC-H Analytical Suite (`scale={scale}`)**: **{tpch_pass}/{len(tpch_v)}** passed ({total_tpch_rows:,} catalog rows across {len(tpch_table_counts)} tables)",
-        f"- **Adversarial Edge-Case Suite**: **{adv_pass}/{len(adv_v)}** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries; Round 10: `RIGHT`/`FULL OUTER JOIN`, `CREATE VIEW`/`INSERT ... SELECT`, window functions, IN-list hash set/LIKE prefix/IS NULL probe/Top-K heap, `NATURAL JOIN`/`WITH` column aliases/`UNION DISTINCT`/`WITH RECURSIVE`/negative `OFFSET`/duplicate columns/CLI JSON escaping)",
+        f"- **Adversarial Edge-Case Suite**: **{adv_pass}/{len(adv_v)}** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries; Round 10: `RIGHT`/`FULL OUTER JOIN`, `CREATE VIEW`/`INSERT ... SELECT`, window functions, IN-list hash set/LIKE prefix/IS NULL probe/Top-K heap, `NATURAL JOIN`/`WITH` column aliases/`UNION DISTINCT`/`WITH RECURSIVE`/negative `OFFSET`/duplicate columns/CLI JSON escaping, dense ranking and explicit `ROWS`/`RANGE` frames)",
         f"- **Equivalence Rules**: Float tolerance `abs(a - b) <= {FLOAT_TOL:.0e} * max(1.0, abs(a), abs(b))` (max observed scaled drift: `{max_drift:.2e}`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.",
+        "- **Oracle adjustment (A183)**: SQLite 3.45.1 `LIKE` maps U+FFFE and U+FFFF to U+FFFD. This case checks sqlopt's literal U+FFFF prefix against SQLite `instr(s, prefix) = 1`. Native `LIKE` results differ for these characters.",
+        "- **Decimal RANGE (A198)**: For SQLite before 3.55 the descending frame is checked in ascending order with reversed bounds to follow the documented addition rules. See [window frames](docs/audits/window-frames.md).",
         f"- **Total Verification Wall Time**: `{elapsed_s * 1000.0:.1f} ms`",
         "",
         "## Query-by-Query Differential Results",

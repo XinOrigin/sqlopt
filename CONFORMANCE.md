@@ -1,12 +1,14 @@
 # SQLite Differential Conformance Report
 
-- **Overall Verdict**: **PASS (100%)** (180/180 queries verified)
-- **Reference Oracle**: SQLite `3.45.1` (Python `3.12.3` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)
+- **Overall Verdict**: **PASS (100%)** (212/212 queries verified)
+- **Reference Oracle**: SQLite `3.45.1` (Python `3.12.16` stdlib `sqlite3`, `PRAGMA case_sensitive_like = ON`)
 - **Verified Engine Tiers**: `O0`, `O7`, `O8`
 - **TPC-H Analytical Suite (`scale=2`)**: **12/12** passed (2,050 catalog rows across 7 tables)
-- **Adversarial Edge-Case Suite**: **168/168** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries; Round 10: `RIGHT`/`FULL OUTER JOIN`, `CREATE VIEW`/`INSERT ... SELECT`, window functions, IN-list hash set/LIKE prefix/IS NULL probe/Top-K heap, `NATURAL JOIN`/`WITH` column aliases/`UNION DISTINCT`/`WITH RECURSIVE`/negative `OFFSET`/duplicate columns/CLI JSON escaping)
+- **Adversarial Edge-Case Suite**: **200/200** passed (3VL `NOT IN`, `EXISTS`/`NOT EXISTS`, `LEFT JOIN` ON vs WHERE, `NULL=NULL`, `COALESCE`, `CASE WHEN`, `HAVING` w/ NULL `SUM`/`AVG`, `ORDER BY` + `LIMIT`/`OFFSET`, lexical strings, `DISTINCT`, empty scalar vs grouped agg, negative div/mod, Kleene 3VL, `JOIN ... USING`, CTEs, `UNION`/`INTERSECT`/`EXCEPT`, `LIMIT` overflow boundaries; Round 10: `RIGHT`/`FULL OUTER JOIN`, `CREATE VIEW`/`INSERT ... SELECT`, window functions, IN-list hash set/LIKE prefix/IS NULL probe/Top-K heap, `NATURAL JOIN`/`WITH` column aliases/`UNION DISTINCT`/`WITH RECURSIVE`/negative `OFFSET`/duplicate columns/CLI JSON escaping, dense ranking and explicit `ROWS`/`RANGE` frames)
 - **Equivalence Rules**: Float tolerance `abs(a - b) <= 1e-09 * max(1.0, abs(a), abs(b))` (max observed scaled drift: `3.63e-16`); exact match for `int`, `str`, `None`; multiset bag equality when no top-level `ORDER BY`; PostgreSQL `NULLS LAST` (`ASC`) / `NULLS FIRST` (`DESC`) aligned via SQLite `NULLS LAST`/`NULLS FIRST` on nullable `ORDER BY` tests.
-- **Total Verification Wall Time**: `447.8 ms`
+- **Oracle adjustment (A183)**: SQLite 3.45.1 `LIKE` maps U+FFFE and U+FFFF to U+FFFD. This case checks sqlopt's literal U+FFFF prefix against SQLite `instr(s, prefix) = 1`. Native `LIKE` results differ for these characters.
+- **Decimal RANGE (A198)**: For SQLite before 3.55 the descending frame is checked in ascending order with reversed bounds to follow the documented addition rules. See [window frames](docs/audits/window-frames.md).
+- **Total Verification Wall Time**: `421.2 ms`
 
 ## Query-by-Query Differential Results
 
@@ -192,3 +194,35 @@
 | `A166` | Adversarial | LIMIT/OFFSET / Negative LIMIT | 4 | Ordered | OK (4) | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
 | `A167` | Adversarial | Duplicate Columns / SELECT * Join | 5 | Ordered | OK (5) | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
 | `A168` | Adversarial | CLI JSON / Escaping | 7 | Ordered | OK (7) | OK (7) | OK (7) | OK (7) | `0` | **PASS** |
+| `A169` | Adversarial | Window / DENSE_RANK vs RANK | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A170` | Adversarial | Window / DENSE_RANK Nullable Peers | 5 | Ordered | OK (5) | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A171` | Adversarial | Window / DENSE_RANK Without Ordering | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A172` | Adversarial | Window / DENSE_RANK Empty Partitioned Input | 0 | Multiset | OK (0) | OK (0) | OK (0) | OK (0) | `0` | **PASS** |
+| `A173` | Adversarial | Window / DISTINCT Ranks + Pagination | 2 | Ordered | OK (2) | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A174` | Adversarial | Window / All-NULL Aggregate Partition | 10 | Ordered | OK (10) | OK (10) | OK (10) | OK (10) | `0` | **PASS** |
+| `A175` | Adversarial | FULL JOIN / Multi-Key USING + NULLs | 10 | Multiset | OK (10) | OK (10) | OK (10) | OK (10) | `0` | **PASS** |
+| `A176` | Adversarial | RIGHT JOIN / Empty Left Input | 4 | Multiset | OK (4) | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A177` | Adversarial | FULL JOIN / Filter in ON | 8 | Multiset | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A178` | Adversarial | FULL JOIN / Filter in WHERE | 3 | Multiset | OK (3) | OK (3) | OK (3) | OK (3) | `0` | **PASS** |
+| `A179` | Adversarial | VIEW / Nested Aggregate After Insert | 2 | Ordered | OK (2) | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A180` | Adversarial | INSERT SELECT / Ranked Snapshot | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A181` | Adversarial | INSERT SELECT / Self-Insert Through View | 4 | Ordered | OK (4) | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A182` | Adversarial | IN List / Duplicates, Negative Keys + NULL | 10 | Ordered | OK (10) | OK (10) | OK (10) | OK (10) | `0` | **PASS** |
+| `A183` | Adversarial | LIKE Prefix / No Finite Upper Bound | 2 | Ordered | OK (2) | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A184` | Adversarial | LIKE Prefix / Emoji + Literal Backslash | 2 | Ordered | OK (2) | OK (2) | OK (2) | OK (2) | `0` | **PASS** |
+| `A185` | Adversarial | IS NULL / Bitmap Word Boundary | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A186` | Adversarial | IS NOT NULL / Bitmap Tail | 1 | Multiset | OK (1) | OK (1) | OK (1) | OK (1) | `0` | **PASS** |
+| `A187` | Adversarial | Top-K / Float Keys + Negative Offset | 6 | Ordered | OK (6) | OK (6) | OK (6) | OK (6) | `0` | **PASS** |
+| `A188` | Adversarial | WITH RECURSIVE / Term Limit + Offset | 4 | Ordered | OK (4) | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A189` | Adversarial | Window / ROWS Partition Edges | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A190` | Adversarial | Window / ROWS Stable Ties | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A191` | Adversarial | Window / ROWS Empty and NULL | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A192` | Adversarial | Window / ROWS Suffix | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A193` | Adversarial | Window / ROWS Without Ordering | 5 | Ordered | OK (5) | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A194` | Adversarial | Window / ROWS vs RANGE Peers | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A195` | Adversarial | Window / RANGE Descending Offsets | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A196` | Adversarial | Window / RANGE TEXT Peers | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A197` | Adversarial | Window / RANGE NULL Boundaries | 5 | Ordered | OK (5) | OK (5) | OK (5) | OK (5) | `0` | **PASS** |
+| `A198` | Adversarial | Window / RANGE Decimal Rounding | 4 | Ordered | OK (4) | OK (4) | OK (4) | OK (4) | `0` | **PASS** |
+| `A199` | Adversarial | Window / RANGE Composite and Empty Keys | 8 | Ordered | OK (8) | OK (8) | OK (8) | OK (8) | `0` | **PASS** |
+| `A200` | Adversarial | Window / Frame in ORDER BY | 4 | Ordered | OK (4) | OK (4) | OK (4) | OK (4) | `0` | **PASS** |

@@ -47,96 +47,6 @@ fn parse_opt_level(s : String) -> @plan.OptLevel {
 }
 
 ///|
-fn hex_digit(n : Int32) -> Char {
-  match n & 15 {
-    0 => '0'
-    1 => '1'
-    2 => '2'
-    3 => '3'
-    4 => '4'
-    5 => '5'
-    6 => '6'
-    7 => '7'
-    8 => '8'
-    9 => '9'
-    10 => 'a'
-    11 => 'b'
-    12 => 'c'
-    13 => 'd'
-    14 => 'e'
-    _ => 'f'
-  }
-}
-
-///|
-/// RFC 8259 §7 compliant bulk-sliced JSON string writer.
-fn write_json_escaped(sb : StringBuilder, s : String) -> Unit {
-  sb.write_char('"')
-  let n = s.length()
-  let mut seg_start = 0
-  for i in 0..<n {
-    let cu = s[i].to_int()
-    if cu == 0x22 || cu == 0x5c || cu < 0x20 {
-      if i > seg_start {
-        sb.write_view(s[seg_start:i])
-      }
-      match cu {
-        0x22 => sb.write_string("\\\"")
-        0x5c => sb.write_string("\\\\")
-        0x08 => sb.write_string("\\b")
-        0x0c => sb.write_string("\\f")
-        0x0a => sb.write_string("\\n")
-        0x0d => sb.write_string("\\r")
-        0x09 => sb.write_string("\\t")
-        _ => {
-          sb.write_string("\\u00")
-          sb.write_char(hex_digit(cu >> 4))
-          sb.write_char(hex_digit(cu))
-        }
-      }
-      seg_start = i + 1
-    }
-  }
-  if seg_start == 0 {
-    sb.write_string(s)
-  } else if seg_start < n {
-    sb.write_view(s[seg_start:n])
-  }
-  sb.write_char('"')
-}
-
-///|
-fn write_json_cell(sb : StringBuilder, v : @types.Value) -> Unit {
-  match v {
-    Null => sb.write_string("null")
-    Bool(b) => sb.write_string(if b { "true" } else { "false" })
-    Int(i) => sb.write_string(i.to_string())
-    Float(f) =>
-      if f.is_nan() || f.is_inf() {
-        sb.write_string("null")
-      } else {
-        let s = f.to_string()
-        sb.write_string(s)
-        if !s.contains(".") && !s.contains("e") && !s.contains("E") {
-          sb.write_string(".0")
-        }
-      }
-    Str(s) => write_json_escaped(sb, s)
-  }
-}
-
-///|
-fn dt_json_name(dt : @types.DataType) -> String {
-  match dt {
-    TInt => "INT"
-    TFloat => "FLOAT"
-    TStr => "TEXT"
-    TBool => "BOOL"
-    TNull => "NULL"
-  }
-}
-
-///|
 fn dump_tpch_json(scale : Int32) -> String raise @types.SqlOptError {
   let (cat, _) = @bench_suite.build_tpch_catalog(scale~)
   let sb = StringBuilder()
@@ -148,7 +58,7 @@ fn dump_tpch_json(scale : Int32) -> String raise @types.SqlOptError {
     }
     let tbl = cat.get_table(tnames[ti]).unwrap()
     sb.write_string("{\"name\":")
-    write_json_escaped(sb, tbl.name)
+    @result_json.write_string(sb, tbl.name)
     sb.write_string(",\"columns\":[")
     for ci in 0..<tbl.columns.length() {
       if ci > 0 {
@@ -156,29 +66,16 @@ fn dump_tpch_json(scale : Int32) -> String raise @types.SqlOptError {
       }
       let c = tbl.columns[ci]
       sb.write_string("{\"name\":")
-      write_json_escaped(sb, c.name)
+      @result_json.write_string(sb, c.name)
       sb.write_string(",\"type\":")
-      write_json_escaped(sb, dt_json_name(c.col_type))
+      @result_json.write_string(sb, @result_json.data_type_name(c.col_type))
       sb.write_string(
         ",\"nullable\":" + (if c.nullable { "true" } else { "false" }) + "}",
       )
     }
-    sb.write_string("],\"rows\":[")
-    for ri in 0..<tbl.rows.length() {
-      if ri > 0 {
-        sb.write_char(',')
-      }
-      sb.write_char('[')
-      let row = tbl.rows[ri]
-      for ci in 0..<row.length() {
-        if ci > 0 {
-          sb.write_char(',')
-        }
-        write_json_cell(sb, row[ci])
-      }
-      sb.write_char(']')
-    }
-    sb.write_string("]}")
+    sb.write_string("],\"rows\":")
+    @result_json.write_rows(sb, tbl.rows)
+    sb.write_char('}')
   }
   sb.write_string("]}")
   sb.to_string()
@@ -213,38 +110,12 @@ fn run_conformance_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
     try {
       let res = db.query_with_level(arg, lv)
       let sb = StringBuilder()
-      sb.write_string("{\"ok\":true,\"columns\":[")
-      for ci in 0..<res.columns.length() {
-        if ci > 0 {
-          sb.write_char(',')
-        }
-        write_json_escaped(sb, res.columns[ci])
-      }
-      sb.write_string("],\"rows\":[")
-      for ri in 0..<res.rows.length() {
-        if ri > 0 {
-          sb.write_char(',')
-        }
-        sb.write_char('[')
-        let row = res.rows[ri]
-        for ci in 0..<row.length() {
-          if ci > 0 {
-            sb.write_char(',')
-          }
-          write_json_cell(sb, row[ci])
-        }
-        sb.write_char(']')
-      }
-      sb.write_string("]}")
+      sb.write_string("{\"ok\":true,")
+      @result_json.write_result_fields(sb, res)
+      sb.write_char('}')
       println(sb.to_string())
     } catch {
-      e => {
-        let sb = StringBuilder()
-        sb.write_string("{\"ok\":false,\"error\":")
-        write_json_escaped(sb, e.message())
-        sb.write_char('}')
-        println(sb.to_string())
-      }
+      e => println(@result_json.error(e))
     }
     idx += 1
   }
@@ -292,7 +163,7 @@ fn run_genbench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
   json.write_string(
     "GENBENCH_JSON:{\"scale\":" + scale.to_string() + ",\"level\":",
   )
-  write_json_escaped(json, lv.name())
+  @result_json.write_string(json, lv.name())
   json.write_string(
     ",\"total_work\":" +
     s.total_work.to_string() +
@@ -336,7 +207,7 @@ fn run_genbench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
       json.write_char(',')
     }
     json.write_string("{\"id\":")
-    write_json_escaped(json, q.id)
+    @result_json.write_string(json, q.id)
     json.write_string(
       ",\"rows\":" +
       r.output_rows.to_string() +
@@ -623,7 +494,7 @@ fn run_o8_bench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
       json.write_char(',')
     }
     json.write_string("{\"id\":")
-    write_json_escaped(json, r.query_id)
+    @result_json.write_string(json, r.query_id)
     json.write_string(
       ",\"o7_exec_us\":" +
       json_double(r.o7_exec_us) +
@@ -698,8 +569,33 @@ fn run_o8_bench_cli(args : Array[String]) -> Unit raise @types.SqlOptError {
 }
 
 ///|
+#cfg(target="js")
+fn normalize_cli_args(args : Array[String]) -> Array[String] {
+  // Node exposes [node, script, ...user_args]. Keep the script slot so the
+  // command handlers retain the same indexing contract as other targets.
+  let out : Array[String] = []
+  if args.length() <= 1 {
+    return out
+  }
+  for i in 1..<args.length() {
+    out.push(args[i])
+  }
+  out
+}
+
+///|
+#cfg(not(target="js"))
+fn normalize_cli_args(args : Array[String]) -> Array[String] {
+  args
+}
+
+///|
 fn main {
-  let cli_args = @env.args()
+  let cli_args = normalize_cli_args(@env.args())
+  if cli_args.length() >= 2 && cli_args[1] == "query" {
+    run_query_cli(cli_args)
+    return
+  }
   if cli_args.length() >= 2 && cli_args[1] == "--o8-bench" {
     run_o8_bench_cli(cli_args) catch {
       e => println("Error: " + e.message())

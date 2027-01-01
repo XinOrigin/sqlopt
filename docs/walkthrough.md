@@ -2,7 +2,7 @@
 
 > 适用版本：`v1.5.0` / `0.15.0`（Round 10，2026-12-24）
 >
-> 本文面向想深入理解或参与 `sqlopt` 的 MoonBit 开发者、数据库学习者和优化器爱好者。所有数字均以当前分支的实测命令输出为准：
+> 本文面向想深入理解或参与 `sqlopt` 的 MoonBit 开发者、数据库学习者和优化器爱好者。下列数字为发布版快照。开发源码的新增窗口功能和复核命令见第 4 节。
 >
 > - `moon test --deny-warn --target all`：**248/248 × 4 后端 = 992** 次测试执行全部通过
 > - `moon prove --deny-warn verified`：**92 goals proved**（44 个生产直连定理函数，0 超时）
@@ -248,9 +248,9 @@ sub = (sub - nb) & nb
 
 ---
 
-## 4. 窗口函数：`ROW_NUMBER` / `RANK` / `SUM|AVG|COUNT OVER`
+## 4. 窗口函数与显式帧
 
-Round 10 新增了窗口函数框架，当前支持：
+Round 10 引入了窗口函数框架。下面的例子可在发布版运行。开发源码另有 `DENSE_RANK` 和显式窗口帧。
 
 ```sql
 SELECT
@@ -266,13 +266,13 @@ ORDER BY id;
 
 ### 4.1 解析与绑定
 
-- `sql/ast.mbt`：`WindowFunc` 枚举包含 `RowNumber`、`Rank`、`Sum`、`Avg`、`Count`、`CountStar`；`Expr::Window(func~, arg~, partition_by~, order_by~)`。
-- `sql/parser.mbt`：解析 `func(...) OVER ( [PARTITION BY expr, ...] [ORDER BY expr [ASC|DESC], ...] )`；`ROW_NUMBER`/`RANK` 必须无参数，聚合窗口函数支持 `COUNT(*)` 与表达式参数；非法形式给出明确 `ParseError`。
+- `sql/ast.mbt`：`WindowFunc` 枚举包含 `RowNumber`、`Rank`、`DenseRank`、`Sum`、`Avg`、`Count`、`CountStar`；`Expr::Window(func~, arg~, partition_by~, order_by~, frame~)`。
+- `sql/parser.mbt` 解析分区和排序。`sql/window_frame.mbt` 只在帧位置识别关键字。省略 `BETWEEN` 时末端默认为 `CURRENT ROW`。三个排名函数都不带参数，绑定时拒绝显式帧。
 - `plan/binder.mbt`：
   - 位置限制：窗口函数只允许出现在 `SELECT` 列表、`ORDER BY`（以及派生表/CTE 的 `SELECT`）中；出现在 `WHERE` / `JOIN ON` / `GROUP BY` / `HAVING` 会报 `Window functions are not allowed in WHERE, JOIN ON, GROUP BY, or HAVING`。
   - 嵌套窗口、窗口与 `GROUP BY`/聚合混用会被拒绝。
-  - `make_window_col` 对完全相同的窗口规格去重（`func`、`arg`、`partition_by`、`order_by` 全等），只生成一个 `WindowSpec`。
-  - 结果类型：`RowNumber`/`Rank`/`Count`/`CountStar` → `TInt`；`Avg` → `TFloat`；`Sum` → 参数类型（无参数时 `TFloat`）。
+  - `make_window_col` 对完全相同的窗口规格去重。比较包括函数、参数、分区、排序和帧。显式默认帧会先归一化，避免累积两次。
+  - 结果类型：`RowNumber`/`Rank`/`DenseRank`/`Count`/`CountStar` → `TInt`；`Avg` → `TFloat`；`Sum` → 参数类型（无参数时 `TFloat`）。
   - 逻辑计划节点 `LWindow(input~, specs~, out_cols~)` 放在 `LSort` / `LProject` / `LDistinct` / `LLimit` 之下、`LFilter` 之上（`WHERE` 先于窗口执行）。
 
 ### 4.2 执行语义
@@ -284,12 +284,19 @@ ORDER BY id;
 3. **编号**：
    - `ROW_NUMBER`：分区内 `1..plen` 递增，调用 `@verified.window_row_number_next`；
    - `RANK`：相同排序键的 peer 组共享名次，下一组名次 `rank + peers`（跳号），调用 `@verified.window_rank_advance`；
-   - 聚合窗口：无 `ORDER BY` 时对整个分区聚合；有 `ORDER BY` 时使用 SQL 默认帧 `RANGE UNBOUNDED PRECEDING AND CURRENT ROW`，即 peer 组累积，调用 `@verified.window_frame_end` 找到 peer 组右端。
+   - `DENSE_RANK` 每遇到新的同值组，名次加一。
+   - 未指定帧时，无排序的聚合覆盖整个分区。有排序时按 `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` 累积，同值行共享结果。
 4. **输出**：把窗口结果列追加到输入行末尾，保持输入行顺序；上层 `LSort`/`LProject`/`LLimit` 继续处理。
 
 `PWindow` 在 `O0`–`O8` 都会 lowering 为 `WindowExec(specs=N)`；`O5`–`O8` 的输入可以是列式计划，窗口本身通过 `exec_plan_rows` 的行路径计算后再转回批次（`exec/latemat.mbt` 的 `PWindow` 分支）。因此窗口函数目前是“列式输入 + 行式窗口计算”，而不是完全融合进 `HolisticProgram`。
 
-### 4.3 形式化验证
+### 4.3 两笔与两天
+
+[销售示例](../README.mbt.md#two-rows-or-two-days)的四笔金额为 5、7、3、8，日期为 1、2、2、5。按日期和编号取最近两笔，`ROWS 1 PRECEDING` 的结果为 5、12、10、11。按日期取两天，`RANGE 1 PRECEDING` 的结果为 5、15、15、8。后者在第 2 天同时看到两笔销售，第 5 天只看到当天的销售。
+
+`exec/window_frame.mbt` 对排好序的分区维护左闭右开区间。每一行的聚合参数只计算一次，左右边界只向前移动。数值 `RANGE` 偏移要求单个排序键，文本和 NULL 取当前同值组。对于升序的 `0.1 PRECEDING` 起点，SQLite 比较的是候选键加 0.1 后是否达到当前键。若把偏移移到右边，`0.4 - 0.1` 会略大于 0.3，从而漏掉一行。差分 A198 固定了这个边界。
+
+### 4.4 形式化验证
 
 Round 10 W3-02 新增 4 个窗口定理（`verified/invariants.mbt` 第 41–44 条）：
 
@@ -300,14 +307,20 @@ Round 10 W3-02 新增 4 个窗口定理（`verified/invariants.mbt` 第 41–44 
 
 生产代码通过 `exec/round10_window.mbt` 的 `window_rank_next` 等包装函数调用，并在 `sqlopt_round10_proofconf_test.mbt` 中做运行时交叉验证。
 
-### 4.4 当前边界与扩展点
+开发源码新增第 45 和 46 条契约。`window_rows_boundary` 在加偏移前截断，避免 `Int32` 溢出。`window_exclusive_end` 将反向边界归一为空区间，确保 `0 <= start <= end <= len`。它们限定索引范围，完整 SQL 语义通过下列测试复核。
 
-- 不支持 `DENSE_RANK()`、`NTILE()`、`LAG()`/`LEAD()`、`FIRST_VALUE`/`LAST_VALUE`；
-- 不支持显式窗口帧（`ROWS BETWEEN ...` / `RANGE BETWEEN ...`），只支持 SQL 默认帧；
-- 不支持窗口函数与 `GROUP BY`/聚合在同一层混用（可先用 CTE/派生表聚合，再在外层开窗）；
-- 窗口聚合不支持 `DISTINCT`。
+```bash
+moon test sqlopt_round10_window_frame_test.mbt --deny-warn --target all
+moon prove --deny-warn verified
+moon build cmd/main --target native --release
+python3 -B scripts/window_frame_gate.py --levels O0,O1,O2,O3,O4,O5,O6,O7,O8
+```
 
-这些正是 [`docs/good-first-issues.md`](good-first-issues.md) 中的候选任务，例如 [Issue #37](https://github.com/XinOrigin/sqlopt/issues/37)（`DENSE_RANK`）与 [Issue #38](https://github.com/XinOrigin/sqlopt/issues/38)（显式窗口帧）。
+### 4.5 当前边界与扩展点
+
+显式帧支持 `SUM`、`AVG`、`COUNT` 和 `COUNT(*)`。`ROWS` 偏移仅接受非负整数字面量，`RANGE` 也接受非负小数。仍未支持 `GROUPS`、`EXCLUDE`、`NTILE`、`LAG`、`LEAD`、`FIRST_VALUE`、`LAST_VALUE`、窗口内的 `DISTINCT` 和同层分组混用。可先在 CTE 中聚合，再在外层开窗。
+
+[#37](https://github.com/xinorigin/sqlopt/issues/37) 和 [#38](https://github.com/xinorigin/sqlopt/issues/38) 的本地实现待复核。参与方式见[贡献指南](good-first-issues.md)。
 
 ---
 
@@ -316,10 +329,10 @@ Round 10 W3-02 新增 4 个窗口定理（`verified/invariants.mbt` 第 41–44 
 ### 5.1 结构
 
 - `verified/specs.mbtp`：逻辑侧谓词，例如 `sorted_slice`、`lower_bound_post`、`upper_bound_post`、`zonemap_classify_ok`、`null_abs_matches`、`dict_rank_order_ok`、`topk_slice_valid` 等。
-- `verified/invariants.mbt`：44 个可执行定理函数，使用 MoonBit 的 `where { proof_require: ..., proof_ensure: ..., proof_assert ... }` 契约；函数体本身仍是可运行代码，生产代码直接调用它们。
+- `verified/invariants.mbt`：开发源码中有 46 个可执行定理函数，使用 MoonBit 的 `where { proof_require: ..., proof_ensure: ..., proof_assert ... }` 契约；函数体本身仍是可运行代码，生产代码直接调用它们。
 - `moon prove --deny-warn verified` 调用 Why3 + Z3 生成并检查 WhyML 证明义务。
 
-当前实测：
+以下输出保留发布版记录。开发工具链默认模式报告 46 个目标全部通过。
 
 ```text
 $ moon prove --deny-warn verified
@@ -354,7 +367,7 @@ $ MOON_PROVE_PRELUDE_OVERRIDE=$HOME/.moon/lib/prelude_proof_machine_int \
 | 主键 / 字典 / Top-K / 哈希链 | 18–24, 28, 37–38 | `DenseIdentityPK` 行号双射、PK 扫描窗口、有序字典阈值、Top-K 切片防溢出、堆接受/容量/子索引、哈希链终止 |
 | Round 10 重写 | 29–36 | `IN`-list 查找/哈希探测/3VL、`LIKE` 前缀后继/区间/`NOT LIKE` 3VL、`IS NULL` 位图补集/3VL |
 | 集合运算 | 39–40 | `UNION ALL` 长度上界、有序归并剩余计数严格递减（终止性） |
-| 窗口函数 | 41–44 | 分区长度、累积帧右端、`RANK` 跳号、`ROW_NUMBER` 递增 |
+| 窗口函数 | 41–46 | 分区长度、累积帧右端、排名递增、行偏移截断、空帧归一化 |
 
 ### 5.3 两个例子
 
@@ -600,7 +613,7 @@ python3 -m http.server 8080 -d web
 
 ### 8.3 社区任务与技能草稿
 
-- [`docs/good-first-issues.md`](good-first-issues.md)：整理好的入门任务，包括 `DENSE_RANK`（[#37](https://github.com/XinOrigin/sqlopt/issues/37)）、显式窗口帧（[#38](https://github.com/XinOrigin/sqlopt/issues/38)）、更多 SQLite 差分用例（[#39](https://github.com/XinOrigin/sqlopt/issues/39)）、可运行文档示例（[#40](https://github.com/XinOrigin/sqlopt/issues/40)）、JS CLI argv 归一化（[#41](https://github.com/XinOrigin/sqlopt/issues/41)），以及已有的 CLI REPL/CSV（[#4](https://github.com/XinOrigin/sqlopt/issues/4)）。
+- [`docs/good-first-issues.md`](good-first-issues.md)：功能验证清单，包括 `DENSE_RANK`（[#37](https://github.com/XinOrigin/sqlopt/issues/37)）、显式窗口帧（[#38](https://github.com/XinOrigin/sqlopt/issues/38)）、更多 SQLite 差分用例（[#39](https://github.com/XinOrigin/sqlopt/issues/39)）、可运行文档示例（[#40](https://github.com/XinOrigin/sqlopt/issues/40)）、JS CLI argv 归一化（[#41](https://github.com/XinOrigin/sqlopt/issues/41)），以及已有的 CLI REPL/CSV（[#4](https://github.com/XinOrigin/sqlopt/issues/4)）。
 - [`docs/skills-pr-draft.md`](skills-pr-draft.md)：面向 `moonbitlang/skills` 的 `sqlopt` agent skill 草稿（`skills/sqlopt/SKILL.md`、PR 标题/正文、验证命令）。
 - 社区技能跟踪：[Issue #8](https://github.com/XinOrigin/sqlopt/issues/8)。
 

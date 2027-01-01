@@ -675,7 +675,16 @@ fn Parser::parse_over_clause(
   } else {
     []
   }
-  if !saw_order && !(self.tok is TokRParen) {
+  let frame : WindowFrame? = if self.eat_frame_word("rows") {
+    let (lo, hi) = self.parse_frame_bounds(Parser::parse_rows_offset)
+    Some(Rows(lo, hi))
+  } else if self.eat_frame_word("range") {
+    let (lo, hi) = self.parse_frame_bounds(Parser::parse_range_offset)
+    Some(Range(lo, hi))
+  } else {
+    None
+  }
+  if !saw_order && frame is None && !(self.tok is TokRParen) {
     if self.tok is TokEof {
       self.expect_rparen()
     }
@@ -684,7 +693,7 @@ fn Parser::parse_over_clause(
     )
   }
   self.expect_rparen()
-  Window(func~, arg~, partition_by~, order_by~)
+  Window(func~, arg~, partition_by~, order_by~, frame~)
 }
 
 ///|
@@ -1238,21 +1247,30 @@ fn Parser::parse_primary(self : Parser) -> Expr raise @types.SqlOptError {
     TokIdent => {
       let name = self.ident_string()
       self.next_token()
-      if self.tok is TokLParen && (name == "row_number" || name == "rank") {
-        self.next_token()
-        if !(self.tok is TokRParen) {
-          raise @types.ParseError("ROW_NUMBER/RANK take no arguments")
+      if self.tok is TokLParen {
+        let ranking : WindowFunc? = match name {
+          "row_number" => Some(RowNumber)
+          "rank" => Some(Rank)
+          "dense_rank" => Some(DenseRank)
+          _ => None
         }
-        self.next_token()
-        if !(self.tok is TokIdent && self.ident_string() == "over") {
-          raise @types.ParseError("ROW_NUMBER/RANK require an OVER clause")
+        if ranking is Some(wfunc) {
+          self.next_token()
+          if !(self.tok is TokRParen) {
+            if wfunc == DenseRank {
+              raise @types.ParseError("DENSE_RANK takes no arguments")
+            }
+            raise @types.ParseError("ROW_NUMBER/RANK take no arguments")
+          }
+          self.next_token()
+          if !(self.tok is TokIdent && self.ident_string() == "over") {
+            if wfunc == DenseRank {
+              raise @types.ParseError("DENSE_RANK requires an OVER clause")
+            }
+            raise @types.ParseError("ROW_NUMBER/RANK require an OVER clause")
+          }
+          return self.parse_over_clause(wfunc, None, false)
         }
-        let wfunc : WindowFunc = if name == "row_number" {
-          RowNumber
-        } else {
-          Rank
-        }
-        return self.parse_over_clause(wfunc, None, false)
       }
       if self.tok is TokDot {
         self.next_token()

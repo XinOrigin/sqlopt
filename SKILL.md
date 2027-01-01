@@ -93,6 +93,8 @@ let union_distinct = db.query(
 )
 ```
 
+When working from a source checkout, check `CHANGELOG.md` before using unreleased features. The development branch adds `DENSE_RANK` and explicit aggregate `ROWS` and `RANGE` frames. The published `0.15.0` package uses default frames. Run `moon test README.mbt.md --deny-warn --target all` for the source examples. After building the native release CLI, run `python3 -B scripts/window_frame_gate.py` for frame changes.
+
 Key Round 10 rules to remember:
 - `RIGHT`/`FULL OUTER`/`NATURAL` JOIN and `USING` follow ANSI 3VL (`NULL = NULL` never matches; `ON` before `WHERE`; `USING`/`NATURAL` coalesce keys).
 - `CREATE VIEW` is live (re-evaluated on every query), supports nested views and column lists, and is read-only for DML.

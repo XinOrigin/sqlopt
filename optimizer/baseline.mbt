@@ -211,30 +211,9 @@ pub fn lower_baseline_physical(
     LWindow(input~, specs~, ..) => {
       let child = lower_baseline_physical(input, catalog, stats)
       let in_schema = input.schema()
-      let pspecs : Array[@plan.PWindowSpec] = []
-      for spec in specs {
-        let parg : @plan.PExpr? = match spec.arg {
-          Some(a) => Some(@plan.compile_pexpr(a, in_schema, rec_sub))
-          None => None
-        }
-        let ppart : Array[@plan.PExpr] = []
-        for p in spec.partition_by {
-          ppart.push(@plan.compile_pexpr(p, in_schema, rec_sub))
-        }
-        let pord : Array[@plan.PSortItem] = []
-        for o in spec.order_by {
-          pord.push({
-            expr: @plan.compile_pexpr(o.expr, in_schema, rec_sub),
-            asc: o.asc,
-          })
-        }
-        pspecs.push({
-          func: spec.func,
-          arg: parg,
-          partition_by: ppart,
-          order_by: pord,
-        })
-      }
+      let pspecs = compile_window_specs(specs, expr => {
+        @plan.compile_pexpr(expr, in_schema, rec_sub)
+      })
       let cc = child.cost()
       let cost : @plan.PlanCost = {
         est_rows: cc.est_rows,
@@ -291,6 +270,176 @@ pub fn lower_baseline_physical(
 }
 
 ///|
+/// Shared only within a single planning request for one bound query.
+/// A single-level caller computes just the stages it needs.
+priv struct PlanningStages {
+  bound : @plan.BoundQuery
+  catalog : @types.Catalog
+  stats : @stats.StatsCatalog
+  pruning : PruneState
+  mut rewritten : @plan.LogicalPlan?
+  mut fast : @plan.LogicalPlan?
+  mut pushed : @plan.LogicalPlan?
+  mut vectorized : CascadesPlanResult?
+  mut holistic : (CascadesPlanResult, @plan.HolisticProgram?)?
+}
+
+///|
+fn PlanningStages::new(
+  bound : @plan.BoundQuery,
+  catalog : @types.Catalog,
+  stats : @stats.StatsCatalog,
+) -> PlanningStages {
+  {
+    bound,
+    catalog,
+    stats,
+    pruning: { needs_eager: false, },
+    rewritten: None,
+    fast: None,
+    pushed: None,
+    vectorized: None,
+    holistic: None,
+  }
+}
+
+///|
+fn PlanningStages::rewrite(
+  self : PlanningStages,
+  push~ : Bool,
+) -> @plan.LogicalPlan {
+  if push && self.pushed is Some(p) {
+    return p
+  }
+  let rewritten = match self.rewritten {
+    Some(p) => p
+    None => {
+      let p = self.pruning.rewrite(self.bound.logical, -1, push=false)
+      self.rewritten = Some(p)
+      p
+    }
+  }
+  if !push {
+    return rewritten
+  }
+  let pushed = pushdown_semi_anti_joins(rewritten)
+  self.pushed = Some(pushed)
+  pushed
+}
+
+///|
+fn PlanningStages::optimize(
+  self : PlanningStages,
+  level : @plan.OptLevel,
+) -> OptimizedQuery raise @types.SqlOptError {
+  let { bound, catalog, stats, .. } = self
+  let logical = match level {
+    O0_Baseline => bound.logical
+    O1_Rewrite | O2_Physical => self.rewrite(push=false)
+    O7_HolisticFusion | O8_CompiledPipeline =>
+      match self.fast {
+        Some(p) => p
+        None => {
+          let p = self.pruning.rewrite(
+            bound.logical,
+            bound.next_col_id,
+            push=true,
+          )
+          self.fast = Some(p)
+          p
+        }
+      }
+    _ => self.rewrite(push=true)
+  }
+  // Late materialization skips slots not consumed by a parent. Use the
+  // row-based Cascades plan when an unused slot must still be evaluated.
+  let effective = match level {
+    O5_Vectorized | O6_LateMat | O7_HolisticFusion | O8_CompiledPipeline if self.pruning.needs_eager =>
+      @plan.OptLevel::O4_Cascades
+    _ => level
+  }
+  let (physical, memo_groups, memo_exprs) = match effective {
+    O0_Baseline | O1_Rewrite | O2_Physical => {
+      let phys = if level == O2_Physical {
+        lower_physical_o2(logical, catalog, stats)
+      } else {
+        lower_baseline_physical(logical, catalog, stats)
+      }
+      (phys, 0, 0)
+    }
+    O3_DPhypCBO => {
+      let (phys, _, pairs) = lower_dphyp_cbo(logical, catalog, stats)
+      (phys, 0, pairs)
+    }
+    O4_Cascades => {
+      let cr = optimize_cascades(logical, catalog, stats, enable_pruning=true)
+      (cr.physical, cr.memo_groups, cr.memo_exprs)
+    }
+    O5_Vectorized | O6_LateMat => {
+      let cr = match self.vectorized {
+        Some(cr) => cr
+        None => {
+          let cr = optimize_vectorized(
+            logical,
+            catalog,
+            stats,
+            enable_pruning=true,
+          )
+          self.vectorized = Some(cr)
+          cr
+        }
+      }
+      let phys = if level == O5_Vectorized {
+        cr.physical
+      } else {
+        let cost = cr.physical.cost()
+        @plan.PhysicalPlan::PVectorTier(
+          tier=6,
+          input=cr.physical,
+          cost={ ..cost, total_cost: cost.total_cost * 0.65, },
+          prog=None,
+        )
+      }
+      (phys, cr.memo_groups, cr.memo_exprs)
+    }
+    O7_HolisticFusion | O8_CompiledPipeline => {
+      let (cr, prog) = match self.holistic {
+        Some(stage) => stage
+        None => {
+          let cr = optimize_holistic(
+            logical,
+            catalog,
+            stats,
+            enable_pruning=true,
+          )
+          let stage = (cr, @plan.compile_holistic_program(cr.physical))
+          self.holistic = Some(stage)
+          stage
+        }
+      }
+      let cost = cr.physical.cost()
+      let phys = @plan.PhysicalPlan::PVectorTier(
+        tier=if level == O7_HolisticFusion { 7 } else { 8 },
+        input=cr.physical,
+        cost={ ..cost, total_cost: cost.total_cost * 0.42, },
+        prog~,
+      )
+      (phys, cr.memo_groups, cr.memo_exprs)
+    }
+  }
+  {
+    level,
+    logical,
+    physical,
+    out_names: bound.out_names,
+    has_order_by: bound.has_order_by,
+    col_names: bound.col_names,
+    memo_groups,
+    memo_exprs,
+  }
+}
+
+///|
 /// Optimize a `BoundQuery` at the requested `OptLevel`.
 pub fn optimize_bound(
   bound : @plan.BoundQuery,
@@ -298,152 +447,28 @@ pub fn optimize_bound(
   stats : @stats.StatsCatalog,
   level : @plan.OptLevel,
 ) -> OptimizedQuery raise @types.SqlOptError {
-  match level {
-    O0_Baseline => {
-      let phys = lower_baseline_physical(bound.logical, catalog, stats)
-      {
-        level,
-        logical: bound.logical,
-        physical: phys,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: 0,
-        memo_exprs: 0,
-      }
-    }
-    O1_Rewrite => {
-      let rw = rewrite_logical(bound.logical)
-      let phys = lower_baseline_physical(rw, catalog, stats)
-      {
-        level,
-        logical: rw,
-        physical: phys,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: 0,
-        memo_exprs: 0,
-      }
-    }
-    O2_Physical => {
-      let rw = rewrite_logical(bound.logical)
-      let phys = lower_physical_o2(rw, catalog, stats)
-      {
-        level,
-        logical: rw,
-        physical: phys,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: 0,
-        memo_exprs: 0,
-      }
-    }
-    O3_DPhypCBO => {
-      let rw = pushdown_semi_anti_joins(rewrite_logical(bound.logical))
-      let (phys, _, pairs) = lower_dphyp_cbo(rw, catalog, stats)
-      {
-        level,
-        logical: rw,
-        physical: phys,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: 0,
-        memo_exprs: pairs,
-      }
-    }
-    O4_Cascades => {
-      let rw = pushdown_semi_anti_joins(rewrite_logical(bound.logical))
-      let cr = optimize_cascades(rw, catalog, stats, enable_pruning=true)
-      {
-        level,
-        logical: rw,
-        physical: cr.physical,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: cr.memo_groups,
-        memo_exprs: cr.memo_exprs,
-      }
-    }
-    O5_Vectorized => {
-      let rw = pushdown_semi_anti_joins(rewrite_logical(bound.logical))
-      let cr = optimize_vectorized(rw, catalog, stats, enable_pruning=true)
-      {
-        level,
-        logical: rw,
-        physical: cr.physical,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: cr.memo_groups,
-        memo_exprs: cr.memo_exprs,
-      }
-    }
-    O6_LateMat => {
-      let rw = pushdown_semi_anti_joins(rewrite_logical(bound.logical))
-      let cr = optimize_vectorized(rw, catalog, stats, enable_pruning=true)
-      let c0 = cr.physical.cost()
-      let tiered = @plan.PhysicalPlan::PVectorTier(
-        tier=6,
-        input=cr.physical,
-        cost={ est_rows: c0.est_rows, total_cost: c0.total_cost * 0.65, },
-        prog=None,
-      )
-      {
-        level,
-        logical: rw,
-        physical: tiered,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: cr.memo_groups,
-        memo_exprs: cr.memo_exprs,
-      }
-    }
-    O7_HolisticFusion => {
-      let rw = rewrite_and_pushdown_fast(bound.logical, bound.next_col_id)
-      let cr = optimize_holistic(rw, catalog, stats, enable_pruning=true)
-      let c0 = cr.physical.cost()
-      let tiered = @plan.PhysicalPlan::PVectorTier(
-        tier=7,
-        input=cr.physical,
-        cost={ est_rows: c0.est_rows, total_cost: c0.total_cost * 0.42, },
-        prog=@plan.compile_holistic_program(cr.physical),
-      )
-      {
-        level,
-        logical: rw,
-        physical: tiered,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: cr.memo_groups,
-        memo_exprs: cr.memo_exprs,
-      }
-    }
-    O8_CompiledPipeline => {
-      let rw = rewrite_and_pushdown_fast(bound.logical, bound.next_col_id)
-      let cr = optimize_holistic(rw, catalog, stats, enable_pruning=true)
-      let c0 = cr.physical.cost()
-      let tiered = @plan.PhysicalPlan::PVectorTier(
-        tier=8,
-        input=cr.physical,
-        cost={ est_rows: c0.est_rows, total_cost: c0.total_cost * 0.42, },
-        prog=@plan.compile_holistic_program(cr.physical),
-      )
-      {
-        level,
-        logical: rw,
-        physical: tiered,
-        out_names: bound.out_names,
-        has_order_by: bound.has_order_by,
-        col_names: bound.col_names,
-        memo_groups: cr.memo_groups,
-        memo_exprs: cr.memo_exprs,
-      }
-    }
-  }
+  PlanningStages::new(bound, catalog, stats).optimize(level)
+}
+
+///|
+/// Plan O0 through O8 in order for inspection, sharing the common rewrites,
+/// O5 physical input and data-free O7 program within this call.
+pub fn optimize_all(
+  bound : @plan.BoundQuery,
+  catalog : @types.Catalog,
+  stats : @stats.StatsCatalog,
+) -> Array[OptimizedQuery] raise @types.SqlOptError {
+  let stages = PlanningStages::new(bound, catalog, stats)
+  let levels : Array[@plan.OptLevel] = [
+    O0_Baseline,
+    O1_Rewrite,
+    O2_Physical,
+    O3_DPhypCBO,
+    O4_Cascades,
+    O5_Vectorized,
+    O6_LateMat,
+    O7_HolisticFusion,
+    O8_CompiledPipeline,
+  ]
+  levels.map(level => stages.optimize(level))
 }

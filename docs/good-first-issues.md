@@ -6,6 +6,8 @@
 
 ## 快速索引
 
+> 开发源码已实现 #37–#41。新贡献者可复核 #38 的窗口边界，或从 #4 的 CSV 输出测试开始。先看[工具链说明](audits/moonbit-native-ice.md)，再运行 `moon test README.mbt.md --deny-warn --target all`。
+
 | Issue | 标题 | 标签 | 难度 | 主要涉及文件 |
 | :--- | :--- | :--- | :---: | :--- |
 | [#37](https://github.com/XinOrigin/sqlopt/issues/37) | Window functions: add `DENSE_RANK()` | `good first issue`, `enhancement` | 入门 | `sql/ast.mbt`, `sql/parser.mbt`, `plan/binder.mbt`, `exec/executor.mbt` |
@@ -26,7 +28,7 @@
 
 ### 为什么值得做
 
-`sqlopt` 已经支持 `ROW_NUMBER()`、`RANK()` 和 `SUM/AVG/COUNT OVER`，但还没有 `DENSE_RANK()`。这是 SQL 窗口函数中最常用的排名函数之一，实现路径清晰，非常适合第一次接触 `sqlopt` 的贡献者。
+`sqlopt` 已经支持 `ROW_NUMBER()`、`RANK()` 和 `SUM/AVG/COUNT OVER`，开发分支已补齐 `DENSE_RANK()`。这是 SQL 窗口函数中最常用的排名函数之一，实现路径清晰，非常适合第一次接触 `sqlopt` 的贡献者。
 
 ### 当前实现位置
 
@@ -62,7 +64,7 @@
 
 ### 为什么值得做
 
-当前窗口聚合只支持 SQL 默认帧：无 `ORDER BY` 时整个分区，有 `ORDER BY` 时 `RANGE UNBOUNDED PRECEDING AND CURRENT ROW`（peer 组累积）。真实分析查询经常需要 `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING`、`RANGE BETWEEN ...` 等显式帧。这个任务会同时锻炼解析器、绑定器和执行器，适合想深入 SQL 语义的贡献者。
+发布版 `0.15.0` 的窗口聚合只支持 SQL 默认帧：无 `ORDER BY` 时整个分区，有 `ORDER BY` 时 `RANGE UNBOUNDED PRECEDING AND CURRENT ROW`（peer 组累积）。真实分析查询经常需要 `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING`、`RANGE BETWEEN ...` 等显式帧。这个任务会同时锻炼解析器、绑定器和执行器，适合想深入 SQL 语义的贡献者。
 
 ### 范围
 
@@ -73,17 +75,23 @@
 
 ### 验收标准
 
-- [ ] `SUM(v) OVER (ORDER BY k ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)` 与 SQLite 3.45.1 一致。
-- [ ] `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` 与现有默认 peer 语义一致。
-- [ ] 测试覆盖 `ROWS`/`RANGE`、`UNBOUNDED`/`N PRECEDING`/`FOLLOWING`、`NULL`、空分区、非法帧、`O0..O8` 等价。
-- [ ] 在 `scripts/sqlite_conformance.py` 增加用例并重新生成 `CONFORMANCE.md`。
-- [ ] `moon fmt --check && moon check --deny-warn --target all && moon test --deny-warn --target all` 通过。
+- [x] `SUM(v) OVER (ORDER BY k ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)` 与 SQLite 3.45.1 一致。
+- [x] `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` 与现有默认 peer 语义一致。
+- [x] 测试覆盖 `ROWS`/`RANGE`、`UNBOUNDED`/`N PRECEDING`/`FOLLOWING`、`NULL`、空分区、非法帧、`O0..O8` 等价。
+- [x] 在 `scripts/sqlite_conformance.py` 增加用例并重新生成 `CONFORMANCE.md`。
+- [x] `moon fmt --check && moon check --deny-warn --target all && moon test --deny-warn --target all` 通过。
 
-### 起步提示
+### 本地复核
 
-- 先读 `sql/parser.mbt` 的 `OVER` 解析与 `sql/ast.mbt` 的 `Window` 定义，再在 `WindowSpec` 中加入帧描述。
-- 执行器可先实现 `ROWS`（按排序后的位置切片），再实现 `RANGE`（按 peer 组/值偏移扩展）。
-- 与 #37 有文件重叠，建议先合并其中一个再开始另一个，或在 Issue 中协调。
+`sql/window_frame.mbt` 解析边界，`plan/binder.mbt` 检查偏移排序键并去重，`optimizer/window.mbt` 传递帧，`exec/window_frame.mbt` 执行滑动聚合。改动共享的同值组逻辑时同时回归 #37。
+
+```bash
+moon test sqlopt_round10_window_frame_test.mbt --deny-warn --target all
+moon build cmd/main --target native --release
+python3 -B scripts/window_frame_gate.py
+```
+
+SQLite 3.45.1 的 896 组边界矩阵单独运行，未计入 [212 条常规差分](../CONFORMANCE.md)。常规差分 A189–A200 覆盖显式窗口帧。矩阵使用 32 测试超出 12 行分区的偏移。SQLite 对部分巨大 `FOLLOWING` 偏移耗时过长，`INT32_MAX` 由 MoonBit 测试与边界契约覆盖。
 
 ---
 
@@ -93,7 +101,7 @@
 
 ### 为什么值得做
 
-`sqlopt` 的核心工程纪律是“每个优化都必须与独立预言机一致”。当前 `scripts/sqlite_conformance.py` 已有 180 条用例（12 条 TPC-H + 168 条 `A01`–`A168`），但 Round 10 新增的窗口函数、`RIGHT`/`FULL`/`NATURAL JOIN`、视图、`INSERT ... SELECT`、`IN`-list、`LIKE` 前缀、`IS NULL`、Top-K 等仍有大量边界可以补充。这个任务不需要改引擎代码，适合熟悉 SQL 语义的贡献者。
+`sqlopt` 的核心工程纪律是“每个优化都必须与独立预言机一致”。发布版 `scripts/sqlite_conformance.py` 有 180 条用例（12 条 TPC-H + 168 条 `A01`–`A168`），但 Round 10 新增的窗口函数、`RIGHT`/`FULL`/`NATURAL JOIN`、视图、`INSERT ... SELECT`、`IN`-list、`LIKE` 前缀、`IS NULL`、Top-K 等仍有大量边界可以补充。这个任务不需要改引擎代码，适合熟悉 SQL 语义的贡献者。
 
 ### 建议覆盖（至少 20 条）
 
@@ -101,7 +109,7 @@
 - **外连接**：`RIGHT JOIN` / `FULL OUTER JOIN` + `USING`、`NULL` 键、重复键、空表、`ON` vs `WHERE` 过滤、链式连接。
 - **视图与 DML**：`CREATE VIEW`（列名表、嵌套视图、实时重算）、`INSERT ... SELECT`（列名表、聚合、自插入、0 行、约束错误）。
 - **优化器规则**：大 `IN` 列表（重复/负数/`NULL`/`NaN`）、`LIKE 'prefix%'`（`0xFFFF`/emoji/反斜杠/下划线）、`IS NULL`/`IS NOT NULL` 跨 64 行位图边界、Top-K（`OFFSET`/负 `OFFSET`/浮点键）。
-- **其他**：`NATURAL JOIN`、`WITH` 列别名、`UNION DISTINCT`、`WITH RECURSIVE` 拒绝、重复列名、CLI JSON 转义。
+- **其他**：`NATURAL JOIN`、`WITH` 列别名、`UNION DISTINCT`、`WITH RECURSIVE` 的终止与边界、重复列名、CLI JSON 转义。
 
 ### 验收标准
 
@@ -119,13 +127,15 @@ python3 scripts/sqlite_conformance.py --levels O0,O7,O8 --markdown-report CONFOR
 
 ### 起步提示
 
-- 在 `scripts/sqlite_conformance.py` 中搜索 `qid="A168"`，在列表末尾追加 `QueryCase`。
+- 在 `scripts/sqlite_conformance.py` 中搜索 `qid="A200"`，从下一个空闲编号追加 `QueryCase`。
 - 若 SQLite 与 `sqlopt` 的 `NULL` 排序约定不同，使用 `sqlite_sql` 字段对齐（参考现有 `A120`/`A128`/`A129`）。
 - 先跑 `--levels O0` 快速定位语义差异，再跑 `O0,O7,O8` 验证优化器等价。
 
 ---
 
 ## 4. 可运行的文档示例（#40）
+
+开发分支已将原先的 `nocheck` 片段改成[六个独立测试](../README.mbt.md#sql-examples-you-can-run)，另有一个快速入门测试。
 
 **标签**：`good first issue`、`documentation` ｜ **难度**：入门
 
@@ -166,6 +176,8 @@ Round 10 新增了大量 SQL 表面（窗口函数、视图、`INSERT ... SELECT
 
 `docs/audits/round_10_backend_audit.md` §3 发现：在 JS 后端，`@env.args()` 返回 `process.argv`（包含 `node` 可执行文件和脚本路径），而 native/wasm/wasm-gc 返回 `[program, ...args]`。因此直接 `moon run cmd/main --target js -- --conformance ...` 时子命令不会命中。这是一个范围很小的 CLI 修复，适合第一次改 MoonBit 代码的贡献者。
 
+`normalize_cli_args` 的测试覆盖了 JS 参数处理，包括 `--dump-tpch` 和 `--conformance`。
+
 ### 范围
 
 - 在 `cmd/main/main.mbt` 增加 `#cfg(target="js")` 的参数归一化 helper，使 CLI 参数列表从第一个用户参数开始。
@@ -197,7 +209,16 @@ Issue [#4](https://github.com/XinOrigin/sqlopt/issues/4) 已经定义了完整�
 - 非交互模式：`sqlopt query --csv "SELECT ..."`；
 - CSV 解析/引号处理与 REPL 命令分发的测试。
 
-**起步提示**：先读 `cmd/main/main.mbt` 的参数分发与 `Database::exec_script` / `query` API；CSV 解析可以先用纯 MoonBit 实现（零依赖），注意 `NULL`、带逗号/引号的字段与转义。完成后记得更新 `ROADMAP.md` 与 `docs/quickstart-zh.md`（与文档负责人协调）。
+### 建议分四次评审
+
+| 顺序 | 范围 | 验收 |
+| --- | --- | --- |
+| 1 | 在 `cmd/main/main.mbt` 的 `normalize_cli_args` 后识别命令。先让 `query --csv` 调用 `Database::query`，保留无参数基准及现有标志 | 缺参时不进入基准。用 `cmd/main/main_wbtest.mbt` 对照 JS 与 native 参数 |
+| 2 | 将非交互输出独立成纯 MoonBit 模块，按 `QueryResult.columns` 和行位置写 CSV | 用 Python `csv.reader` 复核重复列名、逗号、双引号、换行、中文、NULL、空串和浮点精度。空结果保留表头 |
+| 3 | 在独立的 REPL 实例中维护同一个 `Database`，先交付 `.tables` 和 `.schema [table]`，再加模式和退出命令 | 连续执行建表、查询、失败语句、查结构，验证状态和输出顺序。测试输入通过字符串注入 |
+| 4 | 分离 CSV 解析器与文件读取，接入 `.read` 和 `.import` | 对照 Python `csv` 模块验证跨行字段、CRLF、畸形引号和列数错误。验证失败导入不会保留部分行 |
+
+先运行 `moon test cmd/main --deny-warn --target all`。涉及命令分发时复核 #41 的 JS 冒烟和已有 `--conformance` 协议。文件输入依赖单独评审，避免给库 API 引入额外依赖。
 
 ---
 
@@ -224,11 +245,13 @@ Issue [#8](https://github.com/XinOrigin/sqlopt/issues/8) 跟踪向 `moonbitlang/
 
 ```bash
 moon fmt --check
+moon info && git diff --exit-code -- '*.mbti'
 moon check --deny-warn --target all
 moon test --deny-warn --target all
 moon prove --deny-warn verified          # 若改动涉及 verified/ 或优化器不变量
 moon build cmd/main --target native --release
 python3 scripts/sqlite_conformance.py --levels O0,O7,O8   # 若改动 SQL 语义/优化器
+python3 -B scripts/window_frame_gate.py                  # 若改动窗口函数
 python3 scripts/genbench_gate.py                          # 若改动优化器/执行器
 ```
 

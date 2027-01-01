@@ -8,6 +8,10 @@
 
 ---
 
+## 源码与注册表的版本边界
+
+此草稿面向已发布的 `0.15.0`。本地开发源码的 `DENSE_RANK` 和显式 `ROWS`、`RANGE` 用例可通过 `moon test README.mbt.md --deny-warn --target all` 复核。待新版本实际发布并在独立项目验证后，再更新下方安装示例、窗口限制和验证计数。
+
 ## 1. 上游仓库约定（已核对）
 
 `moonbitlang/skills` 的结构与约定（2026-12-24 查看 `master`）：
@@ -114,8 +118,10 @@ Semantics: `ASC NULLS LAST` / `DESC NULLS FIRST`; stable input-index tie-break; 
 ### 4. SQL surface
 
 - DDL/DML: `CREATE TABLE`, `INSERT INTO ... VALUES`, `INSERT INTO ... SELECT`, `CREATE VIEW` (with optional column list), `ANALYZE`, `EXPLAIN [ANALYZE]`.
-- Queries: `SELECT`, `DISTINCT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (multi-key, `ASC`/`DESC`, expressions, aliases, ordinals), `LIMIT`/`OFFSET` (including negative `OFFSET` clamping), `JOIN` (`INNER`, `LEFT`, `RIGHT`, `FULL OUTER`, `CROSS`, `NATURAL`, `USING`), `WITH` CTEs (non-recursive, column aliases), `UNION [ALL]` / `INTERSECT` / `EXCEPT`, derived tables, correlated `EXISTS` / `NOT EXISTS` / `IN` / `NOT IN` subqueries, `CASE WHEN`, `COALESCE`, `BETWEEN`, `LIKE` (case-sensitive, no `ESCAPE`).
-- Not supported: `WITH RECURSIVE` (rejected with `ParseError: Recursive CTEs are not supported`), `DENSE_RANK`, explicit window frames, `LAG`/`LEAD`/`NTILE`, window functions mixed with `GROUP BY`/aggregates in the same `SELECT` (use a CTE/derived table), `DISTINCT` inside window aggregates.
+- Queries: `SELECT`, `DISTINCT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (multi-key, `ASC`/`DESC`, expressions, aliases, ordinals), `LIMIT`/`OFFSET` (including negative `OFFSET` clamping), `JOIN` (`INNER`, `LEFT`, `RIGHT`, `FULL OUTER`, `CROSS`, `NATURAL`, `USING`), `WITH` CTEs (non-recursive and linear recursive, column aliases), `UNION [ALL]` / `INTERSECT` / `EXCEPT`, derived tables, correlated `EXISTS` / `NOT EXISTS` / `IN` / `NOT IN` subqueries, `CASE WHEN`, `COALESCE`, `BETWEEN`, `LIKE` (case-sensitive, no `ESCAPE`).
+- Supported: `WITH RECURSIVE` linear `UNION` / `UNION ALL` with multi-column state, deduplication, and iteration/row limits.
+- The repository adds `DENSE_RANK()` after 0.15.0. Check the installed version before using it.
+- Not supported: explicit window frames, `LAG`/`LEAD`/`NTILE`, window functions mixed with `GROUP BY`/aggregates in the same `SELECT` (use a CTE/derived table), `DISTINCT` inside window aggregates.
 
 ## Optimization levels
 
@@ -163,7 +169,7 @@ python3 scripts/genbench_gate.py
 - **NULL ordering.** `sqlopt` uses `ASC NULLS LAST` / `DESC NULLS FIRST`; align SQLite comparisons with `NULLS LAST` / `NULLS FIRST` when writing differential tests.
 - **`LIKE` is case-sensitive and has no `ESCAPE`.** `LIKE 'prefix%'` is rewritten to a range only in boolean predicate positions, never under `NOT`.
 - **`O8` falls back to `O7`** for unsupported shapes (e.g. small driving scans, left joins, semi/anti steps); `O8` work parity with `O7` is intentional.
-- **JS CLI argv.** On the JS backend, `@env.args()` includes `node` and the script path; CLI subcommands may need argument normalization when invoked directly via `moon run cmd/main --target js -- ...`.
+- **JS CLI argv.** `cmd/main` now normalizes Node `process.argv` under `#cfg(target="js")`, preserving the existing `[program, command, ...args]` contract. `moon run cmd/main --target js -- --dump-tpch 1` and `--conformance 1 O7 "SELECT 1"` are covered by smoke checks.
 
 ## References
 
@@ -255,4 +261,4 @@ gh pr create --repo moonbitlang/skills \
 
 - 已核对 `moonbitlang/skills` 的 `README.md`、`skills/` 目录、`.claude-plugin/marketplace.json`、`skills.sources.json` 与 `.github/workflows/sync-upstream-skills.yml`。
 - 已确认当前 GitHub 账号对 `moonbitlang/skills` 的权限为只读（`admin=false, maintain=false, push=false`），因此未创建 fork、未推送、未开 PR。
-- 本草案中的项目命令与计数与当前分支实测一致：`moon test --deny-warn --target all` 248×4、`moon prove --deny-warn verified` 92 goals、`sqlite_conformance.py --levels O0,O7,O8` 180/180、`genbench_gate.py` G01–G30。
+- 发布基线 `v1.5.0` 的项目计数为 `248×4`、`92` prove goals、`180/180` SQLite conformance、`G01–G30`。开发分支新增 #41、#37 和 #40 测试。MoonBit `0.1.20261218` 已通过四后端测试，旧版 native 链接问题见[工具链审计](audits/moonbit-native-ice.md)。最新差分结果见[报告](../CONFORMANCE.md)。

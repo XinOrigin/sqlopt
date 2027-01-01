@@ -34,34 +34,6 @@ pub fn Database::analyze_all(self : Database) -> Unit {
 }
 
 ///|
-fn merge_exec_stats(dst : @types.ExecStats, src : @types.ExecStats) -> Unit {
-  dst.rows_scanned += src.rows_scanned
-  dst.tuples_evaluated += src.tuples_evaluated
-  dst.predicate_evals += src.predicate_evals
-  dst.join_comparisons += src.join_comparisons
-  dst.hash_builds += src.hash_builds
-  dst.hash_probes += src.hash_probes
-  dst.sort_comparisons += src.sort_comparisons
-  dst.subquery_evals += src.subquery_evals
-  dst.output_rows += src.output_rows
-  dst.logical_rows_scanned += src.logical_rows_scanned
-  dst.logical_join_cmps += src.logical_join_cmps
-  dst.logical_hash_builds += src.logical_hash_builds
-  dst.logical_hash_probes += src.logical_hash_probes
-  dst.logical_sort_cmps += src.logical_sort_cmps
-}
-
-///|
-fn Database::execute_bound_query(
-  self : Database,
-  bound : @plan.BoundQuery,
-  level : @plan.OptLevel,
-) -> @types.QueryResult raise @types.SqlOptError {
-  let opt = @optimizer.optimize_bound(bound, self.catalog, self.stats, level)
-  @exec.execute_physical(opt.physical, opt.out_names, self.catalog)
-}
-
-///|
 fn rec_expr_refs_table(expr : @sql.Expr, lname : String) -> Bool {
   match expr {
     Lit(_) | ColRef(..) => false
@@ -387,7 +359,7 @@ fn Database::materialize_recursive_ctes(
         { ..q, ctes: rec_merge_ctes(remaining_ctes, q.ctes), },
         level,
       )
-      merge_exec_stats(total_stats, full_res.stats)
+      @query.merge_exec_stats(total_stats, full_res.stats)
       let col_names : Array[String] = if cte.columns.length() > 0 {
         if full_res.columns.length() != cte.columns.length() {
           raise @types.BindError(
@@ -452,7 +424,7 @@ fn Database::materialize_recursive_ctes(
       raise @types.BindError("Circular CTE reference: " + cte.name)
     }
     let base_res = self.execute_select_stmt(base_stmt, level)
-    merge_exec_stats(total_stats, base_res.stats)
+    @query.merge_exec_stats(total_stats, base_res.stats)
     let col_names : Array[String] = if cte.columns.length() > 0 {
       if base_res.columns.length() != cte.columns.length() {
         raise @types.BindError(
@@ -527,7 +499,7 @@ fn Database::materialize_recursive_ctes(
           set_ops: [],
         }
         let step_res = self.execute_select_stmt(rec_stmt, level)
-        merge_exec_stats(total_stats, step_res.stats)
+        @query.merge_exec_stats(total_stats, step_res.stats)
         if step_res.columns.length() != arity {
           raise @types.BindError(
             "SELECTs to the left and right of " +
@@ -631,7 +603,7 @@ fn Database::execute_select_with_recursive_ctes(
   errdefer self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
   let final_res = self.execute_select_stmt(main_sel, level)
   self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
-  merge_exec_stats(total_stats, final_res.stats)
+  @query.merge_exec_stats(total_stats, final_res.stats)
   { columns: final_res.columns, rows: final_res.rows, stats: total_stats, }
 }
 
@@ -644,34 +616,7 @@ fn Database::execute_select_stmt(
   if has_recursive_cte(sel) {
     return self.execute_select_with_recursive_ctes(sel, level)
   }
-  if sel.set_ops.length() == 0 {
-    let bound = @plan.bind_select(self.catalog, sel)
-    return self.execute_bound_query(bound, level)
-  }
-  let bound = @plan.bind_set_op_query(self.catalog, sel)
-  let stats = @types.ExecStats::new()
-  let branches : Array[Array[Array[@types.Value]]] = []
-  let ops : Array[@sql.SetOpKind] = []
-  let first_res = self.execute_bound_query(bound.first, level)
-  merge_exec_stats(stats, first_res.stats)
-  branches.push(first_res.rows)
-  for pair in bound.ops {
-    let (op, branch) = pair
-    let res = self.execute_bound_query(branch, level)
-    merge_exec_stats(stats, res.stats)
-    branches.push(res.rows)
-    ops.push(op)
-  }
-  let mut rows = @exec.execute_set_op_chain(branches, ops, stats)
-  rows = @exec.sort_limit_set_op_rows(
-    rows,
-    bound.order_by,
-    bound.limit,
-    bound.offset,
-    stats,
-  )
-  stats.output_rows = rows.length()
-  { columns: bound.out_names, rows, stats, }
+  @query.prepare(self.catalog, self.stats, sel, level).execute()
 }
 
 ///|
@@ -680,6 +625,7 @@ fn Database::explain_select_with_stats(
   sel : @sql.SelectStmt,
   level : @plan.OptLevel,
   analyze : Bool,
+  physical_only~ : Bool = false,
 ) -> (String, @types.ExecStats) raise @types.SqlOptError {
   if has_recursive_cte(sel) {
     let (main_sel, saved_tables, saved_views, saved_stats, mat_stats) = self.materialize_recursive_ctes(
@@ -690,126 +636,13 @@ fn Database::explain_select_with_stats(
       main_sel, level, analyze,
     )
     self.restore_recursive_ctes(saved_tables, saved_views, saved_stats)
-    merge_exec_stats(res_stats, mat_stats)
+    @query.merge_exec_stats(res_stats, mat_stats)
     return (text, res_stats)
   }
-  let sb = StringBuilder()
-  let mut res_stats = @types.ExecStats::new()
-  if sel.set_ops.length() == 0 {
-    let bound = @plan.bind_select(self.catalog, sel)
-    let opt = @optimizer.optimize_bound(bound, self.catalog, self.stats, level)
-    sb.write_string("Optimization Level: " + level.name() + "\n")
-    if opt.memo_groups > 0 {
-      sb.write_string(
-        "Cascades Memo: " +
-        opt.memo_groups.to_string() +
-        " groups, " +
-        opt.memo_exprs.to_string() +
-        " expressions\n",
-      )
-    }
-    sb.write_string("--- Logical Plan ---\n")
-    sb.write_string(@plan.format_logical_plan(opt.logical, opt.col_names))
-    sb.write_string("--- Physical Plan ---\n")
-    sb.write_string(@plan.format_physical_plan(opt.physical))
-    if analyze {
-      let res = @exec.execute_physical(
-        opt.physical,
-        opt.out_names,
-        self.catalog,
-      )
-      res_stats = res.stats
-      sb.write_string("--- Execution Stats ---\n")
-      sb.write_string(
-        "output_rows=" +
-        res.stats.output_rows.to_string() +
-        ", rows_scanned=" +
-        res.stats.rows_scanned.to_string() +
-        ", join_cmps=" +
-        res.stats.join_comparisons.to_string() +
-        ", hash_probes=" +
-        res.stats.hash_probes.to_string() +
-        ", subq_evals=" +
-        res.stats.subquery_evals.to_string() +
-        ", total_work=" +
-        res.stats.total_work().to_string() +
-        ", logical_work=" +
-        res.stats.logical_work().to_string() +
-        "\n",
-      )
-    }
-    return (sb.to_string(), res_stats)
-  }
-  let bound = @plan.bind_set_op_query(self.catalog, sel)
-  sb.write_string("Optimization Level: " + level.name() + "\n")
-  sb.write_string("--- Set Operation Plan ---\n")
-  let first_opt = @optimizer.optimize_bound(
-    bound.first,
-    self.catalog,
-    self.stats,
-    level,
+  @query.prepare(self.catalog, self.stats, sel, level).explain_with_stats(
+    analyze,
+    physical_only~,
   )
-  sb.write_string("Branch 0:\n")
-  sb.write_string(
-    @plan.format_logical_plan(first_opt.logical, first_opt.col_names),
-  )
-  sb.write_string(@plan.format_physical_plan(first_opt.physical))
-  for i in 0..<bound.ops.length() {
-    let (op, branch) = bound.ops[i]
-    let opt = @optimizer.optimize_bound(branch, self.catalog, self.stats, level)
-    sb.write_string("--- " + op.label() + " ---\n")
-    sb.write_string("Branch " + (i + 1).to_string() + ":\n")
-    sb.write_string(@plan.format_logical_plan(opt.logical, opt.col_names))
-    sb.write_string(@plan.format_physical_plan(opt.physical))
-  }
-  let limit_str = match bound.limit {
-    Some(n) => n.to_string()
-    None => "ALL"
-  }
-  sb.write_string(
-    "--- Compound Tail ---\n" +
-    "order_by=" +
-    bound.order_by.length().to_string() +
-    ", limit=" +
-    limit_str +
-    ", offset=" +
-    bound.offset.to_string() +
-    "\n",
-  )
-  if analyze {
-    let res = self.execute_select_stmt(sel, level)
-    res_stats = res.stats
-    sb.write_string("--- Execution Stats ---\n")
-    sb.write_string(
-      "output_rows=" +
-      res.stats.output_rows.to_string() +
-      ", rows_scanned=" +
-      res.stats.rows_scanned.to_string() +
-      ", join_cmps=" +
-      res.stats.join_comparisons.to_string() +
-      ", hash_probes=" +
-      res.stats.hash_probes.to_string() +
-      ", subq_evals=" +
-      res.stats.subquery_evals.to_string() +
-      ", total_work=" +
-      res.stats.total_work().to_string() +
-      ", logical_work=" +
-      res.stats.logical_work().to_string() +
-      "\n",
-    )
-  }
-  (sb.to_string(), res_stats)
-}
-
-///|
-fn Database::explain_select(
-  self : Database,
-  sel : @sql.SelectStmt,
-  level : @plan.OptLevel,
-  analyze : Bool,
-) -> String raise @types.SqlOptError {
-  let (text, _) = self.explain_select_with_stats(sel, level, analyze)
-  text
 }
 
 ///|
@@ -841,7 +674,7 @@ pub fn Database::explain(
   analyze~ : Bool = false,
 ) -> String raise @types.SqlOptError {
   let sel = @sql.parse_select_sql(sql_text)
-  self.explain_select(sel, level, analyze)
+  self.explain_select_with_stats(sel, level, analyze).0
 }
 
 ///|
@@ -1069,60 +902,15 @@ pub fn Database::exec_script(
             }
         }
       Analyze(table=None) => self.analyze_all()
-      Explain(analyze~, sel) =>
-        if sel.set_ops.length() == 0 && !has_recursive_cte(sel) {
-          let bound = @plan.bind_select(self.catalog, sel)
-          let opt = @optimizer.optimize_bound(
-            bound,
-            self.catalog,
-            self.stats,
-            self.default_level,
-          )
-          let mut text = @plan.format_physical_plan(opt.physical)
-          let res_stats = if analyze {
-            let res = @exec.execute_physical(
-              opt.physical,
-              opt.out_names,
-              self.catalog,
-            )
-            text = text +
-              "--- Execution Stats ---\n" +
-              "output_rows=" +
-              res.stats.output_rows.to_string() +
-              ", rows_scanned=" +
-              res.stats.rows_scanned.to_string() +
-              ", join_cmps=" +
-              res.stats.join_comparisons.to_string() +
-              ", hash_probes=" +
-              res.stats.hash_probes.to_string() +
-              ", subq_evals=" +
-              res.stats.subquery_evals.to_string() +
-              ", total_work=" +
-              res.stats.total_work().to_string() +
-              ", logical_work=" +
-              res.stats.logical_work().to_string() +
-              "\n"
-            res.stats
-          } else {
-            @types.ExecStats::new()
-          }
-          last = Some({
-            columns: ["plan"],
-            rows: [[Str(text)]],
-            stats: res_stats,
-          })
-        } else {
-          let (text, res_stats) = self.explain_select_with_stats(
-            sel,
-            self.default_level,
-            analyze,
-          )
-          last = Some({
-            columns: ["plan"],
-            rows: [[Str(text)]],
-            stats: res_stats,
-          })
-        }
+      Explain(analyze~, sel) => {
+        let (text, stats) = self.explain_select_with_stats(
+          sel,
+          self.default_level,
+          analyze,
+          physical_only=true,
+        )
+        last = Some({ columns: ["plan"], rows: [[Str(text)]], stats, })
+      }
       Select(sel) =>
         last = Some(self.execute_select_stmt(sel, self.default_level))
     }

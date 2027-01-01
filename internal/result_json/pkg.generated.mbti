@@ -1,0 +1,27 @@
+// Generated file, DON'T EDIT IT
+package "XinOrigin/sqlopt/internal/result_json"
+
+import {
+  "XinOrigin/sqlopt/types",
+}
+
+// Values
+pub fn data_type_name(@types.DataType) -> String
+
+pub fn error(@types.SqlOptError) -> String
+
+pub fn write_cell(StringBuilder, @types.Value) -> Unit
+
+pub fn write_result_fields(StringBuilder, @types.QueryResult, limit? : Int32) -> Unit
+
+pub fn write_rows(StringBuilder, Array[Array[@types.Value]], limit? : Int32) -> Unit
+
+pub fn write_string(StringBuilder, String) -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
