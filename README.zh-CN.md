@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Targets: wasm-gc | wasm | js | native](https://img.shields.io/badge/MoonBit_1.0-wasm--gc_%7C_wasm_%7C_js_%7C_native-10b981)](moon.mod)
 [![Formal Verification: moon prove 92/92 Z3](https://img.shields.io/badge/moon_prove-92%2F92_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
-[![SQLite 3.45.1 Conformance: 180/180](https://img.shields.io/badge/SQLite_3.45.1_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
+[![SQLite Conformance: 180/180](https://img.shields.io/badge/SQLite_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
 [![Tests: 248](https://img.shields.io/badge/tests-248%2F248_PASS-22c55e)](sqlopt_test.mbt)
 [![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-596%2C650_B_raw_%2F_209%2C928_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
@@ -14,9 +14,11 @@
 
 `sqlopt`（GitHub 发布版本 **`v1.5.0`**，mooncakes.io 注册表版本 **`0.15.0`**，两者内容一致）是一个**零外部依赖、纯 MoonBit** 的分析型 SQL 查询优化器与列式向量化执行引擎，面向浏览器内嵌 OLAP（`wasm-gc` 仅 **`596,650 B`** / gzip 后 **`209,928 B`**，通过 WasmGC `js-string` 内置直接加载，零 JS 胶水）、边缘分析与数据库编译器研究。
 
-它完整实现了 **9 阶优化体系（`O0_Baseline` → `O8_CompiledPipeline`）**，组合了 **6 态 `NullAbs` 代数重写**、**关联子查询解嵌套**、**无排序列式 `ANALYZE`（Top-K MCV + 16 桶等深直方图）**、**Moerkotte-Neumann `DPhyp` 超图稠密连接枚举**、**Columbia/Cascades 自顶向下属性驱动 `Memo` 搜索**、**64-bit SWAR 有效位图列式执行**、**64 行 ZoneMap + $O(1)$ `ClusteredCSR` / `ColIndex`（`DenseIdentityPK`、`UniqueDirect`、`MultiCSR`）/ 惰性 `UnclusteredCSR` + 有序 `StrCol` 字典**、**无数据快照 `HolisticProgram` 全阶段融合推送**、**Round 10 SQL 表面**（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、`CREATE VIEW`、`INSERT ... SELECT`、窗口函数、`WITH` 列别名、`UNION DISTINCT`、`WITH RECURSIVE`）、**Round 10 优化器规则**（IN-list 哈希集合、`LIKE 'prefix%'` 范围重写、`IS NULL` 有效位图探测、有界 Top-K 堆）、**`moon prove`（`Why3` + `Z3`）形式化验证不变量（`44` 个生产直连定理，`92/92` 项验证目标，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 下 116/125 通过，9 项非线性算术目标超时）**，以及 **独立的 `SQLite 3.45.1` 差分一致性验证（`180/180` 通过）**。
+它完整实现了 **9 阶优化体系（`O0_Baseline` → `O8_CompiledPipeline`）**，组合了 **6 态 `NullAbs` 代数重写**、**关联子查询解嵌套**、**无排序列式 `ANALYZE`（Top-K MCV + 16 桶等深直方图）**、**Moerkotte-Neumann `DPhyp` 超图稠密连接枚举**、**Columbia/Cascades 自顶向下属性驱动 `Memo` 搜索**、**64-bit SWAR 有效位图列式执行**、**64 行 ZoneMap + $O(1)$ `ClusteredCSR` / `ColIndex`（`DenseIdentityPK`、`UniqueDirect`、`MultiCSR`）/ 惰性 `UnclusteredCSR` + 有序 `StrCol` 字典**、**无数据快照 `HolisticProgram` 全阶段融合推送**、**Round 10 SQL 表面**（`RIGHT`/`FULL OUTER`/`NATURAL` JOIN、`CREATE VIEW`、`INSERT ... SELECT`、窗口函数、`WITH` 列别名、`UNION DISTINCT`、`WITH RECURSIVE`）、**Round 10 优化器规则**（IN-list 哈希集合、`LIKE 'prefix%'` 范围重写、`IS NULL` 有效位图探测、有界 Top-K 堆）、**`moon prove`（`Why3` + `Z3`）形式化验证不变量（`44` 个生产直连定理，`92/92` 项验证目标，默认无限精度整数下 0 超时；`prelude_proof_machine_int` 下 116/125 通过，9 项非线性算术目标超时）**，以及 **独立的 `SQLite` 差分一致性验证（`180/180` 通过）**。
 
 > **版本说明**：MoonBit 1.0 正式版之前，mooncakes.io 只接受主版本为 `0` 的包，因此注册表以 **`XinOrigin/sqlopt@0.15.0`** 发布，内容与 GitHub 发布 **`v1.5.0`** 完全一致。`moon add XinOrigin/sqlopt` 会安装 `0.15.0`。
+
+CI 使用 [Python 3.12 标准库 `sqlite3`](.github/workflows/ci.yml) 进行差分验证。实际 SQLite 版本随运行环境变化，见 CI 日志中的 `SQLite version` 或本地输出的 `Conformance Summary`。 [仓库内的报告](CONFORMANCE.md)记录了生成报告时的版本。
 
 ## `v1.5.0`（Round 10）更新要点
 
@@ -144,7 +146,7 @@ assert_eq(un.rows.length(), 2)
 
 ## 实测 9 阶优化进展（`O0_Baseline` → `O8_CompiledPipeline`）
 
-在 12 条倾斜 TPC-H 分析查询套件上实测（`scale=1`：`1,040` 行，`moon bench` 10 批 `mean ± σ`；`scale=2`：`2,050` 行，用于 `Work` 与 `Logical Work`；相对 `O0_Baseline` 的逐位等价性已在 `248/248` 项测试 × `4` 个后端 = `992/992` 次执行、`180/180` 条外部 `SQLite 3.45.1` 预言机查询以及 `G01–G30` genbench 门禁上验证）：
+在 12 条倾斜 TPC-H 分析查询套件上实测（`scale=1`：`1,040` 行，`moon bench` 10 批 `mean ± σ`；`scale=2`：`2,050` 行，用于 `Work` 与 `Logical Work`；相对 `O0_Baseline` 的逐位等价性已在 `248/248` 项测试 × `4` 个后端 = `992/992` 次执行、`180/180` 条外部 `SQLite` 预言机查询以及 `G01–G30` genbench 门禁上验证）：
 
 | 轮次 | 优化级别 | 新增核心优化 | `native`（`moon bench`） | 轮次降幅（`native`） | `wasm-gc`（`moon bench`） | 轮次降幅（`wasm-gc`） |
 | :---: | :--- | :--- | ---: | :---: | ---: | :---: |
@@ -198,7 +200,7 @@ moon run cmd/main --target native --release
 moon bench --target native --release
 moon bench --target wasm-gc --release
 
-# 5. 运行独立的 SQLite 3.45.1 外部差分一致性验证（180/180 条查询）
+# 5. 用 SQLite 对照 CLI 查询结果
 moon build cmd/main --target native --release
 python3 scripts/sqlite_conformance.py --levels O0,O7,O8
 
