@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Targets: wasm-gc | wasm | js | native](https://img.shields.io/badge/MoonBit_1.0-wasm--gc_%7C_wasm_%7C_js_%7C_native-10b981)](moon.mod)
 [![Formal Verification: moon prove 92/92 Z3](https://img.shields.io/badge/moon_prove-92%2F92_Proved_(Why3_%2B_Z3)-6366f1)](verified/invariants.mbt)
-[![SQLite 3.45.1 Conformance: 180/180](https://img.shields.io/badge/SQLite_3.45.1_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
+[![SQLite Conformance: 180/180](https://img.shields.io/badge/SQLite_Oracle-180%2F180_PASS-0ea5e9)](CONFORMANCE.md)
 [![Tests: 248](https://img.shields.io/badge/tests-248%2F248_PASS-22c55e)](sqlopt_test.mbt)
 [![WasmGC: 596,650 B raw / 209,928 B gzip](https://img.shields.io/badge/WasmGC-596%2C650_B_raw_%2F_209%2C928_B_gzip-8b5cf6)](web/sqlopt_engine.wasm)
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-XinOrigin%2Fsqlopt-f59e0b.svg)](https://mooncakes.io/docs/XinOrigin/sqlopt)
@@ -12,9 +12,11 @@
 
 `sqlopt` (`v1.5.0`, mooncakes.io `0.15.0`) is a **zero-dependency, pure-MoonBit** analytical SQL query optimizer and columnar vectorized execution engine built for embedded browser OLAP (**`596,650 B`** `wasm-gc` / **`209,928 B`** gzipped, loaded directly via WasmGC `js-string` builtins with zero JS glue), edge analytics, and database compiler research.
 
-It implements a complete **9-tier optimization hierarchy (`O0_Baseline` → `O8_CompiledPipeline`)** combining **6-state `NullAbs` algebraic rewrites**, **correlated subquery unnesting**, **zero-sorting columnar `ANALYZE` (Top-K MCV + 16-bucket equi-depth histograms)**, **Moerkotte-Neumann `DPhyp` hypergraph bushy join enumeration**, **Columbia/Cascades top-down property-driven `Memo` search**, **64-bit SWAR validity-bitmap columnar execution**, **64-row ZoneMaps + $O(1)$ `ClusteredCSR` / `ColIndex` (`DenseIdentityPK`, `UniqueDirect`, `MultiCSR`) / lazy `UnclusteredCSR` + sorted `StrCol` dictionaries**, **data-free `HolisticProgram` Whole-Stage Push Fusion**, **Round 10 SQL surface** (`RIGHT`/`FULL OUTER`/`NATURAL` JOIN, `CREATE VIEW`, `INSERT ... SELECT`, window functions, `WITH` column aliases, `UNION DISTINCT`, `WITH RECURSIVE`), **Round 10 optimizer rules** (IN-list hash set, `LIKE 'prefix%'` range rewrite, `IS NULL` valid-bitmap probe, bounded Top-K heap), **`moon prove` (`Why3` + `Z3`) formally verified invariants (`92/92` goals across `44` live-wired theorems, 0 timeouts; `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout)**, and **independent `SQLite 3.45.1` differential conformance (`180/180` passed)**.
+It implements a complete **9-tier optimization hierarchy (`O0_Baseline` → `O8_CompiledPipeline`)** combining **6-state `NullAbs` algebraic rewrites**, **correlated subquery unnesting**, **zero-sorting columnar `ANALYZE` (Top-K MCV + 16-bucket equi-depth histograms)**, **Moerkotte-Neumann `DPhyp` hypergraph bushy join enumeration**, **Columbia/Cascades top-down property-driven `Memo` search**, **64-bit SWAR validity-bitmap columnar execution**, **64-row ZoneMaps + $O(1)$ `ClusteredCSR` / `ColIndex` (`DenseIdentityPK`, `UniqueDirect`, `MultiCSR`) / lazy `UnclusteredCSR` + sorted `StrCol` dictionaries**, **data-free `HolisticProgram` Whole-Stage Push Fusion**, **Round 10 SQL surface** (`RIGHT`/`FULL OUTER`/`NATURAL` JOIN, `CREATE VIEW`, `INSERT ... SELECT`, window functions, `WITH` column aliases, `UNION DISTINCT`, `WITH RECURSIVE`), **Round 10 optimizer rules** (IN-list hash set, `LIKE 'prefix%'` range rewrite, `IS NULL` valid-bitmap probe, bounded Top-K heap), **`moon prove` (`Why3` + `Z3`) formally verified invariants (`92/92` goals across `44` live-wired theorems, 0 timeouts; `prelude_proof_machine_int`: 116/125 proved, 9 nonlinear goals timeout)**, and **independent `SQLite` differential conformance (`180/180` passed)**.
 
 > **Version note**: mooncakes.io only accepts `0.x` versions before MoonBit 1.0 GA, so the registry package is published as **`0.15.0`** — the same content as GitHub release **`v1.5.0`**.
+
+The [CI workflow](.github/workflows/ci.yml) uses Python 3.12’s `sqlite3` module as the reference. The SQLite version depends on the environment. Check `SQLite version` in the CI log or `Conformance Summary` in the local output. The [checked-in report](CONFORMANCE.md) records the version used for that run.
 
 ## What's New in `v1.5.0` (Round 10)
 
@@ -123,7 +125,7 @@ assert_eq(un.rows.length(), 2)
 
 ## Verified 9-Tier Optimization Progression (`O0_Baseline` → `O8_CompiledPipeline`)
 
-Measured on the 12-query skewed TPC-H analytical suite (`scale=1`: `1,040` rows for `moon bench` 10-batch `mean ± σ`; `scale=2`: `2,050` rows for `Work` & `Logical Work`; bit-exact equivalence verified against `O0_Baseline` across `248/248` tests × `4` backends = `992/992` executions plus `180/180` external `SQLite 3.45.1` oracle queries and the `G01–G30` genbench gate):
+Measured on the 12-query skewed TPC-H analytical suite (`scale=1`: `1,040` rows for `moon bench` 10-batch `mean ± σ`; `scale=2`: `2,050` rows for `Work` & `Logical Work`; bit-exact equivalence verified against `O0_Baseline` across `248/248` tests × `4` backends = `992/992` executions plus `180/180` external `SQLite` oracle queries and the `G01–G30` genbench gate):
 
 | Round | Level | Core Optimization Added | `native` (`moon bench`) | Round Δ (`native`) | `wasm-gc` (`moon bench`) | Round Δ (`wasm-gc`) |
 | :---: | :--- | :--- | ---: | :---: | ---: | :---: |
@@ -195,7 +197,7 @@ moon run cmd/main --target native --release
 moon bench --target native --release
 moon bench --target wasm-gc --release
 
-# 5. Run independent external differential conformance against SQLite 3.45.1 (180/180 queries)
+# 5. Compare the CLI results with the SQLite oracle
 moon build cmd/main --target native --release
 python3 scripts/sqlite_conformance.py --levels O0,O7,O8
 
